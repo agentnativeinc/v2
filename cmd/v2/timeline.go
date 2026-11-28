@@ -1,0 +1,295 @@
+package main
+
+// The optional timeline sidecar is the machine-readable editorial layer. It is deliberately
+// smaller than a full NLE format: v2 can validate and compare it without adopting a renderer.
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/agentnativeinc/v2/internal/gitx"
+	"github.com/agentnativeinc/v2/internal/walk"
+)
+
+const timelineFile = ".v2/timeline.json"
+
+const minInt64 = -1 << 63
+
+type rationalTime struct {
+	Numerator   int64 `json:"numerator"`
+	Denominator int64 `json:"denominator"`
+}
+
+type timelineRange struct {
+	Start    rationalTime `json:"start"`
+	Duration rationalTime `json:"duration"`
+}
+
+type timeline struct {
+	Schema   string           `json:"schema"`
+	Timebase rationalTime     `json:"timebase"`
+	Tracks   []timelineTrack  `json:"tracks"`
+	Markers  []timelineMarker `json:"markers,omitempty"`
+}
+
+type timelineTrack struct {
+	ID    string         `json:"id"`
+	Kind  string         `json:"kind"`
+	Name  string         `json:"name,omitempty"`
+	Items []timelineItem `json:"items"`
+}
+
+type timelineItem struct {
+	ID            string        `json:"id"`
+	Asset         string        `json:"asset"`
+	Kind          string        `json:"kind,omitempty"`
+	Name          string        `json:"name,omitempty"`
+	TimelineRange timelineRange `json:"timeline_range"`
+	SourceRange   timelineRange `json:"source_range"`
+}
+
+type timelineMarker struct {
+	ID   string       `json:"id"`
+	At   rationalTime `json:"at"`
+	Name string       `json:"name,omitempty"`
+}
+
+type timelineChange struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Detail string `json:"detail"`
+}
+
+func readTimeline(dir string) (*timeline, error) {
+	b, err := os.ReadFile(filepath.Join(dir, timelineFile))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t timeline
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", timelineFile, err)
+	}
+	if err := normalizeTimeline(&t); err != nil {
+		return nil, fmt.Errorf("%s is invalid: %w", timelineFile, err)
+	}
+	canonical, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	canonical = append(canonical, '\n')
+	if !bytes.Equal(bytes.TrimSpace(b), bytes.TrimSpace(canonical)) {
+		if err := walk.WriteFile(filepath.Join(dir, timelineFile), canonical); err != nil {
+			return nil, fmt.Errorf("canonicalize %s: %w", timelineFile, err)
+		}
+	}
+	return &t, nil
+}
+
+func timelineAt(dir, rev string) (*timeline, error) {
+	out, err := gitx.Run(dir, "show", rev+":"+timelineFile)
+	if err != nil {
+		message := err.Error()
+		if strings.Contains(message, "path '"+timelineFile+"' does not exist") || strings.Contains(message, "does not exist") || strings.Contains(message, "exists on disk, but not") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var t timeline
+	if err := json.Unmarshal([]byte(out), &t); err != nil {
+		return nil, fmt.Errorf("%s: bad %s: %w", rev, timelineFile, err)
+	}
+	if err := normalizeTimeline(&t); err != nil {
+		return nil, fmt.Errorf("%s: invalid %s: %w", rev, timelineFile, err)
+	}
+	return &t, nil
+}
+
+func normalizeTimeline(t *timeline) error {
+	if t.Schema != "v2.timeline/1" {
+		return fmt.Errorf("unsupported schema %q (want v2.timeline/1)", t.Schema)
+	}
+	var err error
+	if t.Timebase, err = normalizeRational(t.Timebase); err != nil || t.Timebase.Numerator <= 0 {
+		if err == nil {
+			err = errors.New("timebase numerator must be positive")
+		}
+		return fmt.Errorf("timebase: %w", err)
+	}
+	if t.Tracks == nil {
+		t.Tracks = []timelineTrack{}
+	}
+	if err := validateTimelineIDs(t); err != nil {
+		return err
+	}
+	for ti := range t.Tracks {
+		track := &t.Tracks[ti]
+		if track.Items == nil {
+			track.Items = []timelineItem{}
+		}
+		for ii := range track.Items {
+			item := &track.Items[ii]
+			if item.TimelineRange, err = normalizeRange(item.TimelineRange); err != nil {
+				return fmt.Errorf("track %s item %s timeline_range: %w", track.ID, item.ID, err)
+			}
+			if item.SourceRange, err = normalizeRange(item.SourceRange); err != nil {
+				return fmt.Errorf("track %s item %s source_range: %w", track.ID, item.ID, err)
+			}
+		}
+	}
+	for mi := range t.Markers {
+		if t.Markers[mi].At, err = normalizeRational(t.Markers[mi].At); err != nil {
+			return fmt.Errorf("marker %s: %w", t.Markers[mi].ID, err)
+		}
+	}
+	return nil
+}
+
+func validateTimelineIDs(t *timeline) error {
+	tracks := map[string]bool{}
+	items := map[string]bool{}
+	markers := map[string]bool{}
+	for _, track := range t.Tracks {
+		if track.ID == "" || tracks[track.ID] {
+			return fmt.Errorf("track IDs must be non-empty and unique: %q", track.ID)
+		}
+		tracks[track.ID] = true
+		for _, item := range track.Items {
+			if item.ID == "" || items[item.ID] {
+				return fmt.Errorf("item IDs must be non-empty and unique: %q", item.ID)
+			}
+			if item.Asset == "" {
+				return fmt.Errorf("track %s item %s has no asset", track.ID, item.ID)
+			}
+			items[item.ID] = true
+		}
+	}
+	for _, marker := range t.Markers {
+		if marker.ID == "" || markers[marker.ID] {
+			return fmt.Errorf("marker IDs must be non-empty and unique: %q", marker.ID)
+		}
+		markers[marker.ID] = true
+	}
+	return nil
+}
+
+func normalizeRange(r timelineRange) (timelineRange, error) {
+	var err error
+	if r.Start, err = normalizeRational(r.Start); err != nil {
+		return timelineRange{}, fmt.Errorf("start: %w", err)
+	}
+	if r.Duration, err = normalizeRational(r.Duration); err != nil {
+		return timelineRange{}, fmt.Errorf("duration: %w", err)
+	}
+	if r.Start.Numerator < 0 || r.Duration.Numerator < 0 {
+		return timelineRange{}, errors.New("start and duration cannot be negative")
+	}
+	return r, nil
+}
+
+func normalizeRational(r rationalTime) (rationalTime, error) {
+	if r.Denominator == 0 {
+		return rationalTime{}, errors.New("denominator cannot be zero")
+	}
+	if r.Numerator == minInt64 || r.Denominator == minInt64 {
+		return rationalTime{}, errors.New("integer is too small to normalize safely")
+	}
+	if r.Denominator < 0 {
+		r.Numerator, r.Denominator = -r.Numerator, -r.Denominator
+	}
+	a, b := absInt64(r.Numerator), uint64(r.Denominator)
+	g := gcd(a, b)
+	if g > 1 {
+		r.Numerator /= int64(g)
+		r.Denominator /= int64(g)
+	}
+	return r, nil
+}
+
+func absInt64(n int64) uint64 {
+	if n < 0 {
+		return uint64(-n)
+	}
+	return uint64(n)
+}
+
+func gcd(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a == 0 {
+		return 1
+	}
+	return a
+}
+
+func timelineDiff(before, after *timeline) []timelineChange {
+	if before == nil && after == nil {
+		return nil
+	}
+	if before == nil {
+		return []timelineChange{{Kind: "added", ID: "timeline", Detail: "timeline manifest added"}}
+	}
+	if after == nil {
+		return []timelineChange{{Kind: "removed", ID: "timeline", Detail: "timeline manifest removed"}}
+	}
+	changes := []timelineChange{}
+	if before.Timebase != after.Timebase {
+		changes = append(changes, timelineChange{"changed", "timebase", "timeline timebase changed"})
+	}
+	b := timelineItems(before)
+	a := timelineItems(after)
+	ids := make([]string, 0, len(b)+len(a))
+	seen := map[string]bool{}
+	for id := range b {
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	for id := range a {
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		old, hadOld := b[id]
+		cur, hadCur := a[id]
+		switch {
+		case !hadOld:
+			changes = append(changes, timelineChange{"added", id, "clip added"})
+		case !hadCur:
+			changes = append(changes, timelineChange{"removed", id, "clip removed"})
+		case old != cur:
+			changes = append(changes, timelineChange{"changed", id, "clip timing or source changed"})
+		}
+	}
+	return changes
+}
+
+func timelineItems(t *timeline) map[string]timelineItem {
+	items := map[string]timelineItem{}
+	for _, track := range t.Tracks {
+		for _, item := range track.Items {
+			items[item.ID] = item
+		}
+	}
+	return items
+}
+
+func timelineDigest(t *timeline) string {
+	if t == nil {
+		return ""
+	}
+	b, _ := json.Marshal(t)
+	sum := sha256.Sum256(b)
+	return fmt.Sprintf("sha256:%x", sum)
+}

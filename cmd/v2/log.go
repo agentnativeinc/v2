@@ -77,6 +77,23 @@ func printVersion(dir, v, prev string) error {
 	if info.Render != "" {
 		fmt.Printf("    render:   %s\n", info.Render)
 	}
+	if info.Timeline != nil {
+		before := (*timeline)(nil)
+		if prev != "" {
+			before, err = timelineAt(dir, prev)
+			if err != nil {
+				return err
+			}
+		}
+		fmt.Printf("    timeline: %d track(s), %d clip change(s)\n", len(info.Timeline.Tracks), len(timelineDiff(before, info.Timeline)))
+	}
+	if info.RenderManifest != nil {
+		fmt.Printf("    provenance: %s", info.RenderManifest.Schema)
+		if info.RenderManifest.OutputSha256 != "" {
+			fmt.Printf(" %s", info.RenderManifest.OutputSha256)
+		}
+		fmt.Println()
+	}
 	return nil
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { History, mmss, mmssd, secs, type Version } from "./lib";
+import { History, mmss, mmssd, secs, timelineDiff, type Version } from "./lib";
 import { usePlayer } from "./hooks";
 import { PlayButton, Scrub, type Mark } from "./Player";
 import { Box, Top } from "./Chrome";
@@ -13,6 +13,7 @@ export function Compare({ project, h, A, B }: { project: string; h: History; A: 
   const [D, setD] = useState(A.dur);
   const { t, paused, seek, toggle } = usePlayer(a, D);
   const items = useMemo(() => h.changesSince(ver, base), [h, ver, base]);
+  const timelineChanges = useMemo(() => timelineDiff(B.timeline, A.timeline), [A.timeline, B.timeline]);
   const cuts = items.filter((x) => x.cut && !x.gone);
   const cutTotal = cuts.reduce((s, c) => s + (c.removed || 0), 0);
 
@@ -164,6 +165,30 @@ export function Compare({ project, h, A, B }: { project: string; h: History; A: 
             })}
           </ol>
         </Box>
+        {timelineChanges.length > 0 && (
+          <Box title="Structured timeline changes">
+            <ol className="lanes">
+              {timelineChanges.map((x) => (
+                <li key={`${x.kind}:${x.id}`}>
+                  <div className="lane">
+                    <span className="stamp">{x.kind}</span>
+                    <span>{x.detail}</span>
+                    <span className="mono muted">{x.id}</span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </Box>
+        )}
+        {A.renderManifest && (
+          <Box title="Render provenance">
+            <p className="muted small">
+              {A.renderManifest.tool}
+              {A.renderManifest.output_sha256 ? ` · ${A.renderManifest.output_sha256.slice(0, 19)}…` : ""}
+              {A.renderManifest.timeline ? ` · timeline ${A.renderManifest.timeline.slice(0, 19)}…` : ""}
+            </p>
+          </Box>
+        )}
       </main>
     </>
   );

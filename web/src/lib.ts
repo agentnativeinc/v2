@@ -12,6 +12,19 @@ export type Span = {
 };
 export type Whole = { text: string; kind?: ChangeKind | undefined; src?: string | undefined };
 export type Cut = { at: number; removed: number; text: string };
+export type RationalTime = { numerator: number; denominator: number };
+export type TimelineRange = { start: RationalTime; duration: RationalTime };
+export type TimelineItem = {
+  id: string;
+  asset: string;
+  kind?: string;
+  name?: string;
+  timeline_range: TimelineRange;
+  source_range: TimelineRange;
+};
+export type TimelineTrack = { id: string; kind: string; name?: string; items: TimelineItem[] };
+export type Timeline = { schema: string; timebase: RationalTime; tracks: TimelineTrack[] };
+export type TimelineChange = { kind: string; id: string; detail: string };
 export type Version = {
   id: string;
   prompt: string;
@@ -24,6 +37,9 @@ export type Version = {
   changes: Span[];
   whole: Whole[];
   cuts: Cut[];
+  timeline?: Timeline;
+  timelineChanges: TimelineChange[];
+  renderManifest?: { schema: string; output?: string; output_sha256?: string; assemble?: string; render?: string; timeline?: string; tool: string };
 };
 export type Comment = {
   id: string;
@@ -65,6 +81,9 @@ type RawVersion = {
   duration: number;
   aspect: number;
   changes: RawChange[] | null;
+  timeline?: Timeline;
+  timeline_changes?: TimelineChange[];
+  render_manifest?: Version["renderManifest"];
 };
 
 const when = (iso: string) =>
@@ -102,9 +121,33 @@ export async function loadVersions(): Promise<{ project: string; versions: Versi
         changes,
         whole,
         cuts,
+        timeline: x.timeline,
+        timelineChanges: x.timeline_changes || [],
+        renderManifest: x.render_manifest,
       };
     }),
   };
+}
+
+export function timelineDiff(before: Timeline | undefined, after: Timeline | undefined): TimelineChange[] {
+  if (!before && !after) return [];
+  if (!before) return [{ kind: "added", id: "timeline", detail: "timeline manifest added" }];
+  if (!after) return [{ kind: "removed", id: "timeline", detail: "timeline manifest removed" }];
+  const changes: TimelineChange[] = before.timebase.numerator === after.timebase.numerator && before.timebase.denominator === after.timebase.denominator
+    ? []
+    : [{ kind: "changed", id: "timebase", detail: "timeline timebase changed" }];
+  const oldItems = new Map(before.tracks.flatMap((t) => t.items.map((i) => [i.id, i] as const)));
+  const newItems = new Map(after.tracks.flatMap((t) => t.items.map((i) => [i.id, i] as const)));
+  const ids = [...new Set([...oldItems.keys(), ...newItems.keys()])].toSorted();
+  return changes.concat(ids.flatMap((id) => {
+    const oldItem = oldItems.get(id);
+    const newItem = newItems.get(id);
+    if (!oldItem) return [{ kind: "added", id, detail: "clip added" }];
+    if (!newItem) return [{ kind: "removed", id, detail: "clip removed" }];
+    const oldKey = JSON.stringify([oldItem.asset, oldItem.kind, oldItem.timeline_range, oldItem.source_range]);
+    const newKey = JSON.stringify([newItem.asset, newItem.kind, newItem.timeline_range, newItem.source_range]);
+    return oldKey === newKey ? [] : [{ kind: "changed", id, detail: "clip timing or source changed" }];
+  }));
 }
 
 export const loadComments = () => api<Comment[]>("/api/comments");

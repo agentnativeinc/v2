@@ -76,6 +76,10 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	assemble := cmp.Or(in.assemble, cfg.Assemble)
 	render := cmp.Or(in.render, cfg.Render)
 
+	timeline, err := readTimeline(dir)
+	if err != nil {
+		return "", err
+	}
 	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
 		return "", err
@@ -144,7 +148,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		Assemble: assemble,
 		Render:   render,
 		SavedAt:  cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
+		Timeline: timeline,
 	}
+	info.RenderManifest = makeRenderManifest(render, assemble, timeline, assets)
 	if err := writeJSON(filepath.Join(dir, commitFile), info); err != nil {
 		return "", err
 	}
@@ -165,6 +171,32 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	fmt.Printf("saved %s (%d files, %d binaries)\n", version, len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
+}
+
+func makeRenderManifest(render, assemble string, timeline *timeline, assets map[string]asset) *renderManifest {
+	if render == "" && assemble == "" {
+		return nil
+	}
+	m := &renderManifest{
+		Schema:   "v2.render/1",
+		Output:   render,
+		Assemble: assemble,
+		Render:   render,
+		Timeline: timelineDigest(timeline),
+		Tool:     "v2/" + version,
+	}
+	if output, ok := assets[render]; ok {
+		m.OutputSha256 = output.Sha256
+	}
+	paths := slices.Sorted(maps.Keys(assets))
+	for _, path := range paths {
+		if path == render {
+			continue
+		}
+		a := assets[path]
+		m.Inputs = append(m.Inputs, renderInput{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
+	}
+	return m
 }
 
 // tellToPush says to push when the project has a link. An agent in a new session knows of the link

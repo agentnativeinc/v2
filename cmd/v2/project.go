@@ -34,14 +34,37 @@ type config struct {
 }
 
 type commitInfo struct {
-	Version  string   `json:"version"`
-	Message  string   `json:"message"`
-	Prompts  []string `json:"prompts,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	Changes  []change `json:"changes"`
-	Assemble string   `json:"assemble"`
-	Render   string   `json:"render,omitempty"`
-	SavedAt  string   `json:"saved_at"`
+	Version        string          `json:"version"`
+	Message        string          `json:"message"`
+	Prompts        []string        `json:"prompts,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	Changes        []change        `json:"changes"`
+	Assemble       string          `json:"assemble"`
+	Render         string          `json:"render,omitempty"`
+	SavedAt        string          `json:"saved_at"`
+	Timeline       *timeline       `json:"timeline,omitempty"`
+	RenderManifest *renderManifest `json:"render_manifest,omitempty"`
+}
+
+// renderManifest records the inputs needed to understand a rendered artifact. It is metadata only:
+// the bytes remain in the content-addressed store, and secrets or machine-local environment values
+// are intentionally not collected.
+type renderManifest struct {
+	Schema       string        `json:"schema"`
+	Output       string        `json:"output,omitempty"`
+	OutputSha256 string        `json:"output_sha256,omitempty"`
+	Assemble     string        `json:"assemble,omitempty"`
+	Render       string        `json:"render,omitempty"`
+	Timeline     string        `json:"timeline,omitempty"`
+	Tool         string        `json:"tool"`
+	Inputs       []renderInput `json:"inputs,omitempty"`
+}
+
+type renderInput struct {
+	Path   string `json:"path"`
+	Sha256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+	Source string `json:"source"`
 }
 
 // findProject returns the project folder that holds dir, looking up from dir like git does.

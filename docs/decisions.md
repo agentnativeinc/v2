@@ -46,6 +46,13 @@ project/
 - Agents read raw diffs of ffmpeg and Remotion code, so there's no shared timeline format. Human-readable changes come from `--changes`. A framework layer is parked.
 - **Why:** `v2` must work with whatever stack the agent uses.
 
+## Optional versioned timeline and render provenance (2026-11-28)
+- `v2` accepts an optional `.v2/timeline.json` with schema `v2.timeline/1`. It stores exact rational times, stable track/item IDs, media references, source ranges and timeline ranges. On save it is normalized and copied into that version's `commit.json`; versions without the sidecar remain annotation-only and need no migration.
+- The sidecar is intentionally a small v2-native editorial model, not a renderer or a promise of lossless NLE interchange. An OTIO adapter can be added later at the boundary without making OTIO or a second runtime dependency mandatory for every project.
+- Each save that records a render or assemble command also stores a `v2.render/1` manifest in `commit.json`: output path/hash, assemble/render settings, timeline digest, binary input hashes and v2 tool version. It excludes environment variables, credentials and machine-local paths.
+- The local diff API exposes structured timeline changes and render provenance beside the existing human-readable changes. A missing timeline is displayed as absent, never reconstructed from prose.
+- **Why:** free-text changes are excellent review context but cannot prove which source range or track item was edited. Exact rational values avoid floating-point drift, while optional sidecars preserve compatibility with old projects and leave renderer choice open.
+
 ## Agents learn the tool from a skill (2026-10-22)
 - A skill file teaches agents to use `v2`, and `v2 init` also writes `AGENTS.md` as the fallback for Codex.
 

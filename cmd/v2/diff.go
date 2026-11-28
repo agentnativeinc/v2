@@ -35,16 +35,19 @@ import (
 var page embed.FS
 
 type versionView struct {
-	Version  string   `json:"version"`
-	Message  string   `json:"message"`
-	Prompts  []string `json:"prompts,omitempty"`
-	Model    string   `json:"model,omitempty"`
-	SavedAt  string   `json:"saved_at"`
-	Changes  []change `json:"changes"`
-	Duration float64  `json:"duration"`
-	Aspect   float64  `json:"aspect"` // width / height as displayed, so the page can size the player
-	Video    bool     `json:"video"`
-	sum, ext string
+	Version         string           `json:"version"`
+	Message         string           `json:"message"`
+	Prompts         []string         `json:"prompts,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	SavedAt         string           `json:"saved_at"`
+	Changes         []change         `json:"changes"`
+	Timeline        *timeline        `json:"timeline,omitempty"`
+	TimelineChanges []timelineChange `json:"timeline_changes,omitempty"`
+	RenderManifest  *renderManifest  `json:"render_manifest,omitempty"`
+	Duration        float64          `json:"duration"`
+	Aspect          float64          `json:"aspect"` // width / height as displayed, so the page can size the player
+	Video           bool             `json:"video"`
+	sum, ext        string
 }
 
 // diffServer answers the page. A version never changes once saved, so what's read about one, and
@@ -158,7 +161,18 @@ func (s *diffServer) loadView(v string) (versionView, error) {
 	if err != nil {
 		return versionView{}, err
 	}
-	view := versionView{Version: v, Message: info.Message, Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Changes: info.Changes}
+	view := versionView{Version: v, Message: info.Message, Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Changes: info.Changes, Timeline: info.Timeline, RenderManifest: info.RenderManifest}
+	versions, err := listVersions(s.dir)
+	if err != nil {
+		return versionView{}, err
+	}
+	if i := slices.Index(versions, v); i > 0 {
+		before, err := timelineAt(s.dir, versions[i-1])
+		if err != nil {
+			return versionView{}, err
+		}
+		view.TimelineChanges = timelineDiff(before, info.Timeline)
+	}
 	if info.Render == "" {
 		return view, nil
 	}
