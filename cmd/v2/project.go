@@ -43,6 +43,7 @@ type commitInfo struct {
 	Render         string          `json:"render,omitempty"`
 	SavedAt        string          `json:"saved_at"`
 	Timeline       *timeline       `json:"timeline,omitempty"`
+	TimelineDigest string          `json:"timeline_digest,omitempty"`
 	RenderManifest *renderManifest `json:"render_manifest,omitempty"`
 }
 

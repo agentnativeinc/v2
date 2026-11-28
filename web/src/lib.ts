@@ -39,6 +39,7 @@ export type Version = {
   whole: Whole[];
   cuts: Cut[];
   timeline?: Timeline;
+  timelineDigest?: string;
   timelineChanges: TimelineChange[];
   renderManifest?: { schema: string; output?: string; output_sha256?: string; assemble?: string; render?: string; timeline?: string; tool: string };
 };
@@ -83,6 +84,7 @@ type RawVersion = {
   aspect: number;
   changes: RawChange[] | null;
   timeline?: Timeline;
+  timeline_digest?: string;
   timeline_changes?: TimelineChange[];
   render_manifest?: Version["renderManifest"];
 };
@@ -123,6 +125,7 @@ export async function loadVersions(): Promise<{ project: string; versions: Versi
         whole,
         cuts,
         timeline: x.timeline,
+        timelineDigest: x.timeline_digest,
         timelineChanges: x.timeline_changes || [],
         renderManifest: x.render_manifest,
       };

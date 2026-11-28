@@ -86,6 +86,7 @@ func printVersion(dir, v, prev string) error {
 			}
 		}
 		fmt.Printf("    timeline: %d track(s), %d clip change(s)\n", len(info.Timeline.Tracks), len(timelineDiff(before, info.Timeline)))
+		fmt.Printf("    timeline digest: %s\n", info.TimelineDigest)
 	}
 	if info.RenderManifest != nil {
 		fmt.Printf("    provenance: %s", info.RenderManifest.Schema)

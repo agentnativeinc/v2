@@ -42,6 +42,7 @@ type versionView struct {
 	SavedAt         string           `json:"saved_at"`
 	Changes         []change         `json:"changes"`
 	Timeline        *timeline        `json:"timeline,omitempty"`
+	TimelineDigest  string           `json:"timeline_digest,omitempty"`
 	TimelineChanges []timelineChange `json:"timeline_changes,omitempty"`
 	RenderManifest  *renderManifest  `json:"render_manifest,omitempty"`
 	Duration        float64          `json:"duration"`
@@ -161,7 +162,7 @@ func (s *diffServer) loadView(v string) (versionView, error) {
 	if err != nil {
 		return versionView{}, err
 	}
-	view := versionView{Version: v, Message: info.Message, Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Changes: info.Changes, Timeline: info.Timeline, RenderManifest: info.RenderManifest}
+	view := versionView{Version: v, Message: info.Message, Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Changes: info.Changes, Timeline: info.Timeline, TimelineDigest: info.TimelineDigest, RenderManifest: info.RenderManifest}
 	versions, err := listVersions(s.dir)
 	if err != nil {
 		return versionView{}, err

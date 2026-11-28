@@ -35,6 +35,9 @@ func TestSaveCanonicalTimelineAndRenderManifest(t *testing.T) {
 	if manifest["schema"] != "v2.render/1" || manifest["output_sha256"] == "" || manifest["timeline"] == "" {
 		t.Fatalf("render manifest = %v", manifest)
 	}
+	if commit["timeline_digest"] != manifest["timeline"] || !strings.HasPrefix(commit["timeline_digest"].(string), "sha256:") {
+		t.Fatalf("timeline digest = %v, manifest = %v", commit["timeline_digest"], manifest["timeline"])
+	}
 
 	// The JSON remains readable by a generic consumer and the sidecar is part of the tag.
 	var decoded map[string]any

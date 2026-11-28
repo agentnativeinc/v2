@@ -143,15 +143,16 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
 	info := commitInfo{
-		Version:  version,
-		Message:  in.message,
-		Prompts:  in.prompts,
-		Model:    in.model,
-		Changes:  in.changes,
-		Assemble: assemble,
-		Render:   render,
-		SavedAt:  cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
-		Timeline: timeline,
+		Version:        version,
+		Message:        in.message,
+		Prompts:        in.prompts,
+		Model:          in.model,
+		Changes:        in.changes,
+		Assemble:       assemble,
+		Render:         render,
+		SavedAt:        cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
+		Timeline:       timeline,
+		TimelineDigest: timelineDigest(timeline),
 	}
 	info.RenderManifest = makeRenderManifest(render, assemble, timeline, assets)
 	if err := writeJSON(filepath.Join(dir, commitFile), info); err != nil {

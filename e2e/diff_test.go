@@ -82,6 +82,56 @@ func TestDiffServesVersionsAndRenders(t *testing.T) {
 	get(t, url+"video/..%2f..%2fetc", "", 404)
 }
 
+func TestDiffExposesTimelineAndRenderProvenance(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, ".v2/timeline.json", `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":24,"denominator":1},
+  "tracks":[],
+  "markers":[{"id":"m1","at":{"numerator":12,"denominator":1},"name":"title"}]
+}`)
+	put(t, proj, "src/edit.txt", "first\n")
+	save(t, proj, "-m", "first", "--change", "timeline marker", "--assemble", "ffmpeg -i input out/final.mp4")
+	put(t, proj, ".v2/timeline.json", `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":24,"denominator":1},
+  "tracks":[],
+  "markers":[{"id":"m1","at":{"numerator":18,"denominator":1},"name":"title"}]
+}`)
+	put(t, proj, "src/edit.txt", "second\n")
+	save(t, proj, "-m", "second", "--change", "retimed marker")
+
+	url := serveDiff(t, proj)
+	var api struct {
+		Versions []struct {
+			Version         string         `json:"version"`
+			Timeline        map[string]any `json:"timeline"`
+			TimelineDigest  string         `json:"timeline_digest"`
+			TimelineChanges []struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"timeline_changes"`
+			RenderManifest struct {
+				Schema   string `json:"schema"`
+				Timeline string `json:"timeline"`
+			} `json:"render_manifest"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal([]byte(get(t, url+"api/versions", "", 200)), &api); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.Versions) != 2 || api.Versions[0].Timeline == nil || api.Versions[0].TimelineDigest == "" {
+		t.Fatalf("timeline API = %+v", api.Versions)
+	}
+	if api.Versions[0].RenderManifest.Schema != "v2.render/1" || api.Versions[0].RenderManifest.Timeline != api.Versions[0].TimelineDigest {
+		t.Fatalf("provenance API = %+v", api.Versions[0].RenderManifest)
+	}
+	if len(api.Versions[1].TimelineChanges) != 1 || api.Versions[1].TimelineChanges[0].Kind != "changed" || api.Versions[1].TimelineChanges[0].ID != "m1" {
+		t.Fatalf("timeline diff API = %+v", api.Versions[1].TimelineChanges)
+	}
+}
+
 // A version whose assets.json names a hash like ../../secret.txt must not make the page serve that file.
 func TestDiffRefusesForgedHashes(t *testing.T) {
 	proj := t.TempDir()
