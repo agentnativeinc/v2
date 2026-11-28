@@ -67,6 +67,11 @@ type timelineChange struct {
 	Detail string `json:"detail"`
 }
 
+type timelineItemRef struct {
+	TrackID string
+	Item    timelineItem
+}
+
 func readTimeline(dir string) (*timeline, error) {
 	b, err := os.ReadFile(filepath.Join(dir, timelineFile))
 	if os.IsNotExist(err) {
@@ -268,21 +273,82 @@ func timelineDiff(before, after *timeline) []timelineChange {
 			changes = append(changes, timelineChange{"added", id, "clip added"})
 		case !hadCur:
 			changes = append(changes, timelineChange{"removed", id, "clip removed"})
-		case old != cur:
+		case old.TrackID != cur.TrackID:
+			changes = append(changes, timelineChange{"moved", id, "clip moved from track " + old.TrackID + " to " + cur.TrackID})
+		case old.Item != cur.Item:
 			changes = append(changes, timelineChange{"changed", id, "clip timing or source changed"})
+		}
+	}
+	oldMarkers := timelineMarkers(before)
+	newMarkers := timelineMarkers(after)
+	markerIDs := make([]string, 0, len(oldMarkers)+len(newMarkers))
+	seenMarkers := map[string]bool{}
+	for id := range oldMarkers {
+		seenMarkers[id] = true
+		markerIDs = append(markerIDs, id)
+	}
+	for id := range newMarkers {
+		if !seenMarkers[id] {
+			markerIDs = append(markerIDs, id)
+		}
+	}
+	slices.Sort(markerIDs)
+	for _, id := range markerIDs {
+		old, hadOld := oldMarkers[id]
+		cur, hadCur := newMarkers[id]
+		switch {
+		case !hadOld:
+			changes = append(changes, timelineChange{"added", id, "marker added"})
+		case !hadCur:
+			changes = append(changes, timelineChange{"removed", id, "marker removed"})
+		case old != cur:
+			changes = append(changes, timelineChange{"changed", id, "marker changed"})
 		}
 	}
 	return changes
 }
 
-func timelineItems(t *timeline) map[string]timelineItem {
-	items := map[string]timelineItem{}
+func timelineItems(t *timeline) map[string]timelineItemRef {
+	items := map[string]timelineItemRef{}
 	for _, track := range t.Tracks {
 		for _, item := range track.Items {
-			items[item.ID] = item
+			items[item.ID] = timelineItemRef{TrackID: track.ID, Item: item}
 		}
 	}
 	return items
+}
+
+func timelineMarkers(t *timeline) map[string]timelineMarker {
+	markers := map[string]timelineMarker{}
+	for _, marker := range t.Markers {
+		markers[marker.ID] = marker
+	}
+	return markers
+}
+
+func validateTimelineAssets(t *timeline, assets map[string]asset) error {
+	if t == nil {
+		return nil
+	}
+	byHash := map[string]bool{}
+	for _, a := range assets {
+		byHash[a.Sha256] = true
+	}
+	for _, track := range t.Tracks {
+		for _, item := range track.Items {
+			ref := filepath.ToSlash(filepath.Clean(item.Asset))
+			if strings.HasPrefix(ref, "sha256:") || strings.HasPrefix(ref, "unhashed:") {
+				if !byHash[strings.TrimPrefix(strings.TrimPrefix(ref, "sha256:"), "unhashed:")] && !byHash[ref] {
+					return fmt.Errorf("timeline item %s refers to missing media object %q", item.ID, item.Asset)
+				}
+				continue
+			}
+			if _, ok := assets[ref]; !ok {
+				return fmt.Errorf("timeline item %s refers to missing media path %q", item.ID, item.Asset)
+			}
+		}
+	}
+	return nil
 }
 
 func timelineDigest(t *timeline) string {

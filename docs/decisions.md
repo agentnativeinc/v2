@@ -51,6 +51,7 @@ project/
 - The sidecar is intentionally a small v2-native editorial model, not a renderer or a promise of lossless NLE interchange. An OTIO adapter can be added later at the boundary without making OTIO or a second runtime dependency mandatory for every project.
 - Each save that records a render or assemble command also stores a `v2.render/1` manifest in `commit.json`: output path/hash, assemble/render settings, timeline digest, binary input hashes and v2 tool version. It excludes environment variables, credentials and machine-local paths.
 - The local diff API exposes structured timeline changes and render provenance beside the existing human-readable changes. A missing timeline is displayed as absent, never reconstructed from prose.
+- Save also checks every timeline item's `asset` against the current binary asset map (or a stored object hash); a missing media reference refuses the save. Semantic diff reports timebase, track moves, clip changes and marker changes rather than silently treating them as prose-only edits.
 - **Why:** free-text changes are excellent review context but cannot prove which source range or track item was edited. Exact rational values avoid floating-point drift, while optional sidecars preserve compatibility with old projects and leave renderer choice open.
 
 ## Agents learn the tool from a skill (2026-10-22)

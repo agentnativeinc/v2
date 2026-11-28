@@ -64,3 +64,18 @@ func TestSaveRejectsInvalidTimeline(t *testing.T) {
 	put(t, proj, ".v2/timeline.json", `{"schema":"v2.timeline/1","timebase":{"numerator":24,"denominator":0},"tracks":[]}`)
 	refused(t, proj, []string{"save", "--prompt", "make it", "-m", "bad timeline", "--change", "test"}, ".v2/timeline.json", "denominator")
 }
+
+func TestSaveRejectsTimelineReferenceToMissingMedia(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, ".v2/timeline.json", `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":24,"denominator":1},
+  "tracks":[{"id":"v1","kind":"video","items":[{
+    "id":"missing","asset":"assets/imported/not-there.mp4",
+    "timeline_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}},
+    "source_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}}
+  }]}]
+}`)
+	refused(t, proj, []string{"save", "--prompt", "make it", "-m", "missing media", "--change", "test"}, "missing media path")
+}

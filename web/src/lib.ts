@@ -14,6 +14,7 @@ export type Whole = { text: string; kind?: ChangeKind | undefined; src?: string 
 export type Cut = { at: number; removed: number; text: string };
 export type RationalTime = { numerator: number; denominator: number };
 export type TimelineRange = { start: RationalTime; duration: RationalTime };
+export type TimelineMarker = { id: string; at: RationalTime; name?: string };
 export type TimelineItem = {
   id: string;
   asset: string;
@@ -23,7 +24,7 @@ export type TimelineItem = {
   source_range: TimelineRange;
 };
 export type TimelineTrack = { id: string; kind: string; name?: string; items: TimelineItem[] };
-export type Timeline = { schema: string; timebase: RationalTime; tracks: TimelineTrack[] };
+export type Timeline = { schema: string; timebase: RationalTime; tracks: TimelineTrack[]; markers?: TimelineMarker[] };
 export type TimelineChange = { kind: string; id: string; detail: string };
 export type Version = {
   id: string;
@@ -136,18 +137,30 @@ export function timelineDiff(before: Timeline | undefined, after: Timeline | und
   const changes: TimelineChange[] = before.timebase.numerator === after.timebase.numerator && before.timebase.denominator === after.timebase.denominator
     ? []
     : [{ kind: "changed", id: "timebase", detail: "timeline timebase changed" }];
-  const oldItems = new Map(before.tracks.flatMap((t) => t.items.map((i) => [i.id, i] as const)));
-  const newItems = new Map(after.tracks.flatMap((t) => t.items.map((i) => [i.id, i] as const)));
+  const oldItems = new Map(before.tracks.flatMap((t) => t.items.map((i) => [i.id, { track: t.id, item: i }] as const)));
+  const newItems = new Map(after.tracks.flatMap((t) => t.items.map((i) => [i.id, { track: t.id, item: i }] as const)));
   const ids = [...new Set([...oldItems.keys(), ...newItems.keys()])].toSorted();
   return changes.concat(ids.flatMap((id) => {
     const oldItem = oldItems.get(id);
     const newItem = newItems.get(id);
     if (!oldItem) return [{ kind: "added", id, detail: "clip added" }];
     if (!newItem) return [{ kind: "removed", id, detail: "clip removed" }];
-    const oldKey = JSON.stringify([oldItem.asset, oldItem.kind, oldItem.timeline_range, oldItem.source_range]);
-    const newKey = JSON.stringify([newItem.asset, newItem.kind, newItem.timeline_range, newItem.source_range]);
+    if (oldItem.track !== newItem.track) return [{ kind: "moved", id, detail: `clip moved from track ${oldItem.track} to ${newItem.track}` }];
+    const oldKey = JSON.stringify([oldItem.item.asset, oldItem.item.kind, oldItem.item.timeline_range, oldItem.item.source_range]);
+    const newKey = JSON.stringify([newItem.item.asset, newItem.item.kind, newItem.item.timeline_range, newItem.item.source_range]);
     return oldKey === newKey ? [] : [{ kind: "changed", id, detail: "clip timing or source changed" }];
-  }));
+  }).concat((() => {
+    const oldMarkers = new Map((before.markers || []).map((m) => [m.id, m] as const));
+    const newMarkers = new Map((after.markers || []).map((m) => [m.id, m] as const));
+    const markerIDs = [...new Set([...oldMarkers.keys(), ...newMarkers.keys()])].toSorted();
+    return markerIDs.flatMap((id) => {
+      const oldMarker = oldMarkers.get(id);
+      const newMarker = newMarkers.get(id);
+      if (!oldMarker) return [{ kind: "added", id, detail: "marker added" }];
+      if (!newMarker) return [{ kind: "removed", id, detail: "marker removed" }];
+      return JSON.stringify(oldMarker) === JSON.stringify(newMarker) ? [] : [{ kind: "changed", id, detail: "marker changed" }];
+    });
+  })());
 }
 
 export const loadComments = () => api<Comment[]>("/api/comments");
