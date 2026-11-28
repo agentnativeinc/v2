@@ -71,6 +71,12 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			RunE:  func(*cobra.Command, []string) error { return runLog(".") },
 		},
 		&cobra.Command{
+			Use:   "doctor",
+			Short: "Validate the current structured timeline and its media references",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return runDoctor(".") },
+		},
+		&cobra.Command{
 			Use:   "comments",
 			Short: "List open comments from the v2 diff page and v2.video",
 			Args:  cobra.NoArgs,

@@ -21,6 +21,7 @@ cd your-video-project   # or a new empty folder
 v2 init                 # set up the project and teach your agent to use v2
 claude                  # ask for edits as usual; the agent saves a version after each one
 v2 log                  # list versions, newest first
+v2 doctor               # validate the current structured timeline and media references
 v2 diff                 # watch, compare and comment in the browser
 v2 restore 3            # bring back version 3 exactly, saved as a new version
 v2 push                 # upload to v2.video and print a private link

@@ -79,3 +79,21 @@ func TestSaveRejectsTimelineReferenceToMissingMedia(t *testing.T) {
 }`)
 	refused(t, proj, []string{"save", "--prompt", "make it", "-m", "missing media", "--change", "test"}, "missing media path")
 }
+
+func TestDoctorValidatesCurrentTimeline(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, ".v2/timeline.json", `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":24,"denominator":1},
+  "tracks":[{"id":"v1","kind":"video","items":[{
+    "id":"clip-1","asset":"assets/imported/clip.mp4",
+    "timeline_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}},
+    "source_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}}
+  }]}]
+}`)
+	writeRandom(t, filepath.Join(proj, "assets/imported/clip.mp4"), 1<<10)
+	if out := mustRun(t, proj, nil, "doctor"); !strings.Contains(out, "1 clip(s)") {
+		t.Fatalf("doctor output = %q", out)
+	}
+}
