@@ -150,7 +150,7 @@ func (c *cloner) gitMedia(versions []siteVersion) ([]need, error) {
 
 // v2Records are the only files a version may track in .v2. Anything else there, like a comments
 // file, would be read as the user's own.
-var v2Records = []string{assetsFile, commitFile, configFile, ".v2/ignore"}
+var v2Records = []string{assetsFile, commitFile, configFile, timelineFile, ".v2/ignore"}
 
 // checkTree refuses a version that tracks other files in .v2, or whose symlinks leave the project or
 // reach into .git or .v2. A clean relative target can't climb back out through another link.
