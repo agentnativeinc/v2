@@ -96,7 +96,7 @@ func TestDiffExposesTimelineAndRenderProvenance(t *testing.T) {
 	put(t, proj, ".v2/timeline.json", `{
   "schema":"v2.timeline/1",
   "timebase":{"numerator":24,"denominator":1},
-  "tracks":[],
+  "tracks":[{"id":"v1","kind":"video","items":[]}],
   "markers":[{"id":"m1","at":{"numerator":18,"denominator":1},"name":"title"}]
 }`)
 	put(t, proj, "src/edit.txt", "second\n")
@@ -127,7 +127,7 @@ func TestDiffExposesTimelineAndRenderProvenance(t *testing.T) {
 	if api.Versions[0].RenderManifest.Schema != "v2.render/1" || api.Versions[0].RenderManifest.Timeline != api.Versions[0].TimelineDigest {
 		t.Fatalf("provenance API = %+v", api.Versions[0].RenderManifest)
 	}
-	if len(api.Versions[1].TimelineChanges) != 1 || api.Versions[1].TimelineChanges[0].Kind != "changed" || api.Versions[1].TimelineChanges[0].ID != "m1" {
+	if len(api.Versions[1].TimelineChanges) != 2 || api.Versions[1].TimelineChanges[0].Kind != "added" || api.Versions[1].TimelineChanges[0].ID != "v1" || api.Versions[1].TimelineChanges[1].Kind != "changed" || api.Versions[1].TimelineChanges[1].ID != "m1" {
 		t.Fatalf("timeline diff API = %+v", api.Versions[1].TimelineChanges)
 	}
 }

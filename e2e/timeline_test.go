@@ -68,6 +68,13 @@ func TestSaveRejectsInvalidTimeline(t *testing.T) {
 	refused(t, proj, []string{"save", "--prompt", "make it", "-m", "bad timeline", "--change", "test"}, ".v2/timeline.json", "denominator")
 }
 
+func TestSaveRejectsUnknownTimelineFields(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, ".v2/timeline.json", `{"schema":"v2.timeline/1","timebase":{"numerator":24,"denominator":1},"tracks":[],"future_field":true}`)
+	refused(t, proj, []string{"save", "--prompt", "make it", "-m", "unknown field", "--change", "test"}, "unknown field")
+}
+
 func TestSaveRejectsTimelineReferenceToMissingMedia(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)

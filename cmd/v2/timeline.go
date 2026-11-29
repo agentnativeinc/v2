@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,8 +101,8 @@ func readTimelineFile(dir string, canonicalize bool) (*timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	var t timeline
-	if err := json.Unmarshal(b, &t); err != nil {
+	t, err := decodeTimeline(b)
+	if err != nil {
 		return nil, fmt.Errorf("%s is not valid JSON: %w", timelineFile, err)
 	}
 	if err := normalizeTimeline(&t); err != nil {
@@ -129,14 +130,32 @@ func timelineAt(dir, rev string) (*timeline, error) {
 		}
 		return nil, err
 	}
-	var t timeline
-	if err := json.Unmarshal([]byte(out), &t); err != nil {
+	t, err := decodeTimeline([]byte(out))
+	if err != nil {
 		return nil, fmt.Errorf("%s: bad %s: %w", rev, timelineFile, err)
 	}
 	if err := normalizeTimeline(&t); err != nil {
 		return nil, fmt.Errorf("%s: invalid %s: %w", rev, timelineFile, err)
 	}
 	return &t, nil
+}
+
+// decodeTimeline rejects unknown fields so a newer or misspelled field cannot be silently
+// discarded when save canonicalizes the sidecar. The schema version is the compatibility boundary.
+func decodeTimeline(b []byte) (timeline, error) {
+	var t timeline
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&t); err != nil {
+		return timeline{}, err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return timeline{}, errors.New("multiple JSON values")
+		}
+		return timeline{}, err
+	}
+	return t, nil
 }
 
 func normalizeTimeline(t *timeline) error {
@@ -271,6 +290,32 @@ func timelineDiff(before, after *timeline) []timelineChange {
 	if before.Timebase != after.Timebase {
 		changes = append(changes, timelineChange{"changed", "timebase", "timeline timebase changed"})
 	}
+	bTracks := timelineTracks(before)
+	aTracks := timelineTracks(after)
+	trackIDs := make([]string, 0, len(bTracks)+len(aTracks))
+	seenTracks := map[string]bool{}
+	for id := range bTracks {
+		seenTracks[id] = true
+		trackIDs = append(trackIDs, id)
+	}
+	for id := range aTracks {
+		if !seenTracks[id] {
+			trackIDs = append(trackIDs, id)
+		}
+	}
+	slices.Sort(trackIDs)
+	for _, id := range trackIDs {
+		old, hadOld := bTracks[id]
+		cur, hadCur := aTracks[id]
+		switch {
+		case !hadOld:
+			changes = append(changes, timelineChange{"added", id, "track added"})
+		case !hadCur:
+			changes = append(changes, timelineChange{"removed", id, "track removed"})
+		case old.Kind != cur.Kind || old.Name != cur.Name:
+			changes = append(changes, timelineChange{"changed", id, "track changed"})
+		}
+	}
 	b := timelineItems(before)
 	a := timelineItems(after)
 	ids := make([]string, 0, len(b)+len(a))
@@ -295,6 +340,9 @@ func timelineDiff(before, after *timeline) []timelineChange {
 			changes = append(changes, timelineChange{"removed", id, "clip removed"})
 		case old.TrackID != cur.TrackID:
 			changes = append(changes, timelineChange{"moved", id, "clip moved from track " + old.TrackID + " to " + cur.TrackID})
+			if old.Item != cur.Item {
+				changes = append(changes, timelineChange{"changed", id, "clip timing or source changed"})
+			}
 		case old.Item != cur.Item:
 			changes = append(changes, timelineChange{"changed", id, "clip timing or source changed"})
 		}
@@ -326,6 +374,14 @@ func timelineDiff(before, after *timeline) []timelineChange {
 		}
 	}
 	return changes
+}
+
+func timelineTracks(t *timeline) map[string]timelineTrack {
+	tracks := map[string]timelineTrack{}
+	for _, track := range t.Tracks {
+		tracks[track.ID] = track
+	}
+	return tracks
 }
 
 func timelineItems(t *timeline) map[string]timelineItemRef {
