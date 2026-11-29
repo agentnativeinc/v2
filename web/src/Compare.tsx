@@ -185,7 +185,9 @@ export function Compare({ project, h, A, B }: { project: string; h: History; A: 
             <p className="muted small">
               {A.renderManifest.tool}
               {A.renderManifest.output_sha256 ? ` · ${A.renderManifest.output_sha256.slice(0, 19)}…` : ""}
-              {(A.renderManifest.timeline || A.timelineDigest) ? ` · timeline ${(A.renderManifest.timeline || A.timelineDigest)?.slice(0, 19)}…` : ""}
+              {A.renderManifest.timeline || A.timelineDigest
+                ? ` · timeline ${(A.renderManifest.timeline || A.timelineDigest)?.slice(0, 19)}…`
+                : ""}
             </p>
           </Box>
         )}
