@@ -22,6 +22,8 @@ const timelineFile = ".v2/timeline.json"
 
 const minInt64 = -1 << 63
 
+var errTimelineAbsent = errors.New("timeline sidecar is absent")
+
 type rationalTime struct {
 	Numerator   int64 `json:"numerator"`
 	Denominator int64 `json:"denominator"`
@@ -76,6 +78,14 @@ func readTimeline(dir string) (*timeline, error) {
 	return readTimelineFile(dir, true)
 }
 
+func readOptionalTimeline(dir string) (*timeline, error) {
+	t, err := readTimeline(dir)
+	if errors.Is(err, errTimelineAbsent) {
+		return nil, nil //nolint:nilnil // an absent optional sidecar is a successful no-timeline result.
+	}
+	return t, err
+}
+
 // readTimelineReadOnly validates the sidecar without changing the working tree. It is used by
 // diagnostics such as `v2 doctor`; saving is the operation that canonicalizes the file.
 func readTimelineReadOnly(dir string) (*timeline, error) {
@@ -85,7 +95,7 @@ func readTimelineReadOnly(dir string) (*timeline, error) {
 func readTimelineFile(dir string, canonicalize bool) (*timeline, error) {
 	b, err := os.ReadFile(filepath.Join(dir, timelineFile))
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, errTimelineAbsent
 	}
 	if err != nil {
 		return nil, err
@@ -115,7 +125,7 @@ func timelineAt(dir, rev string) (*timeline, error) {
 	if err != nil {
 		message := err.Error()
 		if strings.Contains(message, "path '"+timelineFile+"' does not exist") || strings.Contains(message, "does not exist") || strings.Contains(message, "exists on disk, but not") {
-			return nil, nil
+			return nil, errTimelineAbsent
 		}
 		return nil, err
 	}
@@ -221,11 +231,11 @@ func normalizeRational(r rationalTime) (rationalTime, error) {
 	if r.Denominator < 0 {
 		r.Numerator, r.Denominator = -r.Numerator, -r.Denominator
 	}
-	a, b := absInt64(r.Numerator), uint64(r.Denominator)
+	a, b := absInt64(r.Numerator), absInt64(r.Denominator)
 	g := gcd(a, b)
 	if g > 1 {
-		r.Numerator /= int64(g)
-		r.Denominator /= int64(g)
+		r.Numerator /= int64(g)   //nolint:gosec // gcd is bounded by the int64 inputs.
+		r.Denominator /= int64(g) //nolint:gosec // gcd is bounded by the positive denominator.
 	}
 	return r, nil
 }
@@ -361,11 +371,14 @@ func validateTimelineAssets(t *timeline, assets map[string]asset) error {
 	return nil
 }
 
-func timelineDigest(t *timeline) string {
+func timelineDigest(t *timeline) (string, error) {
 	if t == nil {
-		return ""
+		return "", nil
 	}
-	b, _ := json.Marshal(t)
+	b, err := json.Marshal(t)
+	if err != nil {
+		return "", fmt.Errorf("marshal timeline: %w", err)
+	}
 	sum := sha256.Sum256(b)
-	return fmt.Sprintf("sha256:%x", sum)
+	return fmt.Sprintf("sha256:%x", sum), nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,6 +17,9 @@ func runDoctor(dir string) error {
 		return err
 	}
 	timeline, err := readTimelineReadOnly(dir)
+	if errors.Is(err, errTimelineAbsent) {
+		timeline, err = nil, nil
+	}
 	if err != nil {
 		return err
 	}

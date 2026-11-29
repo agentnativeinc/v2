@@ -169,6 +169,9 @@ func (s *diffServer) loadView(v string) (versionView, error) {
 	}
 	if i := slices.Index(versions, v); i > 0 {
 		before, err := timelineAt(s.dir, versions[i-1])
+		if errors.Is(err, errTimelineAbsent) {
+			before, err = nil, nil
+		}
 		if err != nil {
 			return versionView{}, err
 		}

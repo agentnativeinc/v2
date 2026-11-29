@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -81,6 +82,9 @@ func printVersion(dir, v, prev string) error {
 		before := (*timeline)(nil)
 		if prev != "" {
 			before, err = timelineAt(dir, prev)
+			if errors.Is(err, errTimelineAbsent) {
+				before, err = nil, nil
+			}
 			if err != nil {
 				return err
 			}

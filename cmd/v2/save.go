@@ -76,7 +76,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	assemble := cmp.Or(in.assemble, cfg.Assemble)
 	render := cmp.Or(in.render, cfg.Render)
 
-	timeline, err := readTimeline(dir)
+	timeline, err := readOptionalTimeline(dir)
 	if err != nil {
 		return "", err
 	}
@@ -106,6 +106,10 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		return "", err
 	}
 	if err := validateTimelineAssets(timeline, assets); err != nil {
+		return "", err
+	}
+	digest, err := timelineDigest(timeline)
+	if err != nil {
 		return "", err
 	}
 	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
@@ -152,9 +156,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		Render:         render,
 		SavedAt:        cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
 		Timeline:       timeline,
-		TimelineDigest: timelineDigest(timeline),
+		TimelineDigest: digest,
 	}
-	info.RenderManifest = makeRenderManifest(render, assemble, timeline, assets)
+	info.RenderManifest = makeRenderManifest(render, assemble, digest, assets)
 	if err := writeJSON(filepath.Join(dir, commitFile), info); err != nil {
 		return "", err
 	}
@@ -177,7 +181,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	return version, nil
 }
 
-func makeRenderManifest(render, assemble string, timeline *timeline, assets map[string]asset) *renderManifest {
+func makeRenderManifest(render, assemble, digest string, assets map[string]asset) *renderManifest {
 	if render == "" && assemble == "" {
 		return nil
 	}
@@ -186,7 +190,7 @@ func makeRenderManifest(render, assemble string, timeline *timeline, assets map[
 		Output:   render,
 		Assemble: assemble,
 		Render:   render,
-		Timeline: timelineDigest(timeline),
+		Timeline: digest,
 		Tool:     "v2/" + version,
 	}
 	if output, ok := assets[render]; ok {
