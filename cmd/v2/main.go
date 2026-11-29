@@ -62,6 +62,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			},
 		},
 		importCmd(),
+		styleCmd(),
 		saveCmd(),
 		diffCmd(),
 		&cobra.Command{
