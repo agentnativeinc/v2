@@ -1,0 +1,15 @@
+/* explainer kit styles: dark glass panels, coloured edges, Geist + Geist Mono. */
+#shape,#cursor{display:none}
+#stage{color:#F5F5F7;font-feature-settings:"tnum" 1,"ss01" 1}
+.k{position:absolute;box-sizing:border-box}
+.w{display:inline-block;will-change:auto}
+.tag{display:flex;align-items:center;gap:14px;font-family:'Geist Mono',monospace;font-size:26px;letter-spacing:.16em;text-transform:uppercase;color:#C9C9D3;white-space:nowrap}
+.tag i{display:block;width:12px;height:12px;border-radius:50%}
+.card{background:rgba(16,17,24,.88);border:2px solid color-mix(in srgb,var(--c) 70%,transparent);border-radius:24px;
+  box-shadow:0 0 0 1px rgba(255,255,255,.04) inset,0 0 46px -6px color-mix(in srgb,var(--c) 55%,transparent),0 30px 60px -20px rgba(0,0,0,.7)}
+.h1{font-weight:800;letter-spacing:-.03em;line-height:1.02}
+.h2{font-weight:700;letter-spacing:-.02em;line-height:1.08}
+.mono{font-family:'Geist Mono',monospace}
+.dim{color:#9A9AA6}
+.cap{font-family:'Geist Mono',monospace;font-size:24px;letter-spacing:.14em;text-transform:uppercase;color:#9A9AA6}
+.line{position:absolute;height:6px;border-radius:3px;transform-origin:0 50%}
