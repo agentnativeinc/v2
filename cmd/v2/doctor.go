@@ -15,7 +15,7 @@ func runDoctor(dir string) error {
 	if err != nil {
 		return err
 	}
-	timeline, err := readTimeline(dir)
+	timeline, err := readTimelineReadOnly(dir)
 	if err != nil {
 		return err
 	}

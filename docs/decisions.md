@@ -55,6 +55,10 @@ project/
 - `v2 doctor` validates the current working tree before save, using the actual media files on disk rather than only the last saved `assets.json`.
 - **Why:** free-text changes are excellent review context but cannot prove which source range or track item was edited. Exact rational values avoid floating-point drift, while optional sidecars preserve compatibility with old projects and leave renderer choice open.
 
+## Timeline diagnostics do not rewrite the working tree (2026-11-29)
+- `v2 doctor` validates `.v2/timeline.json` in place and leaves its formatting untouched; `v2 save` remains the operation that canonicalizes the sidecar before versioning it.
+- **Why:** a diagnostic command should be safe to run while inspecting or reviewing a project. Canonicalization is a useful save invariant, but an implicit write during doctor would create an unrequested working-tree change and could obscure the state being diagnosed.
+
 ## Agents learn the tool from a skill (2026-10-22)
 - A skill file teaches agents to use `v2`, and `v2 init` also writes `AGENTS.md` as the fallback for Codex.
 

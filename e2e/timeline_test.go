@@ -100,3 +100,22 @@ func TestDoctorValidatesCurrentTimeline(t *testing.T) {
 		t.Fatalf("doctor output = %q", out)
 	}
 }
+
+func TestDoctorDoesNotRewriteTimeline(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	raw := `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":48000,"denominator":2000},
+  "tracks":[],
+  "markers":[{"id":"m1","at":{"numerator":24,"denominator":2},"name":"title"}]
+}`
+	put(t, proj, ".v2/timeline.json", raw)
+	before := read(t, filepath.Join(proj, ".v2/timeline.json"))
+	if out := mustRun(t, proj, nil, "doctor"); !strings.Contains(out, "0 track(s)") {
+		t.Fatalf("doctor output = %q", out)
+	}
+	if got := read(t, filepath.Join(proj, ".v2/timeline.json")); got != before {
+		t.Fatalf("doctor rewrote timeline:\nbefore %s\nafter %s", before, got)
+	}
+}

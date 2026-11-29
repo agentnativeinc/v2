@@ -73,6 +73,16 @@ type timelineItemRef struct {
 }
 
 func readTimeline(dir string) (*timeline, error) {
+	return readTimelineFile(dir, true)
+}
+
+// readTimelineReadOnly validates the sidecar without changing the working tree. It is used by
+// diagnostics such as `v2 doctor`; saving is the operation that canonicalizes the file.
+func readTimelineReadOnly(dir string) (*timeline, error) {
+	return readTimelineFile(dir, false)
+}
+
+func readTimelineFile(dir string, canonicalize bool) (*timeline, error) {
 	b, err := os.ReadFile(filepath.Join(dir, timelineFile))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -92,7 +102,7 @@ func readTimeline(dir string) (*timeline, error) {
 		return nil, err
 	}
 	canonical = append(canonical, '\n')
-	if !bytes.Equal(bytes.TrimSpace(b), bytes.TrimSpace(canonical)) {
+	if canonicalize && !bytes.Equal(bytes.TrimSpace(b), bytes.TrimSpace(canonical)) {
 		if err := walk.WriteFile(filepath.Join(dir, timelineFile), canonical); err != nil {
 			return nil, fmt.Errorf("canonicalize %s: %w", timelineFile, err)
 		}
