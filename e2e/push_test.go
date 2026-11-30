@@ -679,7 +679,7 @@ func TestPublishAndUnpublish(t *testing.T) {
 	for _, step := range []struct{ cmd, want, state string }{
 		{"publish", "public: anyone with the link can watch it: " + link, "public"},
 		{"publish", "already public: " + link, "public"},
-		{"unpublish", "private: only you can watch it now", "private"},
+		{"unpublish", "private: only you and the people you added can watch it now", "private"},
 		{"unpublish", "already private: " + link, "private"},
 	} {
 		out, code := v2(t, proj, env, step.cmd)

@@ -107,7 +107,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		},
 		&cobra.Command{
 			Use:   "unpublish",
-			Short: "Make this project private again: only you can watch it",
+			Short: "Make this project private again: only you and the people you added can watch it",
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runVisibility(".", "private") },
 		},

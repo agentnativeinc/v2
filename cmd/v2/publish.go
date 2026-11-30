@@ -7,16 +7,22 @@ import (
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
 
-func runVisibility(dir, visibility string) error {
+// pushedProject is the signed-in login and the v2.video id of the project in dir.
+func pushedProject(dir string) (login, string, error) {
 	dir, err := findProject(dir)
 	if err != nil {
-		return err
+		return login{}, "", err
 	}
 	videoID := gitx.Config(dir, "v2.video")
 	if videoID == "" {
-		return errors.New("this project isn't on v2.video yet. Run v2 push first, then try again")
+		return login{}, "", errors.New("this project isn't on v2.video yet. Run v2 push first, then try again")
 	}
 	l, err := readLogin()
+	return l, videoID, err
+}
+
+func runVisibility(dir, visibility string) error {
+	l, videoID, err := pushedProject(dir)
 	if err != nil {
 		return err
 	}
@@ -34,7 +40,7 @@ func runVisibility(dir, visibility string) error {
 	case visibility == "public":
 		fmt.Printf("already public: %s\n", link)
 	case out.Changed:
-		fmt.Printf("private: only you can watch it now. Links you shared stop working: %s\n", link)
+		fmt.Printf("private: only you and the people you added can watch it now. Links you shared stop working: %s\n", link)
 	default:
 		fmt.Printf("already private: %s\n", link)
 	}

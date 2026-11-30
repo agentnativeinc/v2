@@ -1,30 +1,13 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/agentnativeinc/v2/internal/gitx"
 )
 
 // People are added to one project on v2.video by email. A collaborator signs in to v2.video and watches
 // every version; a client signs in with a code sent to their email and watches only versions sent for review.
-
-// pushedProject is the signed-in login and the v2.video id of the project in dir.
-func pushedProject(dir string) (login, string, error) {
-	dir, err := findProject(dir)
-	if err != nil {
-		return login{}, "", err
-	}
-	videoID := gitx.Config(dir, "v2.video")
-	if videoID == "" {
-		return login{}, "", errors.New("this project isn't on v2.video yet. Run v2 push first, then try again")
-	}
-	l, err := readLogin()
-	return l, videoID, err
-}
 
 type person struct {
 	Email string `json:"email"`
