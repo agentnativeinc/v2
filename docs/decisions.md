@@ -363,3 +363,10 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **The agent mentions Discord only when v2 fails or falls short.** AGENTS.md tells it to give the link when a `v2` command fails in a way it can't fix, or the user wants something v2 doesn't do, at most once per session. v2 can't tell who is already in the Discord, so a mention tied to a problem is the one that doesn't nag people who already joined.
 - **`v2 login` prints the link once,** because login happens once per computer.
 - **No per-push or per-session line.** Every push would repeat it to people already there.
+
+## People on a project (2026-11-30)
+- **Owners add people to one project by email.** A collaborator has a v2.video account and watches every version. A client has none: they sign in with a code sent to their email and watch only versions the owner sent for review. There is no shared password and no "anyone with the link" setting; removing someone ends their access.
+- **Commands, not flags on push:** `v2 people`, `v2 people add <email> [--client]`, `v2 people remove <email>`, and `v2 review [vN]`. Each needs a pushed project, like `v2 publish`.
+- **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
+- **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
+- **Nobody added can push, download, copy or see prompts and files on a private project.** Pushing by others waits for a review flow.

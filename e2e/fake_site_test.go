@@ -70,6 +70,8 @@ type fakeSite struct {
 	tooOld     bool // refuse every call but cli:latest, as the site does a v2 below CLI_MIN
 	taken      bool // refuse a new project's cli:push: the account already has one of that name
 	visibility map[string]string
+	people     map[string]string // email -> role, for v2 people
+	reviewed   []int             // versions sent for review
 }
 
 const partSize = 64 << 20
@@ -80,7 +82,7 @@ func startSite(t *testing.T) *fakeSite {
 	site := &fakeSite{
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
-		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{},
+		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -281,6 +283,8 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 		}
 		f.visibility[id] = want
 		reply(w, map[string]any{"changed": before != want, "url": "/v/demo"})
+	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
+		f.peopleCall(w, fn, args)
 	case "cli:logout":
 		f.loggedOut = true
 		reply(w, nil)
@@ -416,4 +420,89 @@ func (f *fakeSite) download(w http.ResponseWriter, blob string, first bool, cut 
 		f.downloads[blob]++
 	}
 	_, _ = w.Write(cut(data))
+}
+
+// peopleCall answers the calls behind v2 people and v2 review, like the site: emails lowercased, one role each.
+func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]any) {
+	emails := []string{}
+	if list, ok := args["emails"].([]any); ok {
+		for _, e := range list {
+			emails = append(emails, strings.ToLower(strings.TrimSpace(e.(string))))
+		}
+	}
+	switch fn {
+	case "cli:people":
+		people := make([]map[string]string, 0, len(f.people))
+		for email, role := range f.people {
+			people = append(people, map[string]string{"email": email, "role": role})
+		}
+		reviewed := make([]json.Number, len(f.reviewed))
+		for i, n := range f.reviewed {
+			reviewed[i] = whole(n)
+		}
+		reply(w, map[string]any{"people": people, "reviewed": reviewed, "url": "/v/demo"})
+	case "cli:addPeople":
+		results := []map[string]string{}
+		for _, e := range emails {
+			if !strings.Contains(e, "@") {
+				refuse(w, `"`+e+`" isn't an email address.`)
+				return
+			}
+			result := "added"
+			if had, ok := f.people[e]; ok && had == args["role"] {
+				result = "same"
+			} else if ok {
+				result = "changed"
+			}
+			f.people[e] = args["role"].(string)
+			results = append(results, map[string]string{"email": e, "result": result})
+		}
+		reply(w, map[string]any{"results": results, "url": "/v/demo"})
+	case "cli:removePeople":
+		results := []map[string]any{}
+		for _, e := range emails {
+			_, had := f.people[e]
+			delete(f.people, e)
+			results = append(results, map[string]any{"email": e, "removed": had})
+		}
+		reply(w, results)
+	case "cli:sendForReview":
+		f.sendForReview(w, args)
+	}
+}
+
+func (f *fakeSite) sendForReview(w http.ResponseWriter, args map[string]any) {
+	latest := 0
+	for _, push := range f.pushes {
+		for _, v := range push["versions"].([]any) {
+			latest = max(latest, int(v.(map[string]any)["n"].(float64)))
+		}
+	}
+	n := latest
+	if want, ok := args["n"].(float64); ok {
+		n = int(want)
+	}
+	if n == 0 || n > latest {
+		refuse(w, fmt.Sprintf("V%d isn't on v2.video. Run `v2 push` first.", n))
+		return
+	}
+	already := false
+	for _, r := range f.reviewed {
+		already = already || r == n
+	}
+	if !already {
+		f.reviewed = append(f.reviewed, n)
+	}
+	clients := 0
+	for _, role := range f.people {
+		if role == "client" {
+			clients++
+		}
+	}
+	reply(w, map[string]any{"n": whole(n), "already": already, "clients": whole(clients), "url": fmt.Sprintf("/v/demo/%d", n)})
+}
+
+// whole writes n the way the site does: 1.0, not 1.
+func whole(n int) json.Number {
+	return json.Number(strconv.Itoa(n) + ".0")
 }

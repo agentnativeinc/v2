@@ -111,6 +111,13 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runVisibility(".", "private") },
 		},
+		peopleCmd(),
+		&cobra.Command{
+			Use:   "review [vN]",
+			Short: "Let clients watch a pushed version (the latest if none is given)",
+			Args:  cobra.MaximumNArgs(1),
+			RunE:  func(_ *cobra.Command, args []string) error { return runReview(".", args) },
+		},
 		&cobra.Command{
 			Use:   "restore <vN>",
 			Short: "Bring the folder back to version N exactly (saved as a new version)",
@@ -129,6 +136,30 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+func peopleCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "people",
+		Short: "List the people added to this project on v2.video",
+		Args:  cobra.NoArgs,
+		RunE:  func(*cobra.Command, []string) error { return runPeople(".") },
+	}
+	var client bool
+	add := &cobra.Command{
+		Use:   "add <email>...",
+		Short: "Let these emails watch and comment on this project (as collaborators, or clients with --client)",
+		Args:  cobra.MinimumNArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
+	}
+	add.Flags().BoolVar(&client, "client", false, "add them as clients: no v2.video account, and only versions sent for review")
+	c.AddCommand(add, &cobra.Command{
+		Use:   "remove <email>...",
+		Short: "Stop these emails from opening this project",
+		Args:  cobra.MinimumNArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleRemove(".", args) },
+	})
+	return c
 }
 
 func importCmd() *cobra.Command {
