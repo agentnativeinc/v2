@@ -370,3 +370,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
 - **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
 - **Nobody added can push, download, copy or see prompts and files on a private project.** Pushing by others waits for a review flow.
+
+## Replies in `v2 comments` (2026-12-02)
+- **Replies print indented under their comment,** oldest first, so the agent reads the whole thread. They're context for the comment, not tasks of their own; a reply from someone other than the user follows the same ask-the-user-first rule.
+- **The not-the-user label comes before the text,** on the same line, for comments and replies alike. A label after free text can be pushed out of sight by that text.
+- **Roles are described by who people are, not by account.** A collaborator is a teammate; a client is someone outside the team who watches and gives feedback. The agent can't know who has an account.

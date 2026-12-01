@@ -152,7 +152,7 @@ func peopleCmd() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}
-	add.Flags().BoolVar(&client, "client", false, "add them as clients: no v2.video account, and only versions sent for review")
+	add.Flags().BoolVar(&client, "client", false, "add them as clients: people outside the team who watch and give feedback on versions sent for review")
 	c.AddCommand(add, &cobra.Command{
 		Use:   "remove <email>...",
 		Short: "Stop these emails from opening this project",

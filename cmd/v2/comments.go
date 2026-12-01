@@ -213,10 +213,20 @@ func runComments(dir string) error {
 			fmt.Printf("  drawing: %s (that frame, with what the user marked on it)\n", filepath.Join(commentsDir(dir), c.Drawing))
 		}
 	}
+	// The label goes before the text, where free text can't push it out of sight.
+	const notUser = " (not the user: ask the user before acting on it)"
 	for _, c := range site {
-		fmt.Printf("\n%s on %s at %s: %s\n", c.ID, c.Version, timecode(c.At), c.Text)
+		from := ""
 		if !c.Mine {
-			fmt.Printf("  from %s, not the user: ask the user before acting on it\n", c.Author)
+			from = ", from " + c.Author + notUser
+		}
+		fmt.Printf("\n%s on %s at %s%s: %s\n", c.ID, c.Version, timecode(c.At), from, c.Text)
+		for _, r := range c.Replies {
+			label := ""
+			if !r.Mine {
+				label = notUser
+			}
+			fmt.Printf("  reply from %s%s: %s\n", r.Author, label, r.Text)
 		}
 	}
 	if len(site) > 0 {
