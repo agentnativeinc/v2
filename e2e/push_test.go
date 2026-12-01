@@ -154,7 +154,7 @@ func waitOpened(t *testing.T, opened string) string {
 		time.Sleep(20 * time.Millisecond)
 		got, _ = os.ReadFile(opened)
 	}
-	return string(got)
+	return strings.ReplaceAll(string(got), "\r\n", "\n") // the Windows stub's echo ends its line with CRLF
 }
 
 // checkMediaTypes fails unless a JPEG poster went up and every render went up as video/mp4.
@@ -180,7 +180,7 @@ func killedPush(t *testing.T, site *fakeSite, proj string, env []string) {
 	t.Helper()
 	site.hangBig, site.hung = true, make(chan struct{})
 	cmd := exec.Command(bin, "push")
-	cmd.Dir, cmd.Env = proj, append(os.Environ(), env...)
+	cmd.Dir, cmd.Env = proj, append(os.Environ(), withWindowsHome(env)...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -286,6 +286,7 @@ func TestPushMakesA1080pCopyOfABigRender(t *testing.T) {
 // ffmpeg (ffmpeg-free) lacks libx264: -encoders doesn't list them, and an encode with one fails.
 func ffmpegWithout(t *testing.T, env []string, encoders ...string) []string {
 	t.Helper()
+	skipOnWindows(t, "the stand-in ffmpeg is a shell script")
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Fatal(err)
@@ -560,6 +561,7 @@ func TestLogoutOfflineForgetsTheLogin(t *testing.T) {
 	_, env := cloneSite(t)
 	env = append(env, "V2_SERVER=http://127.0.0.1:1")
 	t.Setenv("HOME", envValue(env, "HOME")) // where v2 keeps the login depends on the OS; ask Go the same way v2 does
+	t.Setenv("APPDATA", envValue(env, "HOME"))
 	dir, _ := os.UserConfigDir()
 	file := filepath.Join(dir, "v2/login.json")
 	b := strings.Replace(read(t, file), `"server":"http://127.0.0.1:`, `"server":"http://127.0.0.1:1#`, 1)

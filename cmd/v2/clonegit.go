@@ -173,8 +173,11 @@ func (c *cloner) checkTree(tag string) error {
 		if err != nil {
 			return err
 		}
-		inside := filepath.Join(path.Dir(e.path), target)
-		if path.IsAbs(target) || path.Clean(target) != target || inside == ".." || strings.HasPrefix(inside, "../") {
+		// path, not filepath: on Windows filepath.Join writes backslashes, and "../" would never match.
+		// Windows also reads a backslash or a drive (C:) in a target as a way out, so neither is allowed anywhere.
+		inside := path.Join(path.Dir(e.path), target)
+		if path.IsAbs(target) || path.Clean(target) != target || inside == ".." || strings.HasPrefix(inside, "../") ||
+			strings.Contains(target, `\`) || filepath.VolumeName(target) != "" {
 			return fmt.Errorf("%s: the symlink %s points outside the project; refusing to clone it", tag, e.path)
 		}
 		if top, _, _ := strings.Cut(inside, "/"); strings.EqualFold(top, ".git") || strings.EqualFold(top, ".v2") {

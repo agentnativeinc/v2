@@ -12,6 +12,14 @@ macOS and Linux:
 curl -fsSL https://v2.video/install.sh | sh
 ```
 
+Windows (native, no WSL), until releases include it: build from source (below), or
+
+```powershell
+winget install Git.Git Gyan.FFmpeg GoLang.Go OpenJS.NodeJS
+```
+
+then follow "Build from source" with `-o v2.exe`, and put `v2.exe` on your PATH.
+
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 
 ## Use

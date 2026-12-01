@@ -153,7 +153,7 @@ func unpack(file []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := zr.Open("v2")
+	f, err := zr.Open(platform.ReleaseBinary)
 	if err != nil {
 		return nil, fmt.Errorf("%s has no v2 inside: %w", platform.ReleaseFile, err)
 	}
@@ -163,7 +163,8 @@ func unpack(file []byte) ([]byte, error) {
 
 // replaceExecutable puts bin in exe's place only once it runs as version v, so a failure leaves exe as it was.
 func replaceExecutable(exe string, bin []byte, v string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(exe), ".v2-update-*")
+	// The temp file keeps exe's extension: Windows runs only a file named .exe.
+	tmp, err := os.CreateTemp(filepath.Dir(exe), ".v2-update-*"+filepath.Ext(exe))
 	if err != nil {
 		return fmt.Errorf("can't write next to %s, so it can't be replaced: %w", exe, err)
 	}
@@ -176,5 +177,5 @@ func replaceExecutable(exe string, bin []byte, v string) error {
 	if want := "v2 version " + v + "\n"; err != nil || string(out) != want {
 		return fmt.Errorf("the new v2 didn't run as %s (%q, %v); nothing changed", v, out, err) //nolint:errorlint // err is nil when the output is wrong, and %w would print that as %!w(<nil>)
 	}
-	return os.Rename(tmp.Name(), exe)
+	return swapExecutable(tmp.Name(), exe)
 }

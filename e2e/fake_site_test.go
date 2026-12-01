@@ -23,7 +23,11 @@ func siteEnv(t *testing.T, url string) ([]string, string) {
 	for _, name := range []string{"open", "xdg-open"} {
 		must(t, os.WriteFile(filepath.Join(noBrowser, name), []byte("#!/bin/sh\necho \"$1\" >> "+opened+"\n"), 0o755))
 	}
-	return append([]string{"PATH=" + noBrowser + ":" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "V2_SERVER=" + url, "V2_SITE=https://site.test"}, gitIdentity...), opened
+	// Windows opens links with explorer, and finds explorer.cmd here first. Delayed expansion keeps a
+	// link's & from splitting the line.
+	stub := "@setlocal EnableDelayedExpansion\r\n@set \"u=%~1\"\r\n@>>\"" + opened + "\" echo(!u!\r\n"
+	must(t, os.WriteFile(filepath.Join(noBrowser, "explorer.cmd"), []byte(stub), 0o755))
+	return append([]string{"PATH=" + noBrowser + pathSep + os.Getenv("PATH"), "HOME=" + t.TempDir(), "V2_SERVER=" + url, "V2_SITE=https://site.test"}, gitIdentity...), opened
 }
 
 // fakeSite stands in for v2.video's HTTP API, and for the signed part uploads and downloads of its

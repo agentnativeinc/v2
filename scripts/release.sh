@@ -9,7 +9,7 @@ ACCOUNT=${V2_RELEASE_ACCOUNT:?set V2_RELEASE_ACCOUNT}
 KEY=${V2_SIGNING_KEY:?set V2_SIGNING_KEY}
 ROOT=$(pwd)
 # The release's downloads. checksums.txt and checksums.txt.sig go up beside them.
-FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64"
+FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64 v2-windows-amd64.zip v2-windows-arm64.zip"
 
 echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || {
   echo "version must look like v0.9.0" >&2
@@ -37,6 +37,10 @@ D=$(mktemp -d)
 for a in arm64 amd64; do
   GOOS=darwin GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$V" -o "$D/v2-$a" ./cmd/v2
   CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$V" -o "$D/v2-linux-$a" ./cmd/v2
+  # Windows gets a zip holding v2.exe, the name v2 update looks for inside it.
+  mkdir -p "$D/win-$a"
+  GOOS=windows GOARCH=$a go build -trimpath -ldflags="-s -w -X main.version=$V" -o "$D/win-$a/v2.exe" ./cmd/v2
+  (cd "$D/win-$a" && zip -q "$D/v2-windows-$a.zip" v2.exe)
   # This busybox has musl, not glibc, so a Linux build that isn't static fails to start here.
   [ "$(docker run --rm --platform linux/$a -v "$D:/r:ro" --entrypoint /r/v2-linux-$a busybox:1.36.1-musl --version)" = "v2 version $V" ] ||
     {

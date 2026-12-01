@@ -164,9 +164,18 @@ func checkPlace(dir string) error {
 		return err
 	}
 	broad := []string{"/", "/Users", "/home", "/tmp", os.TempDir()}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	// Windows names Movies "Videos" (so does a desktop Linux), and OneDrive often holds Desktop and Documents.
+	desktopDirs := []string{"Desktop", "Documents", "Downloads", "Movies", "Videos", "Music", "Pictures"}
+	homes := []string{os.Getenv("OneDrive")}
+	if home, err := os.UserHomeDir(); err == nil {
+		homes = append(homes, home)
+	}
+	for _, home := range homes {
+		if home == "" {
+			continue
+		}
 		broad = append(broad, home)
-		for _, d := range []string{"Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"} {
+		for _, d := range desktopDirs {
 			broad = append(broad, filepath.Join(home, d))
 		}
 	}

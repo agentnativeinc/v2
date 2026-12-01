@@ -31,6 +31,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		Version:      version,
 		SilenceUsage: true, // on error, print just the error, not the whole help text
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			removeOldExecutable()
 			if cmd.Name() != "update" {
 				notifyUpdate()
 			}
