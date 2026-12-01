@@ -29,8 +29,11 @@ func listVersions(dir string) ([]string, error) {
 	var numbers []int
 	for tag := range strings.FieldsSeq(out) {
 		if m := versionTag.FindStringSubmatch(tag); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			numbers = append(numbers, n)
+			// A number too big for int (a tag no save would ever make) is skipped, not read as 0:
+			// a fake v0 would make every later command that opens it fail on a tag that doesn't exist.
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				numbers = append(numbers, n)
+			}
 		}
 	}
 	slices.Sort(numbers)
