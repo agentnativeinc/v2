@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build, sign and upload a v2 release: scripts/release.sh v0.9.0, from the repo root on a clean main
 # with that tag on HEAD. It doesn't make it live: scripts/check-live.sh says how.
-# Needs V2_RELEASE_BUCKET, V2_RELEASE_ACCOUNT (Cloudflare account id) and V2_SIGNING_KEY (path to the ed25519 key).
+# Needs V2_RELEASE_BUCKET, V2_RELEASE_ACCOUNT (the storage account id) and V2_SIGNING_KEY (path to the ed25519 key).
 set -eu
 V=${1:?usage: scripts/release.sh vX.Y.Z}
 BUCKET=${V2_RELEASE_BUCKET:?set V2_RELEASE_BUCKET}
@@ -54,7 +54,7 @@ lipo -create -output "$D/v2" "$D/v2-arm64" "$D/v2-amd64"
 (cd "$D" && ditto -c -k v2 v2-macos.zip && shasum -a 256 $FILES >checksums.txt)
 go run ./scripts/sign "$KEY" "$D/checksums.txt"
 
-# wrangler reads a wrangler.toml in the current folder; the release folder has none.
+# The upload tool reads a config file in the current folder; the release folder has none.
 cd "$D"
 for f in $FILES checksums.txt checksums.txt.sig; do
   case $f in
@@ -62,7 +62,7 @@ for f in $FILES checksums.txt checksums.txt.sig; do
   *.txt) ctype=text/plain ;;
   *) ctype=application/octet-stream ;;
   esac
-  CLOUDFLARE_ACCOUNT_ID=$ACCOUNT npx --yes wrangler r2 object put "$BUCKET/cli/$V/$f" --file "$f" --content-type "$ctype" --remote
+  CLOUDFLARE_ACCOUNT_ID=$ACCOUNT npx --yes wrangler r2 object put "$BUCKET/cli/$V/$f" --file "$f" --content-type "$ctype" --remote # public-ok(2027-06-01): the upload command itself
 done
 echo "uploaded $BUCKET/cli/$V/ from $D"
 "$ROOT/scripts/check-live.sh" "$V" || {

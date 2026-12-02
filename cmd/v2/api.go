@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultServer = "https://festive-scorpion-564.convex.cloud"
+	defaultServer = "https://festive-scorpion-564.convex.cloud" // public-ok(2027-06-01): every released binary calls it
 	defaultSite   = "https://v2.video"
 	// Storage takes at most 10,000 parts per file, so 64 MiB parts cover a file up to 625 GiB.
 	partSize = 64 << 20

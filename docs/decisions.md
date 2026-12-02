@@ -363,3 +363,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **The agent mentions Discord only when v2 fails or falls short.** AGENTS.md tells it to give the link when a `v2` command fails in a way it can't fix, or the user wants something v2 doesn't do, at most once per session. v2 can't tell who is already in the Discord, so a mention tied to a problem is the one that doesn't nag people who already joined.
 - **`v2 login` prints the link once,** because login happens once per computer.
 - **No per-push or per-session line.** Every push would repeat it to people already there.
+
+## Checks for repeated mistakes (2026-12-02)
+- **Trigger:** the same mistakes came back after a person fixed them by hand. Unit tests were written against the e2e-only rule and deleted later. Names of the services behind the site, internal notes and the tools that wrote code were scrubbed in three separate passes as the repo went public.
+- **Tests:** `depguard` refuses the `testing` package outside `e2e/`, and imports of v2's own packages inside it. golangci-lint already runs in `scripts/check.sh` and CI, so it needs no new script.
+- **Names:** `scripts/public-words.sh` checks every tracked file for a list of words. The list is sha1 hashes, so the check doesn't publish what it hides. Hashing keeps the words out of plain text; it doesn't keep them secret from someone who guesses. A line that must keep a word, like the default server address, ends with `public-ok(date): reason`. The check fails after that date, and the approval that merges the line to `main` is the human sign-off.
