@@ -94,6 +94,35 @@ func TestCloneGitProjectRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCloneGitProjectKeepsTimelineSidecar(t *testing.T) {
+	site, env := cloneSite(t)
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, ".v2/timeline.json", `{
+  "schema":"v2.timeline/1",
+  "timebase":{"numerator":24,"denominator":1},
+  "tracks":[{"id":"v1","kind":"video","items":[{
+    "id":"clip-1","asset":"assets/imported/clip.mp4",
+    "timeline_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}},
+    "source_range":{"start":{"numerator":0,"denominator":1},"duration":{"numerator":1,"denominator":1}}
+  }]}]
+}`)
+	writeRandom(t, filepath.Join(proj, "assets/imported/clip.mp4"), 1<<10)
+	save(t, proj, "-m", "timeline", "--change", "added timeline")
+	mustRun(t, proj, env, "push")
+	site.project = siteProject(t, site, true)
+
+	where := t.TempDir()
+	dir := filepath.Join(where, "timeline")
+	mustRun(t, where, env, "clone", "alice/demo", dir)
+	if got := read(t, filepath.Join(dir, ".v2/timeline.json")); !strings.Contains(got, `"schema": "v2.timeline/1"`) {
+		t.Fatalf("clone lost timeline sidecar: %s", got)
+	}
+	if out := mustRun(t, dir, env, "doctor"); !strings.Contains(out, "1 clip(s)") {
+		t.Fatalf("doctor after clone: %s", out)
+	}
+}
+
 // A version saved before v2 skipped the Mac's ._ files lists them as media. Push and clone carry it as
 // saved, so an older v2, which needs every file a version lists, can still clone and restore it.
 func TestPushAndCloneKeepAppleDoubleOfOldVersions(t *testing.T) {

@@ -12,6 +12,20 @@ export type Span = {
 };
 export type Whole = { text: string; kind?: ChangeKind | undefined; src?: string | undefined };
 export type Cut = { at: number; removed: number; text: string };
+export type RationalTime = { numerator: number; denominator: number };
+export type TimelineRange = { start: RationalTime; duration: RationalTime };
+export type TimelineMarker = { id: string; at: RationalTime; name?: string };
+export type TimelineItem = {
+  id: string;
+  asset: string;
+  kind?: string;
+  name?: string;
+  timeline_range: TimelineRange;
+  source_range: TimelineRange;
+};
+export type TimelineTrack = { id: string; kind: string; name?: string; items: TimelineItem[] };
+export type Timeline = { schema: string; timebase: RationalTime; tracks: TimelineTrack[]; markers?: TimelineMarker[] };
+export type TimelineChange = { kind: string; id: string; detail: string };
 export type Version = {
   id: string;
   prompt: string;
@@ -24,6 +38,18 @@ export type Version = {
   changes: Span[];
   whole: Whole[];
   cuts: Cut[];
+  timeline?: Timeline;
+  timelineDigest?: string;
+  timelineChanges: TimelineChange[];
+  renderManifest?: {
+    schema: string;
+    output?: string;
+    output_sha256?: string;
+    assemble?: string;
+    render?: string;
+    timeline?: string;
+    tool: string;
+  };
 };
 export type Comment = {
   id: string;
@@ -65,6 +91,10 @@ type RawVersion = {
   duration: number;
   aspect: number;
   changes: RawChange[] | null;
+  timeline?: Timeline;
+  timeline_digest?: string;
+  timeline_changes?: TimelineChange[];
+  render_manifest?: Version["renderManifest"];
 };
 
 const when = (iso: string) =>
@@ -88,10 +118,20 @@ export async function loadVersions(): Promise<{ project: string; versions: Versi
       for (const { from, to, text, kind, src, type, removed } of x.changes ?? []) {
         if (kind === "cut") {
           if (from !== undefined && removed !== undefined) cuts.push({ at: from, removed, text });
-        } else if (from === undefined || to === undefined) whole.push({ text, kind, src });
-        else changes.push({ from, to, text, kind, src, type });
+        } else if (from === undefined || to === undefined) {
+          const item: Whole = { text };
+          if (kind !== undefined) item.kind = kind;
+          if (src !== undefined) item.src = src;
+          whole.push(item);
+        } else {
+          const item: Span = { from, to, text };
+          if (kind !== undefined) item.kind = kind;
+          if (src !== undefined) item.src = src;
+          if (type !== undefined) item.type = type;
+          changes.push(item);
+        }
       }
-      return {
+      const version: Version = {
         id: x.version,
         prompt: x.message,
         prompts: x.prompts || [],
@@ -102,9 +142,61 @@ export async function loadVersions(): Promise<{ project: string; versions: Versi
         changes,
         whole,
         cuts,
+        timelineChanges: x.timeline_changes || [],
       };
+      if (x.timeline !== undefined) version.timeline = x.timeline;
+      if (x.timeline_digest !== undefined) version.timelineDigest = x.timeline_digest;
+      if (x.render_manifest !== undefined) version.renderManifest = x.render_manifest;
+      return version;
     }),
   };
+}
+
+export function timelineDiff(before: Timeline | undefined, after: Timeline | undefined): TimelineChange[] {
+  if (!before && !after) return [];
+  if (!before) return [{ kind: "added", id: "timeline", detail: "timeline manifest added" }];
+  if (!after) return [{ kind: "removed", id: "timeline", detail: "timeline manifest removed" }];
+  const changes: TimelineChange[] =
+    before.timebase.numerator === after.timebase.numerator && before.timebase.denominator === after.timebase.denominator
+      ? []
+      : [{ kind: "changed", id: "timebase", detail: "timeline timebase changed" }];
+  const oldItems = new Map(before.tracks.flatMap((t) => t.items.map((i) => [i.id, { track: t.id, item: i }] as const)));
+  const newItems = new Map(after.tracks.flatMap((t) => t.items.map((i) => [i.id, { track: t.id, item: i }] as const)));
+  const ids = [...new Set([...oldItems.keys(), ...newItems.keys()])].toSorted();
+  const itemChanges = ids.flatMap((id) => {
+    const oldItem = oldItems.get(id);
+    const newItem = newItems.get(id);
+    if (!oldItem) return [{ kind: "added", id, detail: "clip added" }];
+    if (!newItem) return [{ kind: "removed", id, detail: "clip removed" }];
+    if (oldItem.track !== newItem.track)
+      return [{ kind: "moved", id, detail: `clip moved from track ${oldItem.track} to ${newItem.track}` }];
+    const oldKey = JSON.stringify([
+      oldItem.item.asset,
+      oldItem.item.kind,
+      oldItem.item.timeline_range,
+      oldItem.item.source_range,
+    ]);
+    const newKey = JSON.stringify([
+      newItem.item.asset,
+      newItem.item.kind,
+      newItem.item.timeline_range,
+      newItem.item.source_range,
+    ]);
+    return oldKey === newKey ? [] : [{ kind: "changed", id, detail: "clip timing or source changed" }];
+  });
+  const oldMarkers = new Map((before.markers || []).map((m) => [m.id, m] as const));
+  const newMarkers = new Map((after.markers || []).map((m) => [m.id, m] as const));
+  const markerIDs = [...new Set([...oldMarkers.keys(), ...newMarkers.keys()])].toSorted();
+  const markerChanges = markerIDs.flatMap((id) => {
+    const oldMarker = oldMarkers.get(id);
+    const newMarker = newMarkers.get(id);
+    if (!oldMarker) return [{ kind: "added", id, detail: "marker added" }];
+    if (!newMarker) return [{ kind: "removed", id, detail: "marker removed" }];
+    return JSON.stringify(oldMarker) === JSON.stringify(newMarker)
+      ? []
+      : [{ kind: "changed", id, detail: "marker changed" }];
+  });
+  return changes.concat(itemChanges, markerChanges);
 }
 
 export const loadComments = () => api<Comment[]>("/api/comments");

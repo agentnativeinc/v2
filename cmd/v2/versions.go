@@ -77,6 +77,13 @@ func commitAt(dir, version string) (commitInfo, error) {
 		cuts = append(cuts, change{From: &c.At, To: &c.At, Kind: "cut", Removed: c.Removed, Text: c.Text})
 	}
 	saved.Changes = append(cuts, saved.Changes...)
+	if saved.Timeline != nil && saved.TimelineDigest == "" {
+		digest, err := timelineDigest(saved.Timeline)
+		if err != nil {
+			return commitInfo{}, fmt.Errorf("%s: %w", version, err)
+		}
+		saved.TimelineDigest = digest
+	}
 	return saved.commitInfo, nil
 }
 
