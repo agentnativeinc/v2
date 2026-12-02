@@ -365,6 +365,6 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **No per-push or per-session line.** Every push would repeat it to people already there.
 
 ## Checks for repeated mistakes (2026-12-02)
-- **Trigger:** the same mistakes came back after a person fixed them by hand. Unit tests were written against the e2e-only rule and deleted later. Names of the services behind the site, internal notes and the tools that wrote code were scrubbed in three separate passes as the repo went public.
+- **Trigger:** the same mistakes came back after a person fixed them by hand, such as unit tests written against the e2e-only rule.
 - **Tests:** `depguard` refuses the `testing` package outside `e2e/`, and imports of v2's own packages inside it. golangci-lint already runs in `scripts/check.sh` and CI, so it needs no new script.
 - **Names:** `scripts/public-words.sh` checks every tracked file for a list of words. The list is sha1 hashes, so the check doesn't publish what it hides. Hashing keeps the words out of plain text; it doesn't keep them secret from someone who guesses. A line that must keep a word, like the default server address, ends with `public-ok(date): reason`. The check fails after that date, and the approval that merges the line to `main` is the human sign-off.
