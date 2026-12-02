@@ -121,7 +121,7 @@ func runUpdate() error {
 // fetchVerified downloads this platform's file of release v once checksums.txt verifies against
 // signingKey and the file matches its line there.
 func fetchVerified(v string) ([]byte, error) {
-	site := strings.Replace(envOr("V2_SERVER", defaultServer), ".convex.cloud", ".convex.site", 1) + "/cli/" + v + "/" // public-ok(2027-06-01): releases download from the API host's site address
+	site := strings.Replace(envOr("V2_SERVER", defaultServer), ".convex.cloud", ".convex.site", 1) + "/cli/" + v + "/" // public-ok: releases download from the API host's site address
 	sums, err := fetch(site + "checksums.txt")
 	if err != nil {
 		return nil, err

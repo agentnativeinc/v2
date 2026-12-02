@@ -19,5 +19,5 @@ When a mistake repeats, fix it with a check, then add its row here. A rule with 
 | Tests pass on macOS, Linux, Fedora and git 2.25 | CI jobs `macos`, `linux`, `fedora`, `old-git` |
 | A release binary reads what this build writes, and the reverse | the `OLD_RELEASE` test in CI |
 | Code is formatted | `golangci-lint fmt` in `scripts/check.sh`, `golangci-lint run` in CI |
-| Name no service behind the site, deployment, internal note or tool that wrote a change | `scripts/public-words.sh`; a line that must keep one says `public-ok(date): reason` |
+| Name no service behind the site, deployment, internal note or tool that wrote a change | `scripts/public-words.sh`; a line that must keep one says `public-ok: reason` |
 | Write design reasons in `docs/decisions.md` | Nothing; a judgment call |

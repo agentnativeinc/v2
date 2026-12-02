@@ -21,7 +21,7 @@ import (
 // remembers them only in memory.
 type uploads struct {
 	path  string
-	Files map[string]*partUpload `json:"r2"` // by sha256. public-ok(2027-06-01): released binaries read this key
+	Files map[string]*partUpload `json:"r2"` // by sha256. public-ok: released binaries read this key
 }
 
 type partUpload struct {

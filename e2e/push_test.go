@@ -217,7 +217,7 @@ func TestPushResumesAfterAKilledPush(t *testing.T) {
 		t.Fatalf("resume: registered %v, started %d times (want 1), full parts stored %d (want 2), etags %v (first should be %s)",
 			site.blobs[sha], site.starts[sha], site.bigParts, site.etagsOf[sha], first)
 	}
-	if got := read(t, filepath.Join(proj, ".git/v2-uploads.json")); got != "{\n  \"r2\": {}\n}\n" { // public-ok(2027-06-01): the key upload.go keeps
+	if got := read(t, filepath.Join(proj, ".git/v2-uploads.json")); got != "{\n  \"r2\": {}\n}\n" { // public-ok: the key upload.go keeps
 		t.Fatalf("finished uploads are still listed: %s", got)
 	}
 

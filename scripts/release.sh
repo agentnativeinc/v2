@@ -62,7 +62,7 @@ for f in $FILES checksums.txt checksums.txt.sig; do
   *.txt) ctype=text/plain ;;
   *) ctype=application/octet-stream ;;
   esac
-  CLOUDFLARE_ACCOUNT_ID=$ACCOUNT npx --yes wrangler r2 object put "$BUCKET/cli/$V/$f" --file "$f" --content-type "$ctype" --remote # public-ok(2027-06-01): the upload command itself
+  CLOUDFLARE_ACCOUNT_ID=$ACCOUNT npx --yes wrangler r2 object put "$BUCKET/cli/$V/$f" --file "$f" --content-type "$ctype" --remote # public-ok: the upload command itself
 done
 echo "uploaded $BUCKET/cli/$V/ from $D"
 "$ROOT/scripts/check-live.sh" "$V" || {

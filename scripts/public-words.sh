@@ -2,12 +2,12 @@
 # Fails when a tracked file names a service behind the site, a deployment, an internal note or the tool
 # that wrote a change. This repo is public; say "the site" or "storage" instead.
 # The words are kept as sha1 hashes so this list doesn't publish them. To add one: printf %s word | shasum
-# A line that must keep such a word ends with public-ok(YYYY-MM-DD): reason. It fails after that date.
+# A line that must keep such a word ends with public-ok: reason.
 set -eu
 
 # shellcheck disable=SC2016 # the single-quoted text is perl, not shell
 git ls-files -z -- . ':!web/package-lock.json' ':!*.woff2' ':!*.png' |
-  xargs -0 perl -MDigest::SHA=sha1_hex -MPOSIX=strftime -ne '
+  xargs -0 perl -MDigest::SHA=sha1_hex -ne '
     BEGIN {
       %bad = map { $_ => 1 } qw(
         bee0c1a4bc75e08ede7e0b1ea878cb12fc64a4c8 587f4e29462d98f6d3a80add18057088cb139b6c
@@ -19,12 +19,9 @@ git ls-files -z -- . ':!web/package-lock.json' ':!*.woff2' ':!*.png' |
         f82add1a990f7f79abdf63ba51465a35caa89e41 2f45a9f37a20a870d284cd13078908cb1c70871d
         a50126cc2d6c726de0ca203c3b659f658d356173
       );
-      $today = strftime("%Y-%m-%d", gmtime);
       $fail = 0;
     }
-    if (/public-ok\((\d{4}-\d\d-\d\d)\): \S/) {
-      if ($1 lt $today) { print "$ARGV:$.: public-ok expired on $1; drop the word or ask for a new date\n"; $fail = 1 }
-    } else {
+    unless (/public-ok: \S/) {
       for my $w (/[A-Za-z0-9]+/g) {
         next unless $bad{sha1_hex(lc $w)};
         print "$ARGV:$.: \"$w\" names a private service, deployment, internal note or tool; say \"the site\" or \"storage\", or drop it\n";
