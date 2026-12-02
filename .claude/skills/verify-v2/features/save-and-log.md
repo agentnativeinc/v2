@@ -24,7 +24,7 @@ Preconditions:
 - **First save.** Run `mkdir -p "$P/assets/imported" && echo one > "$P/src/edit.txt" && head -c 100000 /dev/urandom > "$P/assets/imported/clip.bin"`, then `scripts/verify.sh run "$P" save -m "first cut" --prompt "make it" --change "first cut"`. Exit 0; output `saved v1 (<n> files, 1 binaries)`. `git -C "$P" tag` lists `v1`; `.v2/assets.json` names `assets/imported/clip.bin` with its sha256 and size.
 - **Next save.** Run `echo two > "$P/src/edit.txt"` and `scripts/verify.sh run "$P" save -m "second" --prompt "change it" --change "0:01-0:02 new line"`. Exit 0; `saved v2 ...`; tags are `v1 v2`.
 - **Nothing changed.** Run the same save again. Exit 0; output `nothing changed since the last save`; tags are still `v1 v2`.
-- **Refusals.** Run `scripts/verify.sh run "$P" save -m x --change y` (no `--prompt`). Exit 1; output names `--prompt`. Run `scripts/verify.sh run "$P" save --prompt x` (no `-m` or `--change`). Exit 1; output names `-m` and `--change`. Tags are unchanged after both.
+- **Refusals.** Run `scripts/verify.sh run "$P" save -m x --change y` (no `--prompt`). Exit 1; output starts `Error: save needs at least one --prompt`. Run `scripts/verify.sh run "$P" save --prompt x` (no `-m` or `--change`). Exit 1; output starts `Error: save needs -m`. Tags are unchanged after both.
 - **Log.** Run `scripts/verify.sh run "$P" log`. Exit 0; `v2` comes before `v1`; each shows `prompts:`, `changes:`, `recipe:` and `assets:`, and `v1` shows `+ assets/imported/clip.bin`.
 - **Proof.** `scripts/verify.sh snap "$P" saved`. `evidence/saved.txt` lists tags `v1 v2` and commits `v2: second`, `v1: first cut`.
 
