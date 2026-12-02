@@ -18,7 +18,7 @@
 
 Preconditions:
 
-- Doctor exits 0. `P="$V2_VERIFY_DIR/work/restore"`; `scripts/verify.sh run "$P" init` exited 0.
+- Doctor exits 0. `P="$V2_VERIFY_DIR/work/restore"`; `scripts/verify.sh run "$P" init` exited 0 (init makes `src/` and `assets/`).
 
 - **Save v1.** Run `mkdir -p "$P/assets/imported" && echo one > "$P/src/edit.txt" && head -c 100000 /dev/urandom > "$P/assets/imported/clip.bin"; echo "rc=$?"`, then `scripts/verify.sh run "$P" save -m one --prompt "make it" --change "first cut"` (exit 0, `saved v1 (...)`) and `scripts/verify.sh snap "$P" v1`.
 - **Change and save v2.** Run `echo two > "$P/src/edit.txt" && rm "$P/assets/imported/clip.bin" && echo new > "$P/src/new.txt"; echo "rc=$?"`, then `scripts/verify.sh run "$P" save -m two --prompt "change it" --change "second cut"` (exit 0, `saved v2 (...)`) and `scripts/verify.sh snap "$P" v2`.
