@@ -238,6 +238,7 @@ func TestRestoreNeverWritesThroughALink(t *testing.T) {
 
 // An agent's prebuilt tool must still run after a restore, and a private file must stay private.
 func TestRestoreKeepsPermissions(t *testing.T) {
+	skipOnWindows(t, "files have no permission bits to keep")
 	dir := t.TempDir()
 	newProject(t, dir)
 	tool, private := filepath.Join(dir, "scripts/bin/tool"), filepath.Join(dir, "assets/generated/private.mp4")

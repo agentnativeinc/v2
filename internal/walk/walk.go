@@ -14,7 +14,6 @@ import (
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 	"github.com/agentnativeinc/v2/internal/store"
-	"golang.org/x/sys/unix"
 )
 
 // File is one file in the project.
@@ -145,14 +144,6 @@ func Remember(root string, shas map[string]string) error {
 		}
 	}
 	return writeCache(cachePath, cache)
-}
-
-func statKey(p string) (key, error) {
-	var st unix.Stat_t
-	if err := unix.Lstat(p, &st); err != nil {
-		return key{}, &os.PathError{Op: "lstat", Path: p, Err: err}
-	}
-	return key{st.Size, st.Mtim.Nano(), st.Ctim.Nano(), st.Ino}, nil
 }
 
 // diskClock is the mtime the project's disk gives a file made now, so it has the disk's precision and,

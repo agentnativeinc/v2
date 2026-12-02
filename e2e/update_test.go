@@ -33,7 +33,7 @@ func buildReleases(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		oldBin, newBin, otherBin = filepath.Join(dir, "old"), filepath.Join(dir, "new"), filepath.Join(dir, "other")
+		oldBin, newBin, otherBin = filepath.Join(dir, "old"+exe), filepath.Join(dir, "new"+exe), filepath.Join(dir, "other"+exe)
 		for path, flags := range map[string]string{
 			oldBin:   "-X main.version=v0.9.0 -X main.signingKey=" + base64.StdEncoding.EncodeToString(pub),
 			newBin:   "-X main.version=v0.9.1",
@@ -45,12 +45,15 @@ func buildReleases(t *testing.T) {
 }
 
 // releaseFiles are what release.sh uploads besides the checksums: a Mac zip and bare Linux binaries.
-var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64"}
+var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64", "v2-windows-amd64.zip", "v2-windows-arm64.zip"}
 
 // thisPlatform is the file this machine's v2 must download.
 func thisPlatform() string {
 	if runtime.GOOS == "darwin" {
 		return "v2-macos.zip"
+	}
+	if runtime.GOOS == "windows" {
+		return "v2-windows-" + runtime.GOARCH + ".zip"
 	}
 	return "v2-linux-" + runtime.GOARCH
 }
@@ -60,7 +63,7 @@ func zipped(t *testing.T, binary []byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
-	h := &zip.FileHeader{Name: "v2", Method: zip.Deflate}
+	h := &zip.FileHeader{Name: "v2" + exe, Method: zip.Deflate}
 	h.SetMode(0o755)
 	w, err := zw.CreateHeader(h)
 	must(t, err)
@@ -99,8 +102,8 @@ func installed(t *testing.T) (*fakeSite, []string, string, string) {
 	buildReleases(t)
 	site := startSite(t)
 	home := t.TempDir()
-	installedBin := filepath.Join(home, ".local/bin/v2")
-	link := filepath.Join(home, "bin/v2")
+	installedBin := filepath.Join(home, ".local/bin/v2"+exe)
+	link := filepath.Join(home, "bin/v2"+exe)
 	must(t, os.MkdirAll(filepath.Dir(installedBin), 0o755))
 	must(t, os.MkdirAll(filepath.Dir(link), 0o755))
 	b, _ := os.ReadFile(oldBin)
@@ -123,11 +126,13 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("update replaced the link instead of the binary it points to")
 	}
-	if entries, _ := os.ReadDir(filepath.Dir(installedBin)); len(entries) != 1 {
-		t.Fatalf("left files next to v2: %v", entries)
-	}
 	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "up to date") {
 		t.Fatalf("second update: exit %d: %s", code, out)
+	}
+	// Checked after another command: Windows can't delete the old v2.exe while it is the one updating,
+	// so the next v2 to run removes it.
+	if entries, _ := os.ReadDir(filepath.Dir(installedBin)); len(entries) != 1 {
+		t.Fatalf("left files next to v2: %v", entries)
 	}
 }
 

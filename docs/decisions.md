@@ -363,3 +363,13 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **The agent mentions Discord only when v2 fails or falls short.** AGENTS.md tells it to give the link when a `v2` command fails in a way it can't fix, or the user wants something v2 doesn't do, at most once per session. v2 can't tell who is already in the Discord, so a mention tied to a problem is the one that doesn't nag people who already joined.
 - **`v2 login` prints the link once,** because login happens once per computer.
 - **No per-push or per-session line.** Every push would repeat it to people already there.
+
+## Windows (2026-12-01)
+- **Native, not WSL.** Agents, Remotion and the user's files live on the Windows side; v2 under WSL would see them through a slow, permission-less mount. The OS-specific parts were already one file per OS, so Windows adds its own: `platform_windows.go`, `clone_windows.go`, `stat_windows.go`, `swap_windows.go`, `name_windows.go`.
+- **Restores copy.** NTFS can't share blocks, so a restore takes its own space, as on ext4. ReFS (a Dev Drive) could clone with `FSCTL_DUPLICATE_EXTENTS_TO_FILE`; left for later behind the same copy fallback.
+- **Hash cache key.** NTFS's file index stands in for the inode and the change time for ctime, so the cache trusts a file under the same rule as elsewhere.
+- **git never rewrites line endings.** Git for Windows turns `core.autocrlf` on by default, which would make a restore differ from what was saved. Every git v2 runs gets `core.autocrlf=false`, and `core.longpaths=true` so deep `node_modules` paths work.
+- **No `:` in store names.** Windows reads `name:x` as an alternate data stream, so `unhashed:<id>` is stored as `unhashed-<id>` there. Hex keys have no `-`, so they can't collide. A store copied between a Mac and a PC by hand won't find those objects; clone and push go through the site, so they're unaffected.
+- **Clone's symlink check uses `path`, not `filepath`.** On Windows `filepath.Join` writes `\`, so the `../` check never matched and a link out of the project passed. Targets with `\` or a drive letter are refused on every OS: Windows reads either as a way out.
+- **Update moves the running v2.exe aside.** Windows won't replace a running exe but will rename it, so it becomes `v2.exe.old` and comes back if the swap fails. The old one is still running then, so the next v2 command deletes it.
+- **`init` also refuses `Videos` and OneDrive's folders,** the Windows names for the folders that hold far more than one video.

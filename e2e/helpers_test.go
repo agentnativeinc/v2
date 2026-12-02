@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -25,9 +26,23 @@ func runBin(t *testing.T, binary, dir string, env []string, args ...string) (str
 	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(os.Environ(), withWindowsHome(env)...)
 	out, _ := cmd.CombinedOutput()
 	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// withWindowsHome adds, for a HOME in env, the variables Windows reads instead: Go's UserHomeDir
+// reads USERPROFILE there, and UserConfigDir (where the login lives) APPDATA.
+func withWindowsHome(env []string) []string {
+	if runtime.GOOS != "windows" {
+		return env
+	}
+	for _, e := range env {
+		if home, ok := strings.CutPrefix(e, "HOME="); ok {
+			env = append(slices.Clip(env), "USERPROFILE="+home, "APPDATA="+home)
+		}
+	}
+	return env
 }
 
 // v2 runs the binary under test in dir and returns combined output and exit code.

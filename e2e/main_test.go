@@ -14,6 +14,20 @@ import (
 
 var bin string
 
+// exe is what a program's file name ends in here: Windows runs only .exe files.
+var exe = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
+
+// pathSep joins PATH entries: ':' everywhere but Windows, where ':' is in C:\.
+const pathSep = string(os.PathListSeparator)
+
+// skipOnWindows skips a test whose setup Windows can't build.
+func skipOnWindows(t *testing.T, why string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows: " + why)
+	}
+}
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "v2bin")
 	if err = errors.Join(err,
@@ -25,7 +39,13 @@ func TestMain(m *testing.M) {
 	); err != nil {
 		panic(err)
 	}
-	bin = filepath.Join(dir, "v2")
+	if runtime.GOOS == "windows" { // a test that sets no HOME must not touch the developer's real login either
+		err = errors.Join(os.Setenv("APPDATA", filepath.Join(dir, "appdata")), os.Setenv("USERPROFILE", filepath.Join(dir, "home")))
+		if err != nil {
+			panic(err)
+		}
+	}
+	bin = filepath.Join(dir, "v2"+exe)
 	goBuild(bin, "")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
@@ -92,7 +112,7 @@ func pathWith(t *testing.T, tools ...string) string {
 	bare := t.TempDir()
 	for _, tool := range tools {
 		if p, err := exec.LookPath(tool); err == nil {
-			must(t, os.Symlink(p, filepath.Join(bare, tool)))
+			must(t, os.Symlink(p, filepath.Join(bare, filepath.Base(p)))) // keeps .exe on Windows
 		}
 	}
 	return bare
@@ -102,6 +122,9 @@ func pathWith(t *testing.T, tools ...string) string {
 func installHint(pkg string) string {
 	if runtime.GOOS == "darwin" {
 		return map[string]string{"git": "`xcode-select --install`", "ffmpeg": "`brew install ffmpeg`"}[pkg]
+	}
+	if runtime.GOOS == "windows" {
+		return map[string]string{"git": "`winget install Git.Git`", "ffmpeg": "`winget install Gyan.FFmpeg`"}[pkg]
 	}
 	if os.Geteuid() == 0 {
 		return "`apt install " + pkg + "`"
