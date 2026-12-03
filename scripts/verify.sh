@@ -132,7 +132,7 @@ doctor)
   echo "ok   home $home (your own v2 login is never read)"
   echo "ok   evidence $evidence"
   if network_ok; then
-    echo "ok   V2_SERVER is set and is not production: login, push, clone, publish, unpublish, comments and logout allowed"
+    echo "ok   V2_SERVER is set and is not production: login, push, clone, publish, unpublish, folders, comments and logout allowed"
   elif [ -z "${V2_SERVER:-}" ]; then
     echo "ok   V2_SERVER unset: offline commands only (init, save, log, restore, import, diff --no-open)"
   elif [ "$(printf '%s' "$V2_SERVER" | sed 's#/*$##')" = "$offline" ]; then
@@ -151,7 +151,7 @@ run)
   dir=$1
   shift
   case "$1" in
-  login | logout | push | clone | publish | unpublish | comments | update)
+  login | logout | push | clone | publish | unpublish | folders | comments | update)
     network_ok || {
       echo "refused: v2 $1 talks to the backend; set V2_SERVER to a non-production backend first" >&2
       exit 1
