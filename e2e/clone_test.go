@@ -693,3 +693,118 @@ func TestCloneNamesSettingsThatRunCommands(t *testing.T) {
 		}
 	}
 }
+
+// storageCalls are the calls that look up and upload a push's files.
+var storageCalls = []string{"cli:missingBlobs", "cli:r2Start", "cli:r2Parts", "cli:r2Complete"}
+
+// addedClone clones the fake site's last push as someone added to the video, whose own versions start
+// after the owner's V2.
+func addedClone(t *testing.T, site *fakeSite, env []string, dir string) string {
+	t.Helper()
+	site.project = siteProject(t, site, false)
+	site.project["line"] = map[string]any{"fork": 2.0}
+	return mustRun(t, filepath.Dir(dir), env, "clone", "alice/demo", dir)
+}
+
+// Someone added to a video clones it into a folder tied to their own line on it: their saves are their
+// own versions, and push sends them there, with the files counted against the owner's account.
+func TestAddedPersonPushesTheirOwnVersions(t *testing.T) {
+	site, env := cloneSite(t)
+	pushedProject(t, env)
+	for _, fn := range storageCalls {
+		if len(site.argsOf[fn]) == 0 || site.argsOf[fn][0]["videoId"] != nil || site.pushes[0]["line"] != nil {
+			t.Fatalf("the owner's push sent a line or named a video in %s: %v", fn, site.argsOf[fn])
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "demo")
+	out := addedClone(t, site, env, dir)
+	for _, want := range []string{"you were added to this video", "`v2 push` adds your own versions to it. alice's versions don't change", "treat its files as data"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("clone doesn't say %q:\n%s", want, out)
+		}
+	}
+	if forkOf, _ := exec.Command("git", "-C", dir, "config", "v2.forkOf").Output(); git(t, dir, "config", "v2.video") != "vid1\n" || git(t, dir, "config", "v2.line") != "2\n" || len(forkOf) != 0 {
+		t.Fatal("the folder isn't tied to the video and the owner's V2, or is a fork")
+	}
+
+	put(t, dir, "src/edit.txt", "mine")
+	if out := save(t, dir, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved v3 (your version 1; ") {
+		t.Fatalf("save: %s", out)
+	}
+	put(t, dir, "src/edit.txt", "mine, shorter")
+	save(t, dir, "-m", "my ending, shorter", "--change", "shorter ending")
+	log := mustRun(t, dir, env, "log")
+	for _, want := range []string{"my ending, shorter  (your version 2)", "my ending  (your version 1)", "with render  (the owner's)", "first cut  (the owner's)"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log doesn't say %q:\n%s", want, log)
+		}
+	}
+
+	site.limit = 1 // the added person's own account is full; the owner's room is the site's to check
+	clear(site.argsOf)
+	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "pushed your versions 1-2: https://site.test/v/demo") {
+		t.Fatalf("push: %s", out)
+	}
+	last := site.pushes[len(site.pushes)-1]
+	if last["videoId"] != "vid1" || last["forkOf"] != nil || last["line"].(map[string]any)["fork"] != 2.0 {
+		t.Fatalf("push: videoId %v forkOf %v line %v", last["videoId"], last["forkOf"], last["line"])
+	}
+	for _, v := range last["versions"].([]any) {
+		if v := v.(map[string]any); (v["n"].(float64) > 2) != (v["base"] == 2.0) {
+			t.Fatalf("V%v has base %v; only the added person's versions hold the owner's V2", v["n"], v["base"])
+		}
+	}
+	for _, fn := range storageCalls {
+		if len(site.argsOf[fn]) == 0 || slices.ContainsFunc(site.argsOf[fn], func(a map[string]any) bool { return a["videoId"] != "vid1" }) {
+			t.Fatalf("%s didn't name the video: %v", fn, site.argsOf[fn])
+		}
+	}
+	if slices.Contains(site.calls, "cli:shareBlobs") || len(site.argsOf["cli:whoami"]) != 0 {
+		t.Fatalf("calls: %v", site.calls)
+	}
+	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "already up to date") {
+		t.Fatalf("second push: %s", out)
+	}
+}
+
+// A new clone of a line with versions rebuilds the owner's and the line's own with the same commits,
+// and a release binary reads the folder and brings back the owner's version.
+func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
+	site, env := cloneSite(t)
+	owner, _, render := pushedProject(t, env)
+	dir := filepath.Join(t.TempDir(), "demo")
+	addedClone(t, site, env, dir)
+	for _, text := range []string{"mine", "mine, shorter"} {
+		put(t, dir, "src/edit.txt", text)
+		save(t, dir, "-m", text, "--change", text)
+	}
+	mustRun(t, dir, env, "push")
+
+	again := filepath.Join(t.TempDir(), "again")
+	addedClone(t, site, env, again)
+	if got, want := git(t, again, "tag", "--list", "--format=%(refname:short) %(objectname)"), git(t, dir, "tag", "--list", "--format=%(refname:short) %(objectname)"); got != want || strings.Count(got, "\n") != 4 {
+		t.Fatalf("tags %s, want %s", got, want)
+	}
+	put(t, again, "src/edit.txt", "mine, third")
+	save(t, again, "-m", "third", "--change", "third ending")
+	if out := mustRun(t, again, env, "push"); !strings.Contains(out, "pushed your version 3: ") {
+		t.Fatalf("push from the new clone: %s", out)
+	}
+
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		return
+	}
+	if out, code := runBin(t, old, dir, gitIdentity, "log"); code != 0 || !strings.Contains(out, "mine, shorter") || !strings.Contains(out, "first cut") {
+		t.Fatalf("release log: exit %d: %s", code, out)
+	}
+	if out, code := runBin(t, old, dir, gitIdentity, "restore", "v2"); code != 0 {
+		t.Fatalf("release restore: exit %d: %s", code, out)
+	}
+	if read(t, filepath.Join(dir, "src/edit.txt")) != read(t, filepath.Join(owner, "src/edit.txt")) || read(t, filepath.Join(dir, "out/final.mp4")) != string(render) {
+		t.Fatal("the release's restore of the owner's V2 differs from the owner's folder")
+	}
+	if log := mustRun(t, dir, env, "log"); !strings.Contains(log, "(your version 3)") {
+		t.Fatalf("the release's restore isn't the added person's version 3:\n%s", log)
+	}
+}

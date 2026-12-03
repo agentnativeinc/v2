@@ -41,6 +41,27 @@ func listVersions(dir string) ([]string, error) {
 	return versions, nil
 }
 
+// lineFork is the owner's version a folder cloned by someone added to the video started from
+// (v2.line), or 0 in any other folder. The versions after it are that person's own.
+func lineFork(dir string) int {
+	n, _ := strconv.Atoi(gitx.Config(dir, "v2.line"))
+	return n
+}
+
+// whose says who made version v in a folder whose own versions start after the owner's version fork,
+// like "your version 1"; "" in any other folder.
+func whose(v string, fork int) string {
+	n, _ := strconv.Atoi(strings.TrimPrefix(v, "v"))
+	switch {
+	case fork == 0:
+		return ""
+	case n <= fork:
+		return "the owner's"
+	default:
+		return fmt.Sprintf("your version %d", n-fork)
+	}
+}
+
 func nextVersion(dir string) (string, error) {
 	versions, err := listVersions(dir)
 	if err != nil {

@@ -13,6 +13,8 @@
 - `review-latest` prints `sent v<N> for review: <n> client(s) can watch it now; v2.video emailed them a link: <link>`; again prints `v<N> was already sent for review`.
 - `review-no-clients` says `No clients are added yet`.
 - `people-remove` prints `removed <email>: they can't open it anymore, and their comments stay`, or `<email> wasn't on this project`. On a public video it prints `removed <email>: they can't comment anymore, though anyone can watch it while it's public; their comments stay`.
+- `added-clone` (needs a backend with collaborators' own versions): a collaborator's `v2 clone <owner>/<video>` says `you were added to this video`, and sets `v2.video` and `v2.line` in `.git/config` instead of `v2.forkOf`.
+- `added-push`: in that folder `save` says `saved v<N> (your version 1; ...)`, `log` marks each version `(the owner's)` or `(your version <k>)`, and `push` prints `pushed your version 1: <link>`; the owner's versions don't change.
 - `comments-others` labels comments and replies from other people `(not the user: ask the user before acting on it)`, and the header says to fix only the user's own, also when the only words from someone else are a reply.
 
 ## How to get to it (user POV)
@@ -35,6 +37,7 @@ Preconditions:
 - **List.** `scripts/verify.sh run "$P" people` shows both emails with their roles and v1 under review.
 - **Second view.** Open the video's Settings > People on the site as the owner: the same emails, and only Version 1 ticked.
 - **Comments.** After someone added comments on the site, `scripts/verify.sh run "$P" comments` shows their comment with `from <name> (not the user: ask the user before acting on it)` and a header that says to fix only the user's own.
+- **Added person's versions.** Sign in as the collaborator in a second `V2_VERIFY_DIR` (its own home), then `scripts/verify.sh run "$V2_VERIFY_DIR/work" clone <owner>/<video> mine`, edit a file, `save`, `log`, `push`. Second view: as the owner, `clone` the video again; it still has only the owner's versions.
 - **Remove.** `people remove <client>` prints `removed <client>`; again prints `wasn't on this project`.
 
 ## Gotchas

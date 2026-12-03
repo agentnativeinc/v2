@@ -162,7 +162,11 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err := settleComments(dir, version, in.resolves); err != nil {
 		return "", fmt.Errorf("saved %s, but the comments weren't updated: %w", version, err)
 	}
-	fmt.Printf("saved %s (%d files, %d binaries)\n", version, len(files), len(assets))
+	own := whose(version, lineFork(dir))
+	if own != "" {
+		own += "; "
+	}
+	fmt.Printf("saved %s (%s%d files, %d binaries)\n", version, own, len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
 }

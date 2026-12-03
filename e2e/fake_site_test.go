@@ -57,13 +57,14 @@ type fakeSite struct {
 	failAfter    int    // refuse blob downloads after this many blobs, like a dropping connection
 	corrupt      string // this sha256 is served with its bytes changed
 	calls        []string
-	refuse       bool     // reply to cli:push the way the site rejects a request: {"code", "message"}
-	limit        float64  // when set, cli:whoami says the account holds 0 bytes of this many
-	stray        string   // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
-	dropComplete string   // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
-	pollFaults   []string // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
-	pollError    string   // cli:whoami fails with this message
-	revoked      bool     // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
+	argsOf       map[string][]map[string]any // function -> the arguments of each call to it
+	refuse       bool                        // reply to cli:push the way the site rejects a request: {"code", "message"}
+	limit        float64                     // when set, cli:whoami says the account holds 0 bytes of this many
+	stray        string                      // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
+	dropComplete string                      // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
+	pollFaults   []string                    // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
+	pollError    string                      // cli:whoami fails with this message
+	revoked      bool                        // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
 	// For v2 update: what cli:latest says, and the release files (version/file -> bytes) behind /cli/.
 	latest     string
 	release    map[string][]byte
@@ -86,6 +87,7 @@ func startSite(t *testing.T) *fakeSite {
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
 		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{}, filed: map[string]string{},
+		argsOf: map[string][]map[string]any{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -154,6 +156,7 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(body, &req) // a bad body leaves no version, which is refused below
 	f.calls = append(f.calls, req.Path)
+	f.argsOf[req.Path] = append(f.argsOf[req.Path], req.Args)
 	v, _ := req.Args["version"].(string)
 	if v == "" {
 		http.Error(w, req.Path+" was called without the CLI's version", http.StatusBadRequest)
@@ -409,8 +412,31 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 			}
 		}
 	}
+	var pushed any = json.RawMessage(`[1.0, 2.0]`)
+	if line, ok := args["line"].(map[string]any); ok {
+		pushed = f.newOnLine(args["versions"].([]any), line["fork"].(float64))
+	}
 	f.pushes = append(f.pushes, args)
-	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": json.RawMessage(`[1.0, 2.0]`)})
+	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
+}
+
+// newOnLine is the numbers of a line push's versions after fork that no earlier push sent, as the site
+// answers them.
+func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
+	sent := map[string]bool{}
+	for _, push := range f.pushes {
+		for _, v := range push["versions"].([]any) {
+			sent[fmt.Sprint(v.(map[string]any)["n"], v.(map[string]any)["commit"])] = true
+		}
+	}
+	pushed := []json.Number{}
+	for _, v := range versions {
+		v := v.(map[string]any)
+		if n := v["n"].(float64); n > fork && !sent[fmt.Sprint(n, v["commit"])] {
+			pushed = append(pushed, whole(int(n)))
+		}
+	}
+	return pushed
 }
 
 // download serves a stored blob, or the piece of it that cut picks; first is the request that starts it.

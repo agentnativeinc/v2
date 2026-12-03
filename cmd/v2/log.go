@@ -24,6 +24,7 @@ func runLog(dir string) error {
 		fmt.Println("no versions yet; run `v2 save`")
 		return nil
 	}
+	fork := lineFork(dir)
 	for i, v := range slices.Backward(versions) {
 		if i < len(versions)-1 {
 			fmt.Println()
@@ -32,15 +33,20 @@ func runLog(dir string) error {
 		if i > 0 {
 			prev = versions[i-1]
 		}
-		if err := printVersion(dir, v, prev); err != nil {
+		by := whose(v, fork)
+		if by != "" {
+			by = "  (" + by + ")"
+		}
+		if err := printVersion(dir, v, prev, by); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// printVersion prints v, and its media changes since prev ("" for the first version: everything is added).
-func printVersion(dir, v, prev string) error {
+// printVersion prints v, and its media changes since prev ("" for the first version: everything is
+// added). by ends its first line.
+func printVersion(dir, v, prev, by string) error {
 	info, err := commitAt(dir, v)
 	if err != nil {
 		return err
@@ -61,7 +67,7 @@ func printVersion(dir, v, prev string) error {
 	}
 	savedAt := strings.Replace(strings.TrimSuffix(info.SavedAt, "Z"), "T", " ", 1) + " UTC"
 
-	fmt.Printf("%s  %s  %s\n", v, savedAt, info.Message)
+	fmt.Printf("%s  %s  %s%s\n", v, savedAt, info.Message, by)
 	if len(info.Prompts) > 0 {
 		fmt.Printf("    prompts:  \"%s\"\n", strings.Join(info.Prompts, `" ; "`))
 	}

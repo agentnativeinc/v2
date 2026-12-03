@@ -47,7 +47,7 @@ func runPush(dir string, folder *string) error {
 	}
 	gitDir = strings.TrimSpace(gitDir)
 
-	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}}
+	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, fork: lineFork(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}}
 	var payload []pushVersion
 	prev := ""
 	// Rebuilds every version's bundle and poster on each push; skip versions the site has if pushes get slow.
@@ -66,7 +66,14 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
-	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf)
+	// In a folder cloned by someone added to the video, the versions after fork are their own and go to
+	// their own line on it. Their files are counted as the owner's, so storage calls name the video.
+	ownerFiles := ""
+	if b.fork > 0 {
+		args["line"] = map[string]any{"fork": b.fork}
+		ownerFiles = videoID
+	}
+	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf, ownerFiles)
 	if err != nil {
 		return err
 	}
@@ -78,7 +85,7 @@ func runPush(dir string, folder *string) error {
 			return err
 		}
 	}
-	if err := uploadMissing(l, missing, b.blobs, gitDir); err != nil {
+	if err := uploadMissing(l, missing, b.blobs, gitDir, ownerFiles); err != nil {
 		return err
 	}
 
@@ -97,11 +104,7 @@ func runPush(dir string, folder *string) error {
 	if err := sendSiteResolves(dir, l, out.VideoID); err != nil {
 		return fmt.Errorf("pushed, but the fixed comments are still open on the site, the next push retries them: %w", err)
 	}
-	if len(out.Pushed) == 0 {
-		fmt.Printf("already up to date: %s\n", l.Site+out.URL)
-	} else {
-		fmt.Printf("pushed v%g-v%g: %s\n", out.Pushed[0], out.Pushed[len(out.Pushed)-1], l.Site+out.URL)
-	}
+	sayPushed(l.Site+out.URL, out.Pushed, b.fork)
 	if folder == nil {
 		return nil
 	}
@@ -109,6 +112,23 @@ func runPush(dir string, folder *string) error {
 		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
 	}
 	return nil
+}
+
+// sayPushed names the versions the site took, counting a line's own from 1 after fork.
+func sayPushed(link string, pushed []float64, fork int) {
+	if len(pushed) == 0 {
+		fmt.Printf("already up to date: %s\n", link)
+		return
+	}
+	first, last, own := pushed[0], pushed[len(pushed)-1], float64(fork)
+	switch {
+	case fork == 0:
+		fmt.Printf("pushed v%g-v%g: %s\n", first, last, link)
+	case first == last:
+		fmt.Printf("pushed your version %g: %s\n", first-own, link)
+	default:
+		fmt.Printf("pushed your versions %g-%g: %s\n", first-own, last-own, link)
+	}
 }
 
 // pushArgs is cli:push's arguments: the project it updates, or the title of a new one and the
@@ -131,8 +151,8 @@ func pushArgs(dir string, l login, payload []pushVersion, videoID, forkOf string
 }
 
 // missingBlobs returns the hashes the site doesn't have, after sharing a fork's blobs from the
-// project forkOf when share is set.
-func missingBlobs(l login, hashes []string, share bool, forkOf string) ([]string, error) {
+// project forkOf when share is set. With ownerFiles, it asks about the files of that video's owner.
+func missingBlobs(l login, hashes []string, share bool, forkOf, ownerFiles string) ([]string, error) {
 	if share {
 		for batch := range slices.Chunk(hashes, blobBatch) {
 			if err := l.call("mutation", "cli:shareBlobs", l.authed(map[string]any{"from": forkOf, "hashes": batch}), nil); err != nil {
@@ -143,7 +163,7 @@ func missingBlobs(l login, hashes []string, share bool, forkOf string) ([]string
 	var missing []string
 	for batch := range slices.Chunk(hashes, blobBatch) {
 		var some []string
-		if err := l.call("query", "cli:missingBlobs", l.authed(map[string]any{"hashes": batch}), &some); err != nil {
+		if err := l.call("query", "cli:missingBlobs", fileArgs(l, ownerFiles, map[string]any{"hashes": batch}), &some); err != nil {
 			return nil, err
 		}
 		missing = append(missing, some...)

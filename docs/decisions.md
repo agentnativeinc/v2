@@ -369,7 +369,7 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Commands, not flags on push:** `v2 people`, `v2 people add <email> [--client]`, `v2 people remove <email>`, and `v2 review [vN]`. Each needs a pushed project, like `v2 publish`.
 - **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
 - **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
-- **On a private project, collaborators see prompts and files and can download; clients only watch.** Collaborators are teammates (changed 2026-12-03). Nobody added can push or copy it; pushing by others waits for a review flow.
+- **On a private project, collaborators see prompts and files and can download; clients only watch.** Collaborators are teammates (changed 2026-12-03). Nobody added can copy it. Collaborators push their own versions of it (2026-12-04, below).
 
 ## Replies in `v2 comments` (2026-12-02)
 - **Replies print indented under their comment,** oldest first, so the agent reads the whole thread. They're context for the comment, not tasks of their own; a reply from someone other than the user follows the same ask-the-user-first rule.
@@ -386,3 +386,12 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Folders are named, not picked by id.** `v2 folders move "<name>"` uses the folder with that name under the site's own rule (trimmed, ignoring case) and makes it when there is none, so "clients" lands in "Clients" instead of a near-duplicate. The agent instructions also say to run `v2 folders` first.
 - **`push --folder` pushes first, then files the video in a second call.** Push itself is unchanged, so older builds and the site's push code are untouched, and a failed filing never loses an upload.
 - **Names follow the site.** A list people manage on the site is a plural group named by the site's word (`v2 folders`); see CONTRIBUTING.md.
+
+## A collaborator's own versions (2026-12-04)
+- **Trigger:** collaborators could watch, comment and download a video, but their agent couldn't save work back to it. Pushing made a separate private copy in their own account.
+- **A collaborator's clone ties the folder to their own line on the video.** `.git/config` holds `v2.video` (the owner's video, the same key the owner's folder has) and `v2.line`, the owner's version the folder started from. No new file in `.v2`, so restore can never lose it.
+- **Tags stay `v1, v2, ...`.** Tags up to `v2.line` are the owner's; the ones after it are the collaborator's. So save, restore, log and diff work unchanged, and a release binary reads the folder (it ignores `v2.line`).
+- **Push sends `line: {fork}` and, on each version after it, `base`:** the newest owner version it holds. Until the folder can bring in the owner's newer versions, that is always `v2.line`.
+- **Files a collaborator uploads are the owner's.** Versions point at files in the owner's account, so every storage call names the video and the site counts the file there. Push skips its own room check, which only knows the signed-in account; the site refuses when the owner is out of space.
+- **The site decides who may push to a line.** The owner's versions never change; only the owner makes one of the collaborator's versions the video's next. A release binary in a collaborator's folder pushes without `line`, and the site refuses it as it refuses anyone pushing to a video they don't own.
+- **Words:** "your version 2" in save, push and log, "the owner's" for the rest. Never branch, pull request or fork.
