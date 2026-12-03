@@ -13,8 +13,15 @@ import (
 // siteProject turns what the last push sent into what cli:clone returns.
 func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 	t.Helper()
+	versions := cloneVersions(t, f.pushes[len(f.pushes)-1]["versions"])
+	return map[string]any{"videoId": "vid1", "mine": mine, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+}
+
+// cloneVersions is a push's versions as cli:clone answers them.
+func cloneVersions(t *testing.T, pushed any) []map[string]any {
+	t.Helper()
 	var versions []map[string]any
-	recode(t, f.pushes[len(f.pushes)-1]["versions"], &versions)
+	recode(t, pushed, &versions)
 	for _, v := range versions {
 		at, _ := time.Parse(time.RFC3339, v["savedAt"].(string))
 		v["savedAt"] = float64(at.UnixMilli())
@@ -26,7 +33,7 @@ func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"videoId": "vid1", "mine": mine, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+	return versions
 }
 
 // pushedProject is a two-version project on the fake site: v1's clip is gone from v2, so only history has it.

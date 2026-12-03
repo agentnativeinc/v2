@@ -32,10 +32,10 @@ func (c *cloner) rebuild(plan clonePlan) error {
 	}
 
 	tip := plan.git[len(plan.git)-1].tag()
-	if err := c.fetchHistory(plan.git); err != nil {
+	if err := c.fetchHistory(plan.git, "refs/tags/"); err != nil {
 		return err
 	}
-	media, err := c.gitMedia(plan.git)
+	media, err := c.gitMedia(plan.git, "refs/tags/")
 	if err != nil {
 		return err
 	}
@@ -100,8 +100,9 @@ func checkout(dir, tip string) error {
 	return nil
 }
 
-// fetchHistory brings each git version's commits in from its bundle, and checks what they hold.
-func (c *cloner) fetchHistory(versions []siteVersion) error {
+// fetchHistory brings each git version's commits in from its bundle as the ref into+tag, and checks
+// what they hold.
+func (c *cloner) fetchHistory(versions []siteVersion, into string) error {
 	needs := make([]need, 0, len(versions))
 	for _, v := range versions {
 		needs = append(needs, need{sum: v.Bundle, path: fmt.Sprintf("V%d's history", v.N), must: true})
@@ -110,31 +111,31 @@ func (c *cloner) fetchHistory(versions []siteVersion) error {
 		return err
 	}
 	for _, v := range versions {
-		tag := v.tag()
-		ref := "refs/tags/" + tag
-		if _, err := gitx.Run(c.dir, "fetch", "-q", store.Path(c.objects, v.Bundle), ref+":"+ref); err != nil {
+		ref := into + v.tag()
+		// --no-tags: git would also copy the bundle's tag as a tag, before the folder is on it.
+		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "refs/tags/"+v.tag()+":"+ref); err != nil {
 			return fmt.Errorf("V%d: %w", v.N, err)
 		}
-		got, err := gitx.Run(c.dir, "rev-parse", tag+"^{commit}")
+		got, err := gitx.Run(c.dir, "rev-parse", ref+"^{commit}")
 		if err != nil {
 			return err
 		}
 		if strings.TrimSpace(got) != v.Commit {
 			return fmt.Errorf("V%d's history is commit %s, not %s as the site says", v.N, strings.TrimSpace(got), v.Commit)
 		}
-		if err := c.checkTree(tag); err != nil {
+		if err := c.checkTree(ref, v.tag()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// gitMedia lists the media of every git version, so restore and diff work on all of them.
-func (c *cloner) gitMedia(versions []siteVersion) ([]need, error) {
+// gitMedia lists the media of every git version, fetched as into+tag, so restore and diff work on all of them.
+func (c *cloner) gitMedia(versions []siteVersion, into string) ([]need, error) {
 	var needs []need
 	for _, v := range versions {
 		tag := v.tag()
-		assets, err := savedAssetsAt(c.dir, tag)
+		assets, err := savedAssetsAt(c.dir, into+tag)
 		if err != nil {
 			return nil, err
 		}
@@ -153,9 +154,10 @@ func (c *cloner) gitMedia(versions []siteVersion) ([]need, error) {
 var v2Records = []string{assetsFile, commitFile, configFile, ".v2/ignore"}
 
 // checkTree refuses a version that tracks other files in .v2, or whose symlinks leave the project or
-// reach into .git or .v2. A clean relative target can't climb back out through another link.
-func (c *cloner) checkTree(tag string) error {
-	entries, err := lsTree(c.dir, tag)
+// reach into .git or .v2. A clean relative target can't climb back out through another link. ref is
+// version tag's commit.
+func (c *cloner) checkTree(ref, tag string) error {
+	entries, err := lsTree(c.dir, ref)
 	if err != nil {
 		return err
 	}

@@ -118,6 +118,12 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
 		&cobra.Command{
+			Use:   "catchup",
+			Short: "Bring in this video's newer versions from v2.video, like one merged on the site",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return runCatchup(".") },
+		},
+		&cobra.Command{
 			Use:   "update",
 			Short: "Replace this v2 with the latest release, checked against v2.video's signature",
 			Args:  cobra.NoArgs,

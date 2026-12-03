@@ -404,3 +404,12 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Built in an empty repository that borrows the folder's objects.** Clone fetches the bundle's tag by name, `v<owner's next>`, and in the collaborator's folder that tag is their own version. The folder's tags, index and files are never touched.
 - **`by` is the name the site shows**, from `cli:whoami`, so the owner's `v2 log` can say whose version it was. Older binaries ignore `from`.
 - **The site refuses the merge when the owner has moved past `base`,** so a stale `ready` is never used.
+
+## The owner's folder catches up (2026-12-04)
+- **Trigger:** after a merge on the site, the owner's folder is one version behind. A save there would make a second, different V3 on top of the old V2, and push would then be refused.
+- **Save, restore and push ask the site first** (`cli:head`, the video's newest version) and refuse when it is newer than the folder's, saying to run `v2 catchup`. Only in the owner's folder of a pushed video, and only when signed in. A collaborator's folder never asks: their saves are their own versions.
+- **Saving must work offline.** The question waits at most 2 seconds; no answer, or any error, lets the command go on as before.
+- **`v2 catchup` fetches the newer versions the way clone does,** checked the same way, into `refs/v2/catchup/` first. It moves the folder with restore's own code (media included, text files the version doesn't have removed, what git ignores now kept ignored), then moves HEAD, then makes the tags. Tags come last, so a run stopped halfway never leaves a tag the folder isn't on; running it again finishes.
+- **Fetches use `--no-tags`.** Git otherwise copies a bundle's tag along with the refspec, which made the new version's tag before the folder was on it.
+- **For now it refuses unsaved changes, and a version saved here that the site has a different one of.** Both leave the folder untouched and say why. Carrying unsaved work across comes next.
+- **Tests run with an empty HOME,** so no test reads the developer's own login now that save talks to the site.

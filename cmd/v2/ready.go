@@ -27,6 +27,23 @@ type readyVersion struct {
 	Bundle string `json:"bundle"`
 }
 
+// addReady sets newest's Ready when it is one of this folder's own versions. versions are all of them.
+func (b pushBuild) addReady(l login, newest *pushVersion, versions []string) error {
+	if b.fork == 0 || newest.N <= b.fork {
+		return nil
+	}
+	var who whoami
+	if err := l.call("query", "cli:whoami", l.authed(map[string]any{}), &who); err != nil {
+		return err
+	}
+	ready, err := b.ready(versions, who.Name)
+	if err != nil {
+		return err
+	}
+	newest.Ready = &ready
+	return nil
+}
+
 // ready builds the owner's next version as a merge of this folder's own versions would make it: the
 // newest one's files, on the owner's version the line started from, with a commit.json that has the
 // owner's next number, every own version's prompts and changes, and from. Its author and dates are

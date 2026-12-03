@@ -25,6 +25,9 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseBehind(dir, "pushed", "push"); err != nil {
+		return err
+	}
 	l, err := readLogin()
 	if err != nil {
 		return err
@@ -59,16 +62,8 @@ func runPush(dir string, folder *string) error {
 		payload = append(payload, pv)
 		prev = v
 	}
-	if newest := &payload[len(payload)-1]; b.fork > 0 && newest.N > b.fork {
-		var who whoami
-		if err := l.call("query", "cli:whoami", l.authed(map[string]any{}), &who); err != nil {
-			return err
-		}
-		ready, err := b.ready(versions, who.Name)
-		if err != nil {
-			return err
-		}
-		newest.Ready = &ready
+	if err := b.addReady(l, &payload[len(payload)-1], versions); err != nil {
+		return err
 	}
 
 	videoID := gitx.Config(dir, "v2.video")

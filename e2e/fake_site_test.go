@@ -76,6 +76,7 @@ type fakeSite struct {
 	folders    []string          // the account's folder names, in the order made
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
+	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
 }
 
 const partSize = 64 << 20
@@ -157,6 +158,12 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req) // a bad body leaves no version, which is refused below
 	f.calls = append(f.calls, req.Path)
 	f.argsOf[req.Path] = append(f.argsOf[req.Path], req.Args)
+	if req.Path == "cli:head" && f.stallHead {
+		f.mu.Unlock()
+		<-r.Context().Done()
+		f.mu.Lock()
+		return
+	}
 	v, _ := req.Args["version"].(string)
 	if v == "" {
 		http.Error(w, req.Path+" was called without the CLI's version", http.StatusBadRequest)
@@ -274,8 +281,14 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:resolveComments":
 		f.resolved = append(f.resolved, args["done"].([]any)...)
 		reply(w, nil)
+	case "cli:head":
+		f.head(w)
 	case "cli:clone":
 		f.cloneArgs = args
+		if id, byID := args["videoId"]; byID && id != f.project["videoId"] {
+			refuse(w, "That project doesn't exist or you can't read it.")
+			return
+		}
 		if f.project["line"] != nil && args["lines"] != true {
 			refuse(w, "You're a collaborator on this video. Update v2 to clone it and push your own versions to it.")
 			return
@@ -425,6 +438,41 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
+}
+
+// head answers cli:head with the owner's newest version: the project clone serves the owner, else
+// the owner's last push.
+func (f *fakeSite) head(w http.ResponseWriter) {
+	var newest map[string]any
+	for _, push := range f.pushes {
+		if push["line"] == nil {
+			newest = lastOf(push["versions"])
+		}
+	}
+	if f.project["mine"] == true {
+		newest = lastOf(f.project["versions"])
+	}
+	if newest == nil {
+		reply(w, map[string]any{"n": 0.0, "commit": ""})
+		return
+	}
+	reply(w, map[string]any{"n": newest["n"], "commit": newest["commit"]})
+}
+
+// lastOf is the last of a list of versions, as a test or a push wrote it.
+func lastOf(versions any) map[string]any {
+	switch vs := versions.(type) {
+	case []map[string]any:
+		if len(vs) > 0 {
+			return vs[len(vs)-1]
+		}
+	case []any:
+		if len(vs) > 0 {
+			last, _ := vs[len(vs)-1].(map[string]any)
+			return last
+		}
+	}
+	return nil
 }
 
 // newOnLine is the numbers of a line push's versions after fork that no earlier push sent, as the site
