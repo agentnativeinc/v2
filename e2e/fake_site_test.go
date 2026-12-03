@@ -76,6 +76,7 @@ type fakeSite struct {
 	folders    []string          // the account's folder names, in the order made
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
+	takes      []map[string]any  // the owner's merges of the line's versions on the site: {lineN, mainN, commit}
 }
 
 const partSize = 64 << 20
@@ -274,6 +275,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:resolveComments":
 		f.resolved = append(f.resolved, args["done"].([]any)...)
 		reply(w, nil)
+	case "cli:lines":
+		f.lines(w)
+	case "cli:head":
+		f.head(w)
 	case "cli:clone":
 		f.cloneArgs = args
 		if f.project["line"] != nil && args["lines"] != true {
@@ -425,6 +430,45 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
+}
+
+// lines answers cli:lines with the line that line pushes made, and the owner's merges of it.
+func (f *fakeSite) lines(w http.ResponseWriter) {
+	versions := []map[string]any{}
+	seen := map[any]bool{}
+	for _, push := range f.pushes {
+		line, ok := push["line"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, v := range push["versions"].([]any) {
+			if v := v.(map[string]any); v["n"].(float64) > line["fork"].(float64) && !seen[v["n"]] {
+				seen[v["n"]] = true
+				versions = append(versions, map[string]any{"n": v["n"], "commit": v["commit"]})
+			}
+		}
+	}
+	if len(versions) == 0 {
+		reply(w, []any{})
+		return
+	}
+	reply(w, []any{map[string]any{"by": "Alice", "takes": f.takes, "versions": versions}})
+}
+
+// head answers cli:head with the owner's newest version: the last merge, else the owner's last push.
+func (f *fakeSite) head(w http.ResponseWriter) {
+	if len(f.takes) > 0 {
+		last := f.takes[len(f.takes)-1]
+		reply(w, map[string]any{"n": last["mainN"], "commit": last["commit"]})
+		return
+	}
+	newest := map[string]any{"n": 0.0, "commit": ""}
+	for _, push := range f.pushes {
+		if vs := push["versions"].([]any); push["line"] == nil && len(vs) > 0 {
+			newest = vs[len(vs)-1].(map[string]any)
+		}
+	}
+	reply(w, map[string]any{"n": newest["n"], "commit": newest["commit"]})
 }
 
 // newOnLine is the numbers of a line push's versions after fork that no earlier push sent, as the site
