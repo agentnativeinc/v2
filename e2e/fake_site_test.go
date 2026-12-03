@@ -77,6 +77,7 @@ type fakeSite struct {
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
 	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
+	takes      []map[string]any  // the owner's merges of the line's versions on the site: {lineN, mainN, commit}
 }
 
 const partSize = 64 << 20
@@ -281,6 +282,8 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:resolveComments":
 		f.resolved = append(f.resolved, args["done"].([]any)...)
 		reply(w, nil)
+	case "cli:lines":
+		f.lines(w)
 	case "cli:head":
 		f.head(w)
 	case "cli:clone":
@@ -440,9 +443,37 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// head answers cli:head with the owner's newest version: the project clone serves the owner, else
-// the owner's last push.
+// lines answers cli:lines with the line that line pushes made, and the owner's merges of it.
+func (f *fakeSite) lines(w http.ResponseWriter) {
+	versions := []map[string]any{}
+	seen := map[any]bool{}
+	for _, push := range f.pushes {
+		line, ok := push["line"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, v := range push["versions"].([]any) {
+			if v := v.(map[string]any); v["n"].(float64) > line["fork"].(float64) && !seen[v["n"]] {
+				seen[v["n"]] = true
+				versions = append(versions, map[string]any{"n": v["n"], "commit": v["commit"]})
+			}
+		}
+	}
+	if len(versions) == 0 {
+		reply(w, []any{})
+		return
+	}
+	reply(w, []any{map[string]any{"by": "Alice", "takes": f.takes, "versions": versions}})
+}
+
+// head answers cli:head with the owner's newest version: the last merge, else the project clone
+// serves the owner, else the owner's last push.
 func (f *fakeSite) head(w http.ResponseWriter) {
+	if len(f.takes) > 0 {
+		last := f.takes[len(f.takes)-1]
+		reply(w, map[string]any{"n": last["mainN"], "commit": last["commit"]})
+		return
+	}
 	var newest map[string]any
 	for _, push := range f.pushes {
 		if push["line"] == nil {

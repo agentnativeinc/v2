@@ -62,11 +62,10 @@ func runPush(dir string, folder *string) error {
 		payload = append(payload, pv)
 		prev = v
 	}
-	if err := b.addReady(l, &payload[len(payload)-1], versions); err != nil {
+	videoID := gitx.Config(dir, "v2.video")
+	if err := b.addReady(l, videoID, payload); err != nil {
 		return err
 	}
-
-	videoID := gitx.Config(dir, "v2.video")
 	forkOf := gitx.Config(dir, "v2.forkOf")
 	args, err := pushArgs(dir, l, payload, videoID, forkOf)
 	if err != nil {
