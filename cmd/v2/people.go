@@ -75,7 +75,7 @@ func runPeopleAdd(dir string, emails []string, client bool) error {
 		case "added":
 			fmt.Printf("added %s as a %s; v2.video emailed them a link\n", r.Email, role)
 		case "changed":
-			fmt.Printf("%s is now a %s\n", r.Email, role)
+			fmt.Printf("%s is now a %s; v2.video emailed them a new link\n", r.Email, role)
 		default:
 			fmt.Printf("%s was already a %s\n", r.Email, role)
 		}

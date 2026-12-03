@@ -27,7 +27,7 @@ func TestPeopleAndReview(t *testing.T) {
 		{[]string{"people", "add", "Ann@Example.com", "bo@example.com"}, "added ann@example.com as a collaborator; v2.video emailed them a link"},
 		{[]string{"people", "add", "ann@example.com"}, "ann@example.com was already a collaborator"},
 		{[]string{"people", "add", "--client", "cy@example.com"}, "added cy@example.com as a client"},
-		{[]string{"people", "add", "--client", "bo@example.com"}, "bo@example.com is now a client"},
+		{[]string{"people", "add", "--client", "bo@example.com"}, "bo@example.com is now a client; v2.video emailed them a new link"},
 		{[]string{"people", "remove", "ann@example.com", "zed@example.com"}, "removed ann@example.com"},
 	} {
 		if out := mustRun(t, proj, env, step.args...); !strings.Contains(out, step.want) {

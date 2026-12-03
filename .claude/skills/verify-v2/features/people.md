@@ -7,7 +7,7 @@
 - `people-not-pushed` refuses `people add` and `review` before the first push.
 - `people-add` prints `added <email> as a collaborator; v2.video emailed them a link`, then a line saying what that role sees and the video's link.
 - `people-add-client` prints `added <email> as a client; ...` and says clients see only versions sent for review.
-- `people-same` prints `<email> was already a <role>`; `people-change` prints `<email> is now a <role>`.
+- `people-same` prints `<email> was already a <role>`; `people-change` prints `<email> is now a <role>; v2.video emailed them a new link`.
 - `people-bad-email` exits 1 with the site's reason, such as `isn't an email address`.
 - `people-list` lists each email with its role and the versions sent for review.
 - `review-latest` prints `sent v<N> for review: <n> client(s) can watch it now; v2.video emailed them a link: <link>`; again prints `v<N> was already sent for review`.
