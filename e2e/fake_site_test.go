@@ -72,6 +72,9 @@ type fakeSite struct {
 	visibility map[string]string
 	people     map[string]string // email -> role, for v2 people
 	reviewed   []int             // versions sent for review
+	folders    []string          // the account's folder names, in the order made
+	filed      map[string]string // videoId -> the folder it's in
+	notOwner   bool              // the video belongs to another account, as when signed in as someone else
 }
 
 const partSize = 64 << 20
@@ -82,7 +85,7 @@ func startSite(t *testing.T) *fakeSite {
 	site := &fakeSite{
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
-		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{},
+		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{}, filed: map[string]string{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -285,6 +288,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 		reply(w, map[string]any{"changed": before != want, "url": "/v/demo"})
 	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
 		f.peopleCall(w, fn, args)
+	case "cli:folders":
+		f.listFolders(w, args)
+	case "cli:moveToFolder":
+		f.moveToFolder(w, args)
 	case "cli:logout":
 		f.loggedOut = true
 		reply(w, nil)
@@ -505,4 +512,58 @@ func (f *fakeSite) sendForReview(w http.ResponseWriter, args map[string]any) {
 // whole writes n the way the site does: 1.0, not 1.
 func whole(n int) json.Number {
 	return json.Number(strconv.Itoa(n) + ".0")
+}
+
+func (f *fakeSite) listFolders(w http.ResponseWriter, args map[string]any) {
+	folders := make([]map[string]any, 0, len(f.folders))
+	for _, name := range f.folders {
+		n := 0
+		for _, in := range f.filed {
+			if in == name {
+				n++
+			}
+		}
+		folders = append(folders, map[string]any{"name": name, "count": n})
+	}
+	var current any
+	if id, ok := args["videoId"].(string); ok && f.filed[id] != "" {
+		current = f.filed[id]
+	}
+	reply(w, map[string]any{"folders": folders, "current": current})
+}
+
+// moveToFolder matches a name the way the site does: trimmed, ignoring case.
+func (f *fakeSite) moveToFolder(w http.ResponseWriter, args map[string]any) {
+	if f.notOwner {
+		refuse(w, "That project doesn't exist or you can't read it.")
+		return
+	}
+	id := args["videoId"].(string)
+	before, to, created := f.filed[id], "", false
+	if name, ok := args["folder"].(string); ok {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			refuse(w, "Give the folder a name.")
+			return
+		}
+		for _, have := range f.folders {
+			if strings.EqualFold(have, name) {
+				to = have
+			}
+		}
+		if to == "" {
+			to, created = name, true
+			f.folders = append(f.folders, name)
+		}
+	}
+	if to == "" {
+		delete(f.filed, id)
+	} else {
+		f.filed[id] = to
+	}
+	var folder any
+	if to != "" {
+		folder = to
+	}
+	reply(w, map[string]any{"folder": folder, "created": created, "changed": before != to, "url": "/v/demo"})
 }

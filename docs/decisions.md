@@ -380,3 +380,9 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Trigger:** the same mistakes came back after a person fixed them by hand, such as unit tests written against the e2e-only rule.
 - **Tests:** `depguard` refuses the `testing` package outside `e2e/`, and imports of v2's own packages inside it. golangci-lint already runs in `scripts/check.sh` and CI, so it needs no new script.
 - **Names:** `scripts/public-words.sh` checks every tracked file for a list of words. The list is sha1 hashes, so the check doesn't publish what it hides. Hashing keeps the words out of plain text; it doesn't keep them secret from someone who guesses. A line that must keep a word, like the default server address, ends with `public-ok: reason`.
+
+## Folders on v2.video from the CLI (2026-12-03)
+- **Trigger:** people sort videos into folders on v2.video, and an agent had no way to file the video it just pushed.
+- **Folders are named, not picked by id.** `v2 folders move "<name>"` uses the folder with that name under the site's own rule (trimmed, ignoring case) and makes it when there is none, so "clients" lands in "Clients" instead of a near-duplicate. The agent instructions also say to run `v2 folders` first.
+- **`push --folder` pushes first, then files the video in a second call.** Push itself is unchanged, so older builds and the site's push code are untouched, and a failed filing never loses an upload.
+- **Names follow the site.** A list people manage on the site is a plural group named by the site's word (`v2 folders`); see CONTRIBUTING.md.

@@ -19,7 +19,8 @@ import (
 
 var heading = regexp.MustCompile(`(?m)^#\s+(.+)$`)
 
-func runPush(dir string) error {
+// runPush uploads every saved version, then files the video in the folder called *folder when it isn't nil.
+func runPush(dir string, folder *string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
@@ -98,9 +99,15 @@ func runPush(dir string) error {
 	}
 	if len(out.Pushed) == 0 {
 		fmt.Printf("already up to date: %s\n", l.Site+out.URL)
+	} else {
+		fmt.Printf("pushed v%g-v%g: %s\n", out.Pushed[0], out.Pushed[len(out.Pushed)-1], l.Site+out.URL)
+	}
+	if folder == nil {
 		return nil
 	}
-	fmt.Printf("pushed v%g-v%g: %s\n", out.Pushed[0], out.Pushed[len(out.Pushed)-1], l.Site+out.URL)
+	if err := moveToFolder(l, out.VideoID, folder); err != nil {
+		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
+	}
 	return nil
 }
 

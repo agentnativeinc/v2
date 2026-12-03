@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"strings"
 
 	"github.com/agentnativeinc/v2/internal/media"
 	"github.com/agentnativeinc/v2/internal/platform"
@@ -88,17 +90,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runLogout() },
 		},
-		&cobra.Command{
-			Use:   "push",
-			Short: "Upload every saved version to v2.video (private) and print its link",
-			Args:  cobra.NoArgs,
-			RunE: func(*cobra.Command, []string) error {
-				if err := media.Need(); err != nil {
-					return err
-				}
-				return runPush(".")
-			},
-		},
+		pushCmd(),
 		&cobra.Command{
 			Use:   "publish",
 			Short: "Make this project public on v2.video, so anyone with its link can watch it",
@@ -118,6 +110,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.MaximumNArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runReview(".", args) },
 		},
+		foldersCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
 			Short: "Bring the folder back to version N exactly (saved as a new version)",
@@ -171,6 +164,30 @@ func importCmd() *cobra.Command {
 		RunE:  func(_ *cobra.Command, args []string) error { return runImport(".", args, as) },
 	}
 	c.Flags().StringVar(&as, "as", "", "name to use inside assets/ (one file only)")
+	return c
+}
+
+func pushCmd() *cobra.Command {
+	var folder string
+	c := &cobra.Command{
+		Use:   "push",
+		Short: "Upload every saved version to v2.video (private) and print its link",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var to *string
+			if cmd.Flags().Changed("folder") {
+				if strings.TrimSpace(folder) == "" {
+					return errors.New("give the folder a name")
+				}
+				to = &folder
+			}
+			if err := media.Need(); err != nil {
+				return err
+			}
+			return runPush(".", to)
+		},
+	}
+	c.Flags().StringVar(&folder, "folder", "", "then put the video in your folder on v2.video with this name, making it if needed")
 	return c
 }
 
