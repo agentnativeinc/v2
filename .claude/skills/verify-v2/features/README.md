@@ -35,5 +35,6 @@ Each feature file starts with an H1 and one paragraph on what the user sees, the
 - [Save and list versions](./save-and-log.md): `v2 save`, its refusals, and `v2 log`.
 - [Restore a version](./restore.md): `v2 restore vN` brings files back byte for byte as a new version, and reads across a release binary.
 - [Push and clone](./push-and-clone.md): sign in, upload versions, and download them again. Needs a non-production backend.
+- [Folders on v2.video](./folders.md): list the account's folders, file the pushed video in one by name, take it out, or push into one. Needs a non-production backend.
 
 Not mapped yet: `v2 import`, `v2 diff` (the browser page), `v2 comments`, `v2 publish`/`unpublish`, `v2 update`.
