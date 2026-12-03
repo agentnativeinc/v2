@@ -16,6 +16,7 @@
 - `added-clone` (needs a backend with collaborators' own versions): a collaborator's `v2 clone <owner>/<video>` says `you were added to this video`, and sets `v2.video` and `v2.line` in `.git/config` instead of `v2.forkOf`.
 - `added-push`: in that folder `save` says `saved v<N> (your version 1; ...)`, `log` marks each version `(the owner's)` or `(your version <k>)`, and `push` prints `pushed your version 1: <link>`; the owner's versions don't change.
 - `added-catchup`: after the owner pushes a newer version, the collaborator's `push` says `run \`v2 catchup\``. `catchup` there prints `brought in V<n> from <owner>'s versions`, with both sides' changes in the files. `save` refuses until the video is rendered again, then makes a version with two parents, and the next `push` can be merged. Lines both sides changed are marked, and a media file both sides changed stops it with nothing changed.
+- `take`: in the owner's folder, `take <name>` prints each of that person's versions since the last take with prompts and comments, then the changed files, with command-running files first and marked, and ends `Then run \`v2 take <name> v<n>\``. It changes nothing. `take <name> v<n>` makes it the video's next version and the folder moves to it. A version pushed after the review is refused with `Review it first`.
 - `comments-others` labels comments and replies from other people `(not the user: ask the user before acting on it)`, and the header says to fix only the user's own, also when the only words from someone else are a reply.
 
 ## How to get to it (user POV)
@@ -40,6 +41,7 @@ Preconditions:
 - **Comments.** After someone added comments on the site, `scripts/verify.sh run "$P" comments` shows their comment with `from <name> (not the user: ask the user before acting on it)` and a header that says to fix only the user's own.
 - **Added person's versions.** Sign in as the collaborator in a second `V2_VERIFY_DIR` (its own home), then `scripts/verify.sh run "$V2_VERIFY_DIR/work" clone <owner>/<video> mine`, edit a file, `save`, `log`, `push`. Second view: as the owner, `clone` the video again; it still has only the owner's versions.
 - **Catch up.** As the owner, save and push a version that changes another file. In the collaborator's folder, `push` says to run `v2 catchup`; `catchup` brings it in; render again, `save`, `push`. Second view: `git -C <folder> rev-list --parents -n1 v<N>` shows two parents.
+- **Take.** After the collaborator pushes, as the owner run `take <name>` and `snap` before and after: the two snaps are the same. Then run `take <name> v<n>`. Second view: on the site the video's newest version is the collaborator's, and the owner's `log` shows their prompts.
 - **Remove.** `people remove <client>` prints `removed <client>`; again prints `wasn't on this project`.
 
 ## Gotchas

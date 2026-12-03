@@ -112,8 +112,10 @@ func (c *cloner) fetchHistory(versions []siteVersion, into string) error {
 	}
 	for _, v := range versions {
 		ref := into + v.tag()
-		// --no-tags: git would also copy the bundle's tag as a tag, before the folder is on it.
-		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "refs/tags/"+v.tag()+":"+ref); err != nil {
+		// --no-tags: git would also copy the bundle's tag as a tag, before the folder is on it. "+": a
+		// later review of someone's versions fetches another merge into the same ref; the commit is
+		// checked below either way.
+		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "+refs/tags/"+v.tag()+":"+ref); err != nil {
 			return fmt.Errorf("V%d: %w", v.N, err)
 		}
 		got, err := gitx.Run(c.dir, "rev-parse", ref+"^{commit}")
