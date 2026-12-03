@@ -119,7 +119,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		},
 		&cobra.Command{
 			Use:   "catchup",
-			Short: "Bring in this video's newer versions from v2.video, like one merged on the site",
+			Short: "Bring in this video's newer versions from v2.video: one merged on the site, or the owner's into your own",
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runCatchup(".") },
 		},

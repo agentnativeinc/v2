@@ -65,6 +65,8 @@ type siteProject struct {
 	// Line is set when the signed-in person was added to the video: the versions after Fork are their
 	// own, and their pushes add to them, never to the owner's.
 	Line *struct{ Fork whole }
+	// Ahead is, for someone added to the video, the owner's versions after Fork.
+	Ahead []siteVersion
 }
 
 // clonePlan is a project's versions in the order they are rebuilt: the git versions, then the

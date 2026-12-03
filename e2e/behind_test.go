@@ -9,27 +9,16 @@ import (
 	"time"
 )
 
-// mergeOnSite does what the site's merge does: the newest version of the last line push becomes the
-// owner's next version, with the commit and bundle it carries as ready. It returns that commit.
+// mergeOnSite merges the line's newest version on the fake site the way the owner's take does, and
+// has cli:clone answer as it answers the owner. It returns the merged commit.
 func mergeOnSite(t *testing.T, site *fakeSite) string {
 	t.Helper()
-	var owner, line map[string]any
-	for _, push := range site.pushes {
-		if push["line"] == nil {
-			owner = push
-		} else {
-			line = push
-		}
+	_, line := site.lineVersions()
+	if _, refusal := site.merge("alice", lastOf(line)["n"].(float64)); refusal != "" {
+		t.Fatal(refusal)
 	}
-	versions := cloneVersions(t, owner["versions"])
-	theirs := cloneVersions(t, line["versions"])
-	merged := theirs[len(theirs)-1]
-	ready := merged["ready"].(map[string]any)
-	merged["n"], merged["commit"], merged["bundle"] = float64(len(versions)+1), ready["commit"], ready["bundle"]
-	delete(merged, "ready")
-	delete(merged, "base")
-	site.project = map[string]any{"videoId": "vid1", "mine": true, "owner": "alice", "slug": "demo", "latestN": float64(len(versions) + 1), "versions": append(versions, merged)}
-	return ready["commit"].(string)
+	site.owner = true
+	return site.head()["commit"].(string)
 }
 
 // mergedVideo is a video whose owner pushed V1 and V2, and whose collaborator pushed two versions of
@@ -67,9 +56,6 @@ func TestOwnerCatchesUpWithAMergedVersion(t *testing.T) {
 	}
 	if folderState(t, owner) != before || len(site.pushes) != pushes {
 		t.Fatal("a refusal changed the folder or pushed")
-	}
-	if out, code := v2(t, added, env, "catchup"); code != 1 || !strings.Contains(out, "only in the owner's folder") {
-		t.Fatalf("catchup in the collaborator's folder: exit %d: %s", code, out)
 	}
 
 	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "brought in V3 (Alice's version, merged on v2.video): this folder is on v3 now") {
@@ -123,7 +109,9 @@ func TestOwnerCatchesUpWithAMergedVersion(t *testing.T) {
 	if strings.TrimSpace(git(t, clone, "rev-parse", "v3")) != merged {
 		t.Fatal("the release's clone has another v3")
 	}
-	sameFiles(t, "the release's clone", withoutAgents(snapshot(t, clone)), withoutAgents(snapshot(t, added)))
+	if read(t, filepath.Join(clone, "src/edit.txt")) != "the owner's intro" || git(t, clone, "rev-parse", "v4^") != merged+"\n" {
+		t.Fatal("the release's clone isn't on the owner's V4, made on the merged V3")
+	}
 }
 
 // Catchup doesn't run over unsaved work, or over a version saved here that the site has a different

@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,13 +73,15 @@ type fakeSite struct {
 	tooOld     bool // refuse every call but cli:latest, as the site does a v2 below CLI_MIN
 	taken      bool // refuse a new project's cli:push: the account already has one of that name
 	visibility map[string]string
-	people     map[string]string // email -> role, for v2 people
-	reviewed   []int             // versions sent for review
-	folders    []string          // the account's folder names, in the order made
-	filed      map[string]string // videoId -> the folder it's in
-	notOwner   bool              // the video belongs to another account, as when signed in as someone else
-	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
-	takes      []map[string]any  // the owner's merges of the line's versions on the site: {lineN, mainN, commit}
+	people     map[string]string            // email -> role, for v2 people
+	reviewed   []int                        // versions sent for review
+	folders    []string                     // the account's folder names, in the order made
+	filed      map[string]string            // videoId -> the folder it's in
+	notOwner   bool                         // the video belongs to another account, as when signed in as someone else
+	stallHead  bool                         // hold cli:head until the caller gives up, like a site that doesn't answer
+	takes      []map[string]any             // the owner's merges of the line's versions on the site: {lineN, mainN, commit, version}
+	onLine     map[float64][]map[string]any // comments on the line's versions, by version
+	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
 }
 
 const partSize = 64 << 20
@@ -285,18 +289,30 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:lines":
 		f.lines(w)
 	case "cli:head":
-		f.head(w)
+		reply(w, f.head())
+	case "cli:merge":
+		if merged, refusal := f.merge(args["user"].(string), args["n"].(float64)); refusal != "" {
+			refuse(w, refusal)
+		} else {
+			reply(w, merged)
+		}
 	case "cli:clone":
 		f.cloneArgs = args
 		if id, byID := args["videoId"]; byID && id != f.project["videoId"] {
 			refuse(w, "That project doesn't exist or you can't read it.")
 			return
 		}
-		if f.project["line"] != nil && args["lines"] != true {
+		line, isLine := f.project["line"].(map[string]any)
+		switch {
+		case f.owner:
+			reply(w, f.ownerView())
+		case isLine && args["lines"] != true:
 			refuse(w, "You're a collaborator on this video. Update v2 to clone it and push your own versions to it.")
-			return
+		case isLine:
+			reply(w, f.lineView(line["fork"].(float64)))
+		default:
+			reply(w, f.project)
 		}
-		reply(w, f.project)
 	case "cli:blobUrls":
 		f.blobURLs(w, args)
 	case "cli:shareBlobs":
@@ -443,51 +459,130 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// lines answers cli:lines with the line that line pushes made, and the owner's merges of it.
-func (f *fakeSite) lines(w http.ResponseWriter) {
-	versions := []map[string]any{}
-	seen := map[any]bool{}
+// lineVersions is the fork and the versions after it of the line that line pushes made, by number,
+// each as its last push sent it.
+func (f *fakeSite) lineVersions() (float64, []any) {
+	var fork float64
+	byN := map[float64]any{}
 	for _, push := range f.pushes {
 		line, ok := push["line"].(map[string]any)
 		if !ok {
 			continue
 		}
+		fork = line["fork"].(float64)
 		for _, v := range push["versions"].([]any) {
-			if v := v.(map[string]any); v["n"].(float64) > line["fork"].(float64) && !seen[v["n"]] {
-				seen[v["n"]] = true
-				versions = append(versions, map[string]any{"n": v["n"], "commit": v["commit"]})
+			if n := v.(map[string]any)["n"].(float64); n > fork {
+				byN[n] = v
 			}
 		}
 	}
-	if len(versions) == 0 {
+	versions := make([]any, 0, len(byN))
+	for _, n := range slices.Sorted(maps.Keys(byN)) {
+		versions = append(versions, byN[n])
+	}
+	return fork, versions
+}
+
+// lines answers cli:lines like the site: the line, the owner's version its newest holds, the merge it
+// makes, the owner's merges of it, and its versions with their comments.
+func (f *fakeSite) lines(w http.ResponseWriter) {
+	fork, pushed := f.lineVersions()
+	if len(pushed) == 0 {
 		reply(w, []any{})
 		return
 	}
-	reply(w, []any{map[string]any{"by": "Alice", "takes": f.takes, "versions": versions}})
+	versions := cloneShaped(pushed)
+	for _, v := range versions {
+		v["comments"] = f.onLine[v["n"].(float64)]
+	}
+	takes := []map[string]any{}
+	for _, take := range f.takes {
+		takes = append(takes, map[string]any{"lineN": take["lineN"], "mainN": take["mainN"], "at": 0.0})
+	}
+	newest := lastOf(pushed)
+	reply(w, []any{map[string]any{"user": "alice", "by": "Alice", "fork": fork, "base": newest["base"], "ready": newest["ready"], "takes": takes, "versions": versions}})
 }
 
-// head answers cli:head with the owner's newest version: the last merge, else the project clone
-// serves the owner, else the owner's last push.
-func (f *fakeSite) head(w http.ResponseWriter) {
-	if len(f.takes) > 0 {
-		last := f.takes[len(f.takes)-1]
-		reply(w, map[string]any{"n": last["mainN"], "commit": last["commit"]})
-		return
-	}
-	var newest map[string]any
+// ownerVersions is the owner's versions as cli:clone answers them: the owner's last push, then the
+// merges made on the site since.
+func (f *fakeSite) ownerVersions() []map[string]any {
+	var versions []map[string]any
 	for _, push := range f.pushes {
 		if push["line"] == nil {
-			newest = lastOf(push["versions"])
+			versions = cloneShaped(push["versions"])
 		}
 	}
+	for _, take := range f.takes {
+		if v, ok := take["version"].(map[string]any); ok && take["mainN"].(float64) > float64(len(versions)) {
+			versions = append(versions, v)
+		}
+	}
+	return versions
+}
+
+// ownerView is what cli:clone answers the owner.
+func (f *fakeSite) ownerView() map[string]any {
+	versions := f.ownerVersions()
+	return map[string]any{"videoId": "vid1", "mine": true, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+}
+
+// lineView is what cli:clone answers someone added to the video whose line starts after the owner's
+// fork: the owner's versions up to it, then their own, and the owner's after it as ahead.
+func (f *fakeSite) lineView(fork float64) map[string]any {
+	view := maps.Clone(f.project)
+	owner := f.ownerVersions()
+	_, line := f.lineVersions()
+	view["versions"] = append(owner[:int(fork):int(fork)], cloneShaped(line)...)
+	view["ahead"] = owner[int(fork):]
+	return view
+}
+
+// head is cli:head's answer: the owner's newest version, the last merge's or else the newest of the
+// owner's push and the project clone serves the owner.
+func (f *fakeSite) head() map[string]any {
+	newest := map[string]any{"n": 0.0, "commit": ""}
+	candidates := []map[string]any{lastOf(f.ownerVersions())}
 	if f.project["mine"] == true {
-		newest = lastOf(f.project["versions"])
+		candidates = append(candidates, lastOf(f.project["versions"]))
 	}
-	if newest == nil {
-		reply(w, map[string]any{"n": 0.0, "commit": ""})
-		return
+	for _, take := range f.takes {
+		candidates = append(candidates, map[string]any{"n": take["mainN"], "commit": take["commit"]})
 	}
-	reply(w, map[string]any{"n": newest["n"], "commit": newest["commit"]})
+	for _, c := range candidates {
+		if c != nil && c["n"].(float64) > newest["n"].(float64) {
+			newest = map[string]any{"n": c["n"], "commit": c["commit"]}
+		}
+	}
+	return newest
+}
+
+// merge does what the site's merge of someone's version does: it refuses a version that isn't their
+// newest, or doesn't hold the owner's newest, and otherwise makes the merge it carries the owner's next
+// version. A refusal is the site's message.
+func (f *fakeSite) merge(user string, n float64) (map[string]any, string) {
+	_, pushed := f.lineVersions()
+	if user != "alice" || len(pushed) == 0 {
+		return nil, user + " has no versions of this video."
+	}
+	if len(f.takes) > 0 && f.takes[len(f.takes)-1]["lineN"] == n {
+		return map[string]any{"n": f.takes[len(f.takes)-1]["mainN"], "already": true, "url": "/v/demo"}, ""
+	}
+	newest, head := lastOf(pushed), f.head()["n"].(float64)
+	ready, _ := newest["ready"].(map[string]any)
+	switch {
+	case newest["n"] != n:
+		return nil, "Alice pushed a newer version since you looked. Review it first."
+	case newest["base"] != head:
+		return nil, fmt.Sprintf("Alice's V%v was made from V%v and needs to catch up.", n, newest["base"])
+	case ready == nil:
+		return nil, fmt.Sprintf("Alice's V%v has no merge ready.", n)
+	}
+	merged := cloneShaped([]any{newest})[0]
+	merged["n"], merged["commit"], merged["bundle"] = head+1, ready["commit"], ready["bundle"]
+	delete(merged, "ready")
+	delete(merged, "base")
+	f.takes = append(f.takes, map[string]any{"lineN": n, "mainN": head + 1, "commit": ready["commit"], "version": merged})
+	return map[string]any{"n": head + 1, "already": false, "url": "/v/demo"}, ""
 }
 
 // lastOf is the last of a list of versions, as a test or a push wrote it.

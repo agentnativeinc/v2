@@ -6,8 +6,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
@@ -26,23 +29,32 @@ type readyVersion struct {
 	Bundle string `json:"bundle"`
 }
 
-// siteLine is someone's own versions of a video as cli:lines lists them: their name there, the owner's
-// merges of them in order (the folder's version LineN became the owner's MainN), and the versions.
+// siteLine is someone's own versions of a video as cli:lines lists them: their username and their name
+// there, the owner's version they started from, the owner's merges of them in order (the folder's
+// version LineN became the owner's MainN), the owner's version the newest holds, the merge it makes, and
+// the versions.
 type siteLine struct {
-	By    string
-	Takes []struct{ LineN, MainN whole }
-	// Versions are only matched against this folder's, to find its line.
-	Versions []struct {
-		N      whole
-		Commit string
-	}
+	User     string
+	By       string
+	Fork     whole
+	Base     whole
+	Ready    *readyVersion
+	Takes    []struct{ LineN, MainN whole }
+	Versions []lineVersion
+}
+
+// lineVersion is one of someone's own versions, with the open comments on it.
+type lineVersion struct {
+	siteVersion
+
+	Comments []siteComment
 }
 
 // addReady sets, on this folder's own versions, the newest of the owner's versions each one holds
 // (Base), and on the newest, unless the owner already merged it, the owner's next version a merge of it
-// makes (Ready). The site merges only a version that holds the owner's newest, so after the owner
-// merges one of this folder's versions, the later ones hold that merge and the next merge builds on
-// it. payload is all of the folder's versions.
+// makes (Ready). The site merges only a version that holds the owner's newest, so the merge builds on
+// the newest the folder holds: one v2 catchup brought in, or the owner's merge of one of its own
+// versions. payload is all of the folder's versions.
 func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) error {
 	newest := &payload[len(payload)-1]
 	if b.fork == 0 || newest.N <= b.fork {
@@ -60,6 +72,13 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 		}
 		line = &siteLine{By: who.Name}
 	}
+	var head struct {
+		N      whole
+		Commit string
+	}
+	if err := l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil {
+		return err
+	}
 
 	repo := filepath.Join(b.tmp, "ready")
 	if _, err := gitx.Run(b.tmp, "init", "-q", repo); err != nil {
@@ -68,55 +87,90 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 	if err := os.WriteFile(filepath.Join(repo, ".git", "objects", "info", "alternates"), []byte(filepath.Join(b.gitDir, "objects")+"\n"), 0o644); err != nil {
 		return err
 	}
-	parent, err := gitx.Run(b.dir, "rev-parse", tagOf(b.fork)+"^{commit}")
+	owner, since, err := b.owners(repo, line, newest.N)
 	if err != nil {
 		return err
 	}
-	parent = strings.TrimSpace(parent)
-	// Each merge is rebuilt the way the push before it built it; its commit is the next one's parent.
-	since, main := b.fork, b.fork
-	for _, t := range line.Takes {
-		// A merge after one of the owner's own versions builds on that version, which this folder
-		// doesn't have; one of a version this folder lacks can't be rebuilt here.
-		if int(t.MainN) != main+1 || int(t.LineN) > newest.N {
-			break
-		}
-		if parent, err = b.merge(repo, since, int(t.LineN), parent, int(t.MainN), line.By); err != nil {
-			return err
-		}
-		since, main = int(t.LineN), int(t.MainN)
-	}
+	// Each own version holds the owner's versions in its history, and those the owner merged from an
+	// earlier one of them. Both only grow from one version to the next.
+	held := slices.Sorted(maps.Keys(owner))
+	base, next := b.fork, 0
 	for i := range payload {
-		if payload[i].N > since {
-			payload[i].Base = main
+		v := &payload[i]
+		if v.N <= b.fork {
+			continue
 		}
+		for _, t := range line.Takes {
+			if int(t.LineN) < v.N {
+				base = max(base, int(t.MainN))
+			}
+		}
+		for next < len(held) && (held[next] <= base || holds(b.dir, v.Commit, owner[held[next]])) {
+			base = max(base, held[next])
+			next++
+		}
+		v.Base = base
 	}
-	if newest.N == since {
+	switch {
+	case newest.N == since: // the owner already merged it
+		return nil
+	case int(head.N) > base:
+		fmt.Printf("this video has a newer version on v2.video (V%d) that yours don't hold yet: run `v2 catchup` so the owner can merge them, then save and push\n", int(head.N))
 		return nil
 	}
-	if main > b.fork {
-		var head struct {
-			N      whole
-			Commit string
-		}
-		if err := l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil {
-			return err
-		}
-		// A merge the site holds as another commit can't be built on: the owner's folder couldn't fetch it.
-		if int(head.N) == main && head.Commit != parent {
-			return nil
-		}
+	parent, ok := owner[base]
+	// The owner's folder can fetch the merge only when its parent is the site's.
+	if !ok || int(head.N) != base || head.Commit != "" && head.Commit != parent {
+		return nil
 	}
-	commit, err := b.merge(repo, since, newest.N, parent, main+1, line.By)
+	commit, err := b.merge(repo, since, newest.N, parent, base+1, line.By)
 	if err != nil {
 		return err
 	}
-	bundle, err := gitx.Run(repo, "bundle", "create", "-", "refs/tags/"+tagOf(main+1), "^"+parent)
+	bundle, err := gitx.Run(repo, "bundle", "create", "-", "refs/tags/"+tagOf(base+1), "^"+parent)
 	if err != nil {
 		return err
 	}
 	newest.Ready = &readyVersion{Commit: commit, Bundle: b.addData([]byte(bundle))}
 	return nil
+}
+
+// owners is the owner's versions this folder can build on, by number: the one it started from, those v2
+// catchup brought in, and the owner's merges of its own versions up to upTo, each rebuilt the way the
+// push before built it, since the same inputs make the same commit. since is the version of the last of
+// those merges, whose prompts the next one leaves out.
+func (b pushBuild) owners(repo string, line *siteLine, upTo int) (map[int]string, int, error) {
+	start, err := gitx.Run(b.dir, "rev-parse", tagOf(b.fork)+"^{commit}")
+	if err != nil {
+		return nil, 0, err
+	}
+	owner := map[int]string{b.fork: strings.TrimSpace(start)}
+	refs, err := gitx.Run(b.dir, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", mainRefs)
+	if err != nil {
+		return nil, 0, err
+	}
+	for ref := range strings.Lines(refs) {
+		tag, commit, _ := strings.Cut(strings.TrimSpace(ref), " ")
+		if m := versionTag.FindStringSubmatch(tag); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			owner[n] = commit
+		}
+	}
+	since := b.fork
+	for _, t := range line.Takes {
+		if int(t.LineN) > upTo {
+			break
+		}
+		// A merge after one of the owner's own versions builds on that version, which only v2 catchup
+		// brings into this folder.
+		if parent, ok := owner[int(t.MainN)-1]; ok && owner[int(t.MainN)] == "" {
+			if owner[int(t.MainN)], err = b.merge(repo, since, int(t.LineN), parent, int(t.MainN), line.By); err != nil {
+				return nil, 0, err
+			}
+		}
+		since = int(t.LineN)
+	}
+	return owner, since, nil
 }
 
 // mine is the line in lines that holds this folder's versions, nil before its first push.

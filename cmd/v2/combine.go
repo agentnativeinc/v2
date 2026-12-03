@@ -1,0 +1,354 @@
+package main
+
+// v2 catchup in a folder of someone's own versions of another's video: the owner's newer versions come
+// in and are combined with theirs. Git combines the code; v2 settles its own records and the media.
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/agentnativeinc/v2/internal/gitx"
+	"github.com/agentnativeinc/v2/internal/walk"
+)
+
+// mainRefs holds the owner's versions a catch-up brought in, never as tags: the folder's own v3 isn't
+// the owner's V3.
+const mainRefs = "refs/v2/main/"
+
+func catchupLine(dir string, l login, p siteProject, fork int) error {
+	if p.Line == nil || int(p.Line.Fork) != fork {
+		return errors.New("v2.video has no versions of yours on this video that started from this folder's (were you removed from it?), so there is nothing to catch up with")
+	}
+	if merging(dir) {
+		return underway(dir)
+	}
+	if dirty, err := unsaved(dir); err != nil || len(dirty) > 0 {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("nothing changed: save first (`v2 save ...`), then run `v2 catchup` again. Unsaved:\n  %s", strings.Join(dirty, "\n  "))
+	}
+	for _, v := range p.Ahead {
+		if v.Commit == "" || !validSum.MatchString(v.Bundle) {
+			return fmt.Errorf("the owner's V%d on v2.video wasn't pushed with v2, so it can't be brought in", v.N)
+		}
+	}
+	newest := fork
+	if len(p.Ahead) > 0 {
+		newest = int(p.Ahead[len(p.Ahead)-1].N)
+	}
+	tipRef := mainRefs + tagOf(newest)
+	if newest == fork || holds(dir, "HEAD", tipRef) {
+		fmt.Printf("already up to date: your versions hold the owner's newest, V%d\n", newest)
+		return nil
+	}
+	tip := p.Ahead[len(p.Ahead)-1]
+	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	if err := c.fetchHistory(p.Ahead, mainRefs); err != nil {
+		return err
+	}
+	media, err := c.gitMedia([]siteVersion{tip}, mainRefs)
+	if err != nil {
+		return err
+	}
+	if err := c.fetch("media", media); err != nil {
+		return err
+	}
+
+	// No versions of its own yet: the folder moves to the owner's newest, like the owner's folder does.
+	if holds(dir, tipRef, "HEAD") {
+		if err := moveTo(dir, tipRef, "catch up"); err != nil {
+			return err
+		}
+		if _, err := gitx.Run(dir, "reset", "-q", tipRef); err != nil {
+			return err
+		}
+		fmt.Printf("brought in %s from %s's versions: your next save builds on it\n", span(p.Ahead), p.Owner)
+		return nil
+	}
+
+	start, err := gitx.Run(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	recorded, brought, err := record(dir, p.Ahead, fork)
+	if err != nil {
+		return err
+	}
+	if len(brought) == 0 {
+		fmt.Printf("%s: recorded, nothing to render or save\n", strings.Join(recorded, "; "))
+		return nil
+	}
+	return combine(dir, strings.TrimSpace(start), tipRef, span(brought), p.Owner, recorded)
+}
+
+// record records, in order, the owner's versions in ahead that were merged from this folder's own
+// versions, with no file change, so git knows this folder already has them: combining one would undo
+// whatever the later saves changed. It returns what it said for each, and the versions from the first
+// one that isn't such a merge, which are left to combine.
+func record(dir string, ahead []siteVersion, fork int) ([]string, []siteVersion, error) {
+	var recorded []string
+	for i, v := range ahead {
+		ref := mainRefs + v.tag()
+		if holds(dir, "HEAD", ref) {
+			continue
+		}
+		own, err := ownMerge(dir, ref, fork)
+		if err != nil || own == 0 {
+			return recorded, ahead[i:], err
+		}
+		said := fmt.Sprintf("V%d is your v%d, merged on v2.video", v.N, own)
+		if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "merge", "-q", "-s", "ours", "--no-edit", "-m", said, ref)...); err != nil {
+			return nil, nil, err
+		}
+		recorded = append(recorded, said)
+	}
+	return recorded, nil, nil
+}
+
+// combine starts git's merge of the owner's version at tipRef, settles v2's records and the media, and
+// says what is left to do. names says which owner versions it brings, start is HEAD before any recorded
+// merge, so a refusal can undo them.
+func combine(dir, start, tipRef, names, owner string, recorded []string) error {
+	undo := func(err error) error {
+		if _, e := gitx.Run(dir, "reset", "-q", "--soft", start); e != nil {
+			return e
+		}
+		return err
+	}
+	base, err := gitx.Run(dir, "merge-base", "HEAD", tipRef)
+	if err != nil {
+		return undo(err)
+	}
+	base = strings.TrimSpace(base)
+	info, err := commitAt(dir, "HEAD")
+	if err != nil {
+		return undo(err)
+	}
+	var sides [3]map[string]asset
+	for i, rev := range []string{base, "HEAD", tipRef} {
+		if sides[i], err = savedAssetsAt(dir, rev); err != nil {
+			return undo(err)
+		}
+	}
+	settled, both := settleMedia(sides[0], sides[1], sides[2], info.Render)
+	if len(both) > 0 {
+		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s's %s, and v2 can't yet combine two versions of a media file, so this folder can't bring in %s. Tell the user which file it is, and that v2 can't combine it yet", strings.Join(both, ", "), owner, names, names))
+	}
+	// Media is fetched first, so nothing in the folder changes if an object is missing or corrupt.
+	fetched, err := fetchMedia(dir, "catch up", sides[1], settled)
+	defer removeTemps(fetched)
+	if err != nil {
+		return undo(err)
+	}
+	// Git exits 1 when lines clash, and leaves its markers in them; either way it is now merging.
+	_, mergeErr := gitx.Run(dir, append(fallbackIdentity(dir), "merge", "-q", "--no-commit", "--no-ff", tipRef)...)
+	if !merging(dir) {
+		return undo(mergeErr)
+	}
+
+	// v2's records: commit.json is rewritten by the next save, and assets.json says what is placed below.
+	commitJSON, err := gitx.Run(dir, "show", tipRef+":"+commitFile)
+	if err != nil {
+		return err
+	}
+	if err := walk.WriteFile(filepath.Join(dir, commitFile), []byte(commitJSON)); err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(dir, assetsFile), settled); err != nil {
+		return err
+	}
+	if _, err := gitx.Run(dir, "add", "--", commitFile, assetsFile); err != nil {
+		return err
+	}
+	if err := removeMedia(dir, sides[1], settled); err != nil {
+		return err
+	}
+	placed := map[string]string{}
+	for path, tmp := range fetched {
+		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
+			return fmt.Errorf("catch up stopped halfway at %s: %w", path, err)
+		}
+		placed[path] = settled[path].Sha256
+	}
+	if err := walk.Remember(dir, placed); err != nil {
+		return err
+	}
+
+	said := fmt.Sprintf("brought in %s from %s's versions", names, owner)
+	if len(recorded) > 0 {
+		said += " (and " + strings.Join(recorded, "; ") + ")"
+	}
+	render, err := bothChanged(dir, base, "HEAD", tipRef, info.Render)
+	if err != nil {
+		return err
+	}
+	if !render {
+		// Only one side changed files since the two met (after a recorded merge): the combined files are
+		// that side's, and there is nothing to render or save.
+		if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "commit", "-q", "--no-edit", "-m", said)...); err != nil {
+			return err
+		}
+		fmt.Printf("%s: nothing to render or save\n", said)
+		return nil
+	}
+	how := "render the video again"
+	if info.Assemble != "" {
+		how += " (`" + info.Assemble + "`)"
+	}
+	if clash := conflicts(dir); len(clash) > 0 {
+		return fmt.Errorf("%s, but both sides changed the same lines of %s, and git marked them (<<<<<<< yours, >>>>>>> %s's). Fix them, keeping both changes where you can, then %s, then `v2 save` and `v2 push`", said, strings.Join(clash, ", "), owner, how)
+	}
+	fmt.Printf("%s. Your changes and theirs are both in the files now.\n%s, then `v2 save` and `v2 push`\n", said, how)
+	return nil
+}
+
+// settleMedia combines two sides' media with the version they both came from, path by path: what one
+// side changed is taken from it. A path both changed is kept as ours when it's the render, which is made
+// again; any other is listed in both.
+func settleMedia(base, ours, theirs map[string]asset, render string) (map[string]asset, []string) {
+	settled := maps.Clone(ours)
+	var both []string
+	paths := slices.Sorted(maps.Keys(base))
+	paths = append(paths, slices.Sorted(maps.Keys(ours))...)
+	paths = append(paths, slices.Sorted(maps.Keys(theirs))...)
+	slices.Sort(paths)
+	for _, p := range slices.Compact(paths) {
+		b, o, t := base[p].Sha256, ours[p].Sha256, theirs[p].Sha256
+		switch {
+		case o == t || t == b:
+		case o == b && t == "":
+			delete(settled, p)
+		case o == b:
+			settled[p] = theirs[p]
+		case p != render:
+			both = append(both, p)
+		}
+	}
+	return settled, both
+}
+
+// bothChanged says whether ours and theirs both changed something since base, their render left out:
+// then the combined edit is new and must be rendered again.
+func bothChanged(dir, base, ours, theirs, render string) (bool, error) {
+	for _, rev := range []string{ours, theirs} {
+		changed, err := changedSince(dir, base, rev, render)
+		if err != nil || !changed {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// changedSince says whether rev changed a file since base, other than v2's records and the render.
+func changedSince(dir, base, rev, render string) (bool, error) {
+	out, err := gitx.Run(dir, "diff", "--name-only", "-z", base, rev)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(gitx.SplitZ(out), func(p string) bool { return p != commitFile && p != assetsFile }) {
+		return true, nil
+	}
+	was, err := savedAssetsAt(dir, base)
+	if err != nil {
+		return false, err
+	}
+	now, err := savedAssetsAt(dir, rev)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(assetChanges(was, now), func(line string) bool { return line[2:] != render }), nil
+}
+
+// refuseUnfinished refuses a save during a catch-up that isn't finished: a file still has the lines git
+// marked, or both sides' changes were combined and the render is still one side's old one.
+func refuseUnfinished(dir, render string, assets map[string]asset) error {
+	if !merging(dir) {
+		return nil
+	}
+	for _, p := range conflicts(dir) {
+		if b, _ := os.ReadFile(filepath.Join(dir, p)); bytes.HasPrefix(b, []byte("<<<<<<< ")) || bytes.Contains(b, []byte("\n<<<<<<< ")) {
+			return fmt.Errorf("nothing saved: %s still has the lines git marked (<<<<<<<, =======, >>>>>>>). Fix them, keeping both changes where you can, then save", p)
+		}
+	}
+	base, err := gitx.Run(dir, "merge-base", "HEAD", "MERGE_HEAD")
+	if err != nil {
+		return err
+	}
+	if both, err := bothChanged(dir, strings.TrimSpace(base), "HEAD", "MERGE_HEAD", render); err != nil || !both {
+		return err
+	}
+	now := assets[render].Sha256
+	for _, rev := range []string{"HEAD", "MERGE_HEAD"} {
+		was, err := savedAssetsAt(dir, rev)
+		if err != nil {
+			return err
+		}
+		if now != "" && now == was[render].Sha256 {
+			return fmt.Errorf("nothing saved: %s is still a video from before `v2 catchup` combined the owner's changes with yours; render the video again, then save", render)
+		}
+	}
+	return nil
+}
+
+// merging says whether a catch-up is under way: git is merging, and the next save finishes it.
+func merging(dir string) bool {
+	_, err := gitx.Run(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	return err == nil
+}
+
+// underway says what is left of a catch-up that is under way.
+func underway(dir string) error {
+	if clash := conflicts(dir); len(clash) > 0 {
+		return fmt.Errorf("a catch-up is under way: once the lines git marked in %s are fixed and the video is rendered again, run `v2 save` and `v2 push` to finish it", strings.Join(clash, ", "))
+	}
+	return errors.New("a catch-up is under way: once the video is rendered again, run `v2 save` and `v2 push` to finish it")
+}
+
+// conflicts lists the files whose lines git couldn't combine.
+func conflicts(dir string) []string {
+	out, _ := gitx.Run(dir, "diff", "--name-only", "-z", "--diff-filter=U")
+	return gitx.SplitZ(out)
+}
+
+// holds says whether rev's history has commit.
+func holds(dir, rev, commit string) bool {
+	_, err := gitx.Run(dir, "merge-base", "--is-ancestor", commit, rev)
+	return err == nil
+}
+
+// ownMerge is the folder's own version that the owner's version at ref was merged from, or 0: ref's
+// commit.json says from, and its files are that version's but for commit.json.
+func ownMerge(dir, ref string, fork int) (int, error) {
+	info, err := commitAt(dir, ref)
+	if err != nil || info.From == nil || info.From.N <= fork {
+		return 0, err
+	}
+	tag := tagOf(info.From.N)
+	if !holds(dir, "HEAD", tag) {
+		return 0, nil
+	}
+	diff, err := gitx.Run(dir, "diff", "--name-only", tag, ref)
+	if err != nil {
+		return 0, err
+	}
+	if d := strings.TrimSpace(diff); d != "" && d != commitFile {
+		return 0, nil
+	}
+	return info.From.N, nil
+}
+
+// span names versions like "V3" or "V3-V5".
+func span(versions []siteVersion) string {
+	first, last := versions[0].N, versions[len(versions)-1].N
+	if first == last {
+		return fmt.Sprintf("V%d", first)
+	}
+	return fmt.Sprintf("V%d-V%d", first, last)
+}

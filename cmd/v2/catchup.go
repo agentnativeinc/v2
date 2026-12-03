@@ -62,11 +62,8 @@ func runCatchup(dir string) error {
 		return err
 	}
 	videoID := gitx.Config(dir, "v2.video")
-	switch {
-	case videoID == "":
+	if videoID == "" {
 		return errors.New("this folder isn't on v2.video yet, so there is nothing to catch up with; `v2 push` puts it there")
-	case lineFork(dir) > 0:
-		return errors.New("this folder holds your own versions of someone else's video; v2 catchup works only in the owner's folder for now")
 	}
 	l, err := readLogin()
 	if err != nil {
@@ -75,6 +72,9 @@ func runCatchup(dir string) error {
 	var p siteProject
 	if err := l.call("query", "cli:clone", l.authed(map[string]any{"videoId": videoID, "lines": true}), &p); err != nil {
 		return err
+	}
+	if fork := lineFork(dir); fork > 0 {
+		return catchupLine(dir, l, p, fork)
 	}
 	// Checked like a clone's, since its hashes become paths in .v2/objects.
 	plan, err := planClone(p)

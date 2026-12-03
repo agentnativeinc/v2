@@ -414,3 +414,13 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Fetches use `--no-tags`.** Git otherwise copies a bundle's tag along with the refspec, which made the new version's tag before the folder was on it.
 - **For now it refuses unsaved changes, and a version saved here that the site has a different one of.** Both leave the folder untouched and say why. Carrying unsaved work across comes next.
 - **Tests run with an empty HOME,** so no test reads the developer's own login now that save talks to the site.
+
+## A collaborator's folder catches up (2026-12-04)
+- **Trigger:** the site merges a collaborator's version only when it holds the owner's newest. Once the owner moved on, their versions could never be merged again.
+- **`v2 catchup` in their folder merges the owner's newer versions into theirs, the way git merges a branch.** The owner's versions come in as `refs/v2/main/v<n>`, never as tags: the folder's own v3 isn't the owner's V3. The next save is a merge commit with both parents. Push then counts the owner's version as held (`base`), and builds `ready` on it.
+- **Git merges the code; v2 settles its own files.** A merge test showed that only `.v2/commit.json` and `.v2/assets.json` clash. commit.json is rewritten by the next save. assets.json is merged path by path against the version both sides came from: a file one side changed comes from that side. The render is kept as the folder's own, because it is made again.
+- **A media file both sides changed stops the catch-up, and nothing changes.** v2 never blends two versions of a media file, and has no way yet to let the user pick one. That comes next.
+- **Lines both sides changed are left marked, as git marks them,** for the agent to fix. Save refuses while a marked file still has the markers, and while the render is still one side's old video when both sides changed something.
+- **Nothing to render when only one side changed files.** Then the merge is committed at once and makes no version. That happens with a version the owner merged from this folder's own versions, which the folder records with `git merge -s ours`. Its files are already in the folder, so a later catch-up starts from it, and nothing the folder changed since is undone.
+- **A folder with no versions of its own moves to the owner's newest**, as the owner's folder does.
+- **A push behind the owner sends no `ready`** and says to run `v2 catchup`. The site would refuse that merge.

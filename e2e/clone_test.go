@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +21,19 @@ func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 // cloneVersions is a push's versions as cli:clone answers them.
 func cloneVersions(t *testing.T, pushed any) []map[string]any {
 	t.Helper()
+	return cloneShaped(pushed)
+}
+
+// cloneShaped is cloneVersions for the fake site's own answers, which have no test to fail.
+func cloneShaped(pushed any) []map[string]any {
+	b, err := json.Marshal(pushed)
+	if err != nil {
+		panic(err)
+	}
 	var versions []map[string]any
-	recode(t, pushed, &versions)
+	if err := json.Unmarshal(b, &versions); err != nil {
+		panic(err)
+	}
 	for _, v := range versions {
 		at, _ := time.Parse(time.RFC3339, v["savedAt"].(string))
 		v["savedAt"] = float64(at.UnixMilli())

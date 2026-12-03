@@ -104,6 +104,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseUnfinished(dir, filepath.ToSlash(render), assets); err != nil {
+		return "", err
+	}
 	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
 		return "", err
 	}
