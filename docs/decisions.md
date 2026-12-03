@@ -369,7 +369,7 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Commands, not flags on push:** `v2 people`, `v2 people add <email> [--client]`, `v2 people remove <email>`, and `v2 review [vN]`. Each needs a pushed project, like `v2 publish`.
 - **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
 - **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
-- **Nobody added can push, download, copy or see prompts and files on a private project.** Pushing by others waits for a review flow.
+- **On a private project, collaborators see prompts and files and can download; clients only watch.** Collaborators are teammates (changed 2026-12-03). Nobody added can push or copy it; pushing by others waits for a review flow.
 
 ## Replies in `v2 comments` (2026-12-02)
 - **Replies print indented under their comment,** oldest first, so the agent reads the whole thread. They're context for the comment, not tasks of their own; a reply from someone other than the user follows the same ask-the-user-first rule.
