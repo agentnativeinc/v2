@@ -30,7 +30,7 @@ Preconditions:
 
 ## Gotchas
 
-- git needs an author for each version. `scripts/verify.sh run` sets one; a bare binary run with `GIT_CONFIG_GLOBAL=/dev/null` fails without it.
+- A save never fails for lack of a git author: with none configured, git's own guess or v2's fallback (`v2 <v2@localhost>`) signs the commit. Don't expect a refusal there.
 - Media outside `assets/imported/` or `assets/generated/` still saves, with a `warning: ... outside the project layout` line. Don't treat that warning as a failure.
 - A `--prompt`, `-m` or `--change` that looks like a secret (an API key, say) is refused. Use plain words.
 - `save` exits 0 when nothing changed. Check `git tag`, not the exit code, to know whether a version was made.

@@ -25,7 +25,7 @@ Preconditions:
 - You can approve a login code there as a test user, by whatever means the maintainer gave you. Never approve with a real person's account.
 - `P="$V2_VERIFY_DIR/work/push"` has one saved version with a media file under `assets/imported/` (see [save-and-log.md](./save-and-log.md)). Give it a `README.md` starting `# <unique name>`; the project is named after it, and a name already used on that account is refused.
 
-- **Signed out.** Run `scripts/verify.sh run "$P" push`. Exit 1; output `Error: not signed in; run `v2 login` first`.
+- **Signed out.** Run `scripts/verify.sh run "$P" push`. Exit 1; output ``Error: not signed in; run `v2 login` first``.
 - **Login.** Start `scripts/verify.sh run "$P" login` in the background (it waits up to 10 minutes; `scripts/verify.sh stop` ends it). Poll `evidence/transcript.txt` until it has `approve code <CODE>`. Approve that code at the printed link while signed in as a test user. The background command then prints `Signed in as <name> (<email>)` and `exit 0`. `evidence/opened.txt` has the link the stub caught.
 - **Push.** Run `scripts/verify.sh run "$P" push`. Exit 0; output ends `pushed v1-v1: <site>/<owner>/<project>`. Run it again: exit 0, `already up to date: ...`.
 - **Clone back.** Run `scripts/verify.sh run "$V2_VERIFY_DIR/work" clone <owner>/<project> copy`. Exit 0; `cloned 1 version(s) into copy`. Then `scripts/verify.sh snap "$P" pushed`, `scripts/verify.sh snap "$V2_VERIFY_DIR/work/copy" cloned`, and `scripts/verify.sh same pushed cloned`: exit 0 proves the round trip. `cloned.txt` has tag `v1`.

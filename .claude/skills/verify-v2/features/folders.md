@@ -34,12 +34,13 @@ Preconditions:
 - **Case and spaces.** Run `folders move "  <A in upper case>  "`: `already in <A>`, and `folders` lists no second folder.
 - **Move.** Run `folders move "<B>"`: `made the folder <B> ...`; `folders` now marks `<B>`, and `<A>` says `(0 videos)`.
 - **Remove.** Run `folders remove`: `taken out of its folder`. Again: `not in a folder`. `folders` ends `This video isn't in a folder.`
+- **Not covered by these steps.** `folders-empty` needs an account with no folders, and `folders-not-owner` needs a second test account signed in inside this project. The shared test account has folders, so check those two only when the maintainer gives you such accounts; otherwise report them as not run.
 - **Second view.** Open Your videos on the site as the same test user: the `<A>` and `<B>` tiles exist, and after a move the card shows the folder chip. Delete both test folders on the site when done; the video stays.
 
 ## Gotchas
 
 - `folders` outside a project, or in one never pushed, still lists the folders; it just marks none.
 - Names match the way the site's New folder refuses a duplicate: trimmed, ignoring case. The stored spelling wins, so `move "clients"` prints `Clients`.
-- `push --folder ""` (or only spaces) is refused before anything uploads.
+- `push --folder ""` (or only spaces) is refused before anything uploads: `Error: give the folder a name`.
 - If the push succeeds and the move fails, push exits 1 with `pushed, but not moved to the folder`. The upload is kept; run `folders move` again.
 - Folders are only ever shown to their owner, so a signed-out second view can't see them.
