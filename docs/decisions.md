@@ -375,3 +375,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Replies print indented under their comment,** oldest first, so the agent reads the whole thread. They're context for the comment, not tasks of their own; a reply from someone other than the user follows the same ask-the-user-first rule.
 - **The not-the-user label comes before the text,** on the same line, for comments and replies alike. A label after free text can be pushed out of sight by that text.
 - **Roles are described by who people are, not by account.** A collaborator is a teammate; a client is someone outside the team who watches and gives feedback. The agent can't know who has an account.
+
+## Checks for repeated mistakes (2026-12-02)
+- **Trigger:** the same mistakes came back after a person fixed them by hand, such as unit tests written against the e2e-only rule.
+- **Tests:** `depguard` refuses the `testing` package outside `e2e/`, and imports of v2's own packages inside it. golangci-lint already runs in `scripts/check.sh` and CI, so it needs no new script.
+- **Names:** `scripts/public-words.sh` checks every tracked file for a list of words. The list is sha1 hashes, so the check doesn't publish what it hides. Hashing keeps the words out of plain text; it doesn't keep them secret from someone who guesses. A line that must keep a word, like the default server address, ends with `public-ok: reason`.
