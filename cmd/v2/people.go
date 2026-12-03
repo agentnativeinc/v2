@@ -73,7 +73,7 @@ func runPeopleAdd(dir string, emails []string, client bool) error {
 	for _, r := range out.Results {
 		switch r.Result {
 		case "added":
-			fmt.Printf("added %s as a %s\n", r.Email, role)
+			fmt.Printf("added %s as a %s; v2.video emailed them a link\n", r.Email, role)
 		case "changed":
 			fmt.Printf("%s is now a %s\n", r.Email, role)
 		default:
@@ -82,9 +82,9 @@ func runPeopleAdd(dir string, emails []string, client bool) error {
 	}
 	link := l.Site + out.URL
 	if client {
-		fmt.Printf("Clients sign in with a code sent to their email and see only versions sent for review (`v2 review`). Send them the link: %s\n", link)
+		fmt.Printf("Clients sign in with a code sent to their email and see only versions sent for review (`v2 review`). Link: %s\n", link)
 	} else {
-		fmt.Printf("Collaborators sign in to v2.video with that email. Send them the link: %s\n", link)
+		fmt.Printf("Collaborators sign in to v2.video with that email. Link: %s\n", link)
 	}
 	return nil
 }
@@ -140,7 +140,7 @@ func runReview(dir string, args []string) error {
 	case out.Clients == 0:
 		fmt.Printf("sent v%d for review. No clients are added yet; add one with `v2 people add <email> --client`: %s\n", int(out.N), link)
 	default:
-		fmt.Printf("sent v%d for review: %d client(s) can watch it now. Send them the link: %s\n", int(out.N), int(out.Clients), link)
+		fmt.Printf("sent v%d for review: %d client(s) can watch it now; v2.video emailed them a link: %s\n", int(out.N), int(out.Clients), link)
 	}
 	return nil
 }

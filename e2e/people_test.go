@@ -24,7 +24,7 @@ func TestPeopleAndReview(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"people", "add", "Ann@Example.com", "bo@example.com"}, "added ann@example.com as a collaborator"},
+		{[]string{"people", "add", "Ann@Example.com", "bo@example.com"}, "added ann@example.com as a collaborator; v2.video emailed them a link"},
 		{[]string{"people", "add", "ann@example.com"}, "ann@example.com was already a collaborator"},
 		{[]string{"people", "add", "--client", "cy@example.com"}, "added cy@example.com as a client"},
 		{[]string{"people", "add", "--client", "bo@example.com"}, "bo@example.com is now a client"},
@@ -48,7 +48,7 @@ func TestPeopleAndReview(t *testing.T) {
 	put(t, proj, "src/edit.txt", "b")
 	save(t, proj, "-m", "second", "--change", "new ending")
 	mustRun(t, proj, env, "push")
-	if out := mustRun(t, proj, env, "review"); !strings.Contains(out, "sent v2 for review: 2 client(s) can watch it now") || !strings.Contains(out, "https://site.test/v/demo/2") {
+	if out := mustRun(t, proj, env, "review"); !strings.Contains(out, "sent v2 for review: 2 client(s) can watch it now; v2.video emailed them a link") || !strings.Contains(out, "https://site.test/v/demo/2") {
 		t.Fatalf("review sends the latest pushed version: %s", out)
 	}
 	if out := mustRun(t, proj, env, "review", "V1"); !strings.Contains(out, "sent v1 for review") {

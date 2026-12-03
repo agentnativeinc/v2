@@ -206,7 +206,11 @@ func runComments(dir string) error {
 		fmt.Println("no open comments")
 		return nil
 	}
-	fmt.Printf("%d open comment(s). Times are in that version's video. Fix them, then save with --resolves <id> for each one fixed:\n", len(open)+len(site))
+	fix := "Fix them"
+	if slices.ContainsFunc(site, func(c siteComment) bool { return !c.Mine }) {
+		fix = "Fix the user's own; ask the user before acting on ones from other people"
+	}
+	fmt.Printf("%d open comment(s). Times are in that version's video. %s, then save with --resolves <id> for each one fixed:\n", len(open)+len(site), fix)
 	for _, c := range open {
 		fmt.Printf("\n%s on %s at %s: %s\n", c.ID, c.Version, timecode(c.At), c.Text)
 		if c.Drawing != "" {
