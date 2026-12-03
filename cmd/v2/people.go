@@ -97,15 +97,19 @@ func runPeopleRemove(dir string, emails []string) error {
 	var out []struct {
 		Email   string `json:"email"`
 		Removed bool   `json:"removed"`
+		Public  bool   `json:"public"`
 	}
 	if err := l.call("mutation", "cli:removePeople", l.authed(map[string]any{"videoId": videoID, "emails": emails}), &out); err != nil {
 		return err
 	}
 	for _, r := range out {
-		if r.Removed {
-			fmt.Printf("removed %s: they can't open it anymore, and their comments stay\n", r.Email)
-		} else {
+		switch {
+		case !r.Removed:
 			fmt.Printf("%s wasn't on this project\n", r.Email)
+		case r.Public:
+			fmt.Printf("removed %s: they can't comment anymore, though anyone can watch it while it's public; their comments stay\n", r.Email)
+		default:
+			fmt.Printf("removed %s: they can't open it anymore, and their comments stay\n", r.Email)
 		}
 	}
 	return nil

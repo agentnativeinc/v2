@@ -207,7 +207,15 @@ func runComments(dir string) error {
 		return nil
 	}
 	fix := "Fix them"
-	if slices.ContainsFunc(site, func(c siteComment) bool { return !c.Mine }) {
+	others := func(c siteComment) bool {
+		for _, r := range c.Replies {
+			if !r.Mine {
+				return true
+			}
+		}
+		return !c.Mine
+	}
+	if slices.ContainsFunc(site, others) {
 		fix = "Fix the user's own; ask the user before acting on ones from other people"
 	}
 	fmt.Printf("%d open comment(s). Times are in that version's video. %s, then save with --resolves <id> for each one fixed:\n", len(open)+len(site), fix)

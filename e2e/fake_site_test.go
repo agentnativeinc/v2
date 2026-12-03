@@ -470,7 +470,7 @@ func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]
 		for _, e := range emails {
 			_, had := f.people[e]
 			delete(f.people, e)
-			results = append(results, map[string]any{"email": e, "removed": had})
+			results = append(results, map[string]any{"email": e, "removed": had, "public": f.visibility[args["videoId"].(string)] == "public"})
 		}
 		reply(w, results)
 	case "cli:sendForReview":
