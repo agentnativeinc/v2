@@ -59,6 +59,17 @@ func runPush(dir string, folder *string) error {
 		payload = append(payload, pv)
 		prev = v
 	}
+	if newest := &payload[len(payload)-1]; b.fork > 0 && newest.N > b.fork {
+		var who whoami
+		if err := l.call("query", "cli:whoami", l.authed(map[string]any{}), &who); err != nil {
+			return err
+		}
+		ready, err := b.ready(versions, who.Name)
+		if err != nil {
+			return err
+		}
+		newest.Ready = &ready
+	}
 
 	videoID := gitx.Config(dir, "v2.video")
 	forkOf := gitx.Config(dir, "v2.forkOf")

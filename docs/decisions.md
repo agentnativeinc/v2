@@ -395,3 +395,12 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Files a collaborator uploads are the owner's.** Versions point at files in the owner's account, so every storage call names the video and the site counts the file there. Push skips its own room check, which only knows the signed-in account; the site refuses when the owner is out of space.
 - **The site decides who may push to a line.** The owner's versions never change; only the owner makes one of the collaborator's versions the video's next. A release binary in a collaborator's folder pushes without `line`, and the site refuses it as it refuses anyone pushing to a video they don't own.
 - **Words:** "your version 2" in save, push and log, "the owner's" for the rest. Never branch, pull request or fork.
+
+## The merged version is built at push time (2026-12-04)
+- **Trigger:** the owner merges a collaborator's newest version on the site, which has no git. Every version needs a commit and a bundle, or clone can't rebuild it exactly.
+- **A collaborator's push also sends `ready`:** the commit a merge of their newest version makes, and its bundle. Its files are their newest version's, its one parent is the owner's version their line holds (`base`), and its `commit.json` has the owner's next number, the prompts and changes of every own version, and `from: {by, n}`. A merge on the site is then only rows: no git, no render.
+- **The owner's versions stay a straight line.** The merged version has one parent, the owner's version before it, like every owner version. Clone builds each version as "this one minus the one before", so it needs that.
+- **Same commit on every push.** It takes the author and dates of the newest own version, so pushing twice sends the same commit.
+- **Built in an empty repository that borrows the folder's objects.** Clone fetches the bundle's tag by name, `v<owner's next>`, and in the collaborator's folder that tag is their own version. The folder's tags, index and files are never touched.
+- **`by` is the name the site shows**, from `cli:whoami`, so the owner's `v2 log` can say whose version it was. Older binaries ignore `from`.
+- **The site refuses the merge when the owner has moved past `base`,** so a stale `ready` is never used.

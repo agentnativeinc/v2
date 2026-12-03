@@ -759,7 +759,7 @@ func TestAddedPersonPushesTheirOwnVersions(t *testing.T) {
 			t.Fatalf("%s didn't name the video: %v", fn, site.argsOf[fn])
 		}
 	}
-	if slices.Contains(site.calls, "cli:shareBlobs") || len(site.argsOf["cli:whoami"]) != 0 {
+	if slices.Contains(site.calls, "cli:shareBlobs") || len(site.argsOf["cli:whoami"]) != 1 { // once for their name, never for the room check
 		t.Fatalf("calls: %v", site.calls)
 	}
 	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "already up to date") {

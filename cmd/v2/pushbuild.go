@@ -42,6 +42,8 @@ type pushVersion struct {
 	FPS      float64    `json:"fps,omitempty"`
 	// Base is, for someone's own version of another's video, the newest of the owner's versions it holds.
 	Base int `json:"base,omitempty"`
+	// Ready is, on the newest of someone's own versions, the owner's version a merge of it makes.
+	Ready *readyVersion `json:"ready,omitempty"`
 }
 
 // blobSource is where a blob's bytes are: a file on disk (store objects, posters) or git output (bundles).

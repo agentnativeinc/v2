@@ -406,6 +406,9 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	for _, ver := range args["versions"].([]any) {
 		ver := ver.(map[string]any)
 		hashes := []any{ver["bundle"], ver["poster"], ver["preview"]}
+		if ready, ok := ver["ready"].(map[string]any); ok {
+			hashes = append(hashes, ready["bundle"])
+		}
 		for _, file := range ver["files"].([]any) {
 			hashes = append(hashes, file.(map[string]any)["sha256"])
 		}
