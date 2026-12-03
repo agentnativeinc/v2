@@ -276,6 +276,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 		reply(w, nil)
 	case "cli:clone":
 		f.cloneArgs = args
+		if f.project["line"] != nil && args["lines"] != true {
+			refuse(w, "You're a collaborator on this video. Update v2 to clone it and push your own versions to it.")
+			return
+		}
 		reply(w, f.project)
 	case "cli:blobUrls":
 		f.blobURLs(w, args)

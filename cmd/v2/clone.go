@@ -152,7 +152,9 @@ func runClone(address, dir string) error {
 	if err != nil {
 		return err
 	}
-	args := l.authed(map[string]any{"slug": slug})
+	// lines says this CLI pushes the versions of someone added to a video to their own line on it. The
+	// site refuses an older CLI that clone, which would push them to a separate copy in their account.
+	args := l.authed(map[string]any{"slug": slug, "lines": true})
 	if owner != "" {
 		args["owner"] = owner
 	}
