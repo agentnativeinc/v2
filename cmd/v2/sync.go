@@ -306,7 +306,7 @@ func syncClosed(dir string, c *cloner, branch string, merged int, newest string)
 	if _, err := gitx.Run(dir, "reset", "-q", mergedRef); err != nil {
 		return err
 	}
-	fmt.Printf("%s was merged as V%d, so it's closed: this folder is on main's v%d now, with your work since in the files, unsaved. Make a new branch for it: `v2 branch <name>`, then save and push\n", branch, merged, merged)
+	fmt.Printf("%s was merged as V%d, so it's closed: this folder is on main's V%d now, with your work since in the files, unsaved. Make a new branch for it: `v2 branch <name>`, then save and push\n", branch, merged, merged)
 	return nil
 }
 

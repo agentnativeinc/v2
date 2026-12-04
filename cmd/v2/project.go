@@ -42,7 +42,7 @@ type commitInfo struct {
 	Assemble string   `json:"assemble"`
 	Render   string   `json:"render,omitempty"`
 	SavedAt  string   `json:"saved_at"`
-	// From is set on a version made by merging someone's own versions of the video.
+	// From is set on main's version made by merging a branch.
 	From *mergedFrom `json:"from,omitempty"`
 }
 

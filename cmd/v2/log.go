@@ -46,7 +46,7 @@ func runLog(dir string) error {
 			fmt.Printf("no versions on %s yet; run `v2 save`\n", branch)
 		}
 		if start != "" {
-			fmt.Printf("%s started from main's %s; `v2 switch main` shows main's versions\n", branch, strings.TrimPrefix(start, "refs/tags/"))
+			fmt.Printf("%s started from main's %s; `v2 switch main` shows main's versions\n", branch, strings.ToUpper(strings.TrimPrefix(start, "refs/tags/")))
 		}
 		return nil
 	}

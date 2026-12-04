@@ -176,7 +176,7 @@ func TestSwitchToABranchOnTheSite(t *testing.T) {
 	if exists(filepath.Join(other, ".v2/objects", first[:2], first[2:])) {
 		t.Fatal("switch fetched an older version's video")
 	}
-	if out := mustRun(t, other, priya, "log"); !strings.Contains(out, "new-intro v2  ") || !strings.Contains(out, "new-intro started from main's v2") {
+	if out := mustRun(t, other, priya, "log"); !strings.Contains(out, "new-intro v2  ") || !strings.Contains(out, "new-intro started from main's V2") {
 		t.Fatalf("log: %s", out)
 	}
 

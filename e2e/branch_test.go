@@ -124,7 +124,7 @@ func TestBranchesSaveAndSwitch(t *testing.T) {
 
 	// Log and restore read the branch's own versions.
 	log := mustRun(t, dir, nil, "log")
-	for _, want := range []string{"new-intro v2", "new-intro v1", "started from main's v1"} {
+	for _, want := range []string{"new-intro v2", "new-intro v1", "started from main's V1"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log on a branch misses %q:\n%s", want, log)
 		}
@@ -172,7 +172,7 @@ func TestLocalMerge(t *testing.T) {
 
 	head := git(t, dir, "rev-parse", "HEAD")
 	review := mustRun(t, dir, nil, "merge", "new-intro")
-	for _, want := range []string{"new-intro v1", "punchier intro", "new footage", "files it changes", ".claude/settings.json   <- can run commands", "Merging makes new-intro v2 main's v2", "`v2 merge new-intro` again"} {
+	for _, want := range []string{"new-intro v1", "punchier intro", "new footage", "files it changes", ".claude/settings.json   <- can run commands", "Merging makes new-intro v2 main's V2", "`v2 merge new-intro` again"} {
 		if !strings.Contains(review, want) {
 			t.Fatalf("review misses %q:\n%s", want, review)
 		}
@@ -184,14 +184,14 @@ func TestLocalMerge(t *testing.T) {
 	refused(t, dir, []string{"merge", "new-intro"}, "unsaved change", "src/edit.txt")
 	git(t, dir, "checkout", "--", "src/edit.txt")
 	out := mustRun(t, dir, gitIdentity, "merge", "new-intro")
-	if !strings.Contains(out, "main's v2 is new-intro v2 now") {
+	if !strings.Contains(out, "main's V2 is new-intro v2 now") {
 		t.Fatalf("merge: %s", out)
 	}
 	mediaIs(t, dir, "v2")
 	clean(t, dir)
 	noneLost("merge")
 	if branchOn(t, dir) != "main" || git(t, dir, "rev-parse", "v2^{tree}") == git(t, dir, "rev-parse", intro+"v2^{tree}") {
-		t.Fatal("merge didn't make main's v2 with its own commit.json")
+		t.Fatal("merge didn't make main's V2 with its own commit.json")
 	}
 	merged := commitAt(t, dir, "v2")
 	if merged["version"] != "v2" || !strings.Contains(mustJSON(t, merged["prompts"]), "punchier intro") {
@@ -203,12 +203,12 @@ func TestLocalMerge(t *testing.T) {
 	if out := mustRun(t, dir, nil, "branch"); strings.Contains(out, "new-intro") {
 		t.Fatalf("a merged branch is still listed:\n%s", out)
 	}
-	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's v2 already")
+	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's V2 already")
 	refused(t, dir, []string{"switch", "new-intro"}, "closed")
 	refused(t, dir, []string{"branch", "new-intro"}, "merged as v2 already")
 
 	// music was made from v1, so merging it would undo v2.
-	refused(t, dir, []string{"merge", "music"}, "main's v2", "isn't in it", "v2 sync")
+	refused(t, dir, []string{"merge", "music"}, "main's V2", "isn't in it", "v2 sync")
 
 	// A save on the branch between the review and the merge shows the review again.
 	mustRun(t, dir, nil, "branch", "titles")
@@ -220,7 +220,7 @@ func TestLocalMerge(t *testing.T) {
 	put(t, dir, "src/titles.txt", "two")
 	save(t, dir, "-m", "titles two", "--change", "titles")
 	mustRun(t, dir, nil, "switch", "main")
-	if out := mustRun(t, dir, nil, "merge", "titles"); !strings.Contains(out, "Merging makes titles v2 main's v3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+	if out := mustRun(t, dir, nil, "merge", "titles"); !strings.Contains(out, "Merging makes titles v2 main's V3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
 		t.Fatalf("merge after a new save didn't review again: %s", out)
 	}
 	mustRun(t, dir, gitIdentity, "merge", "titles")

@@ -21,7 +21,7 @@ import (
 // printChanges prints what a merge changes since this folder's main version here: every file, the
 // render command, the lockfiles' packages, and what changes inside the files that can run commands.
 func printChanges(dir string, changed changes, here int) {
-	fmt.Printf("\nfiles it changes, compared with this folder's %s:\n", tagOf(here))
+	fmt.Printf("\nfiles it changes, compared with main's V%d:\n", here)
 	for _, f := range changed.files {
 		// A removed file may be one main got from another branch since this one started.
 		if p, removed := strings.CutPrefix(f, "- "); removed {

@@ -121,7 +121,7 @@ func mergeOnSite(dir, name string) error {
 	mergedRef := into + "merge/" + merged.tag()
 	upTo := int(b.LatestN)
 	if err := sameMerge(dir, name, into, upTo, here+1, mergedRef, tagOf(here)); err != nil {
-		return fmt.Errorf("nothing merged: the merge v2.video holds for %s isn't that version on this folder's %s, so it can't be reviewed. Someone on it needs to push again", versionName(name, tagOf(upTo)), tagOf(here))
+		return fmt.Errorf("nothing merged: the merge v2.video holds for %s isn't that version on main's V%d, so it can't be reviewed. Someone on it needs to push again", versionName(name, tagOf(upTo)), here)
 	}
 	changed, err := changedFiles(dir, tagOf(here), mergedRef)
 	if err != nil {
@@ -156,7 +156,7 @@ func mainLikeSite(dir string, l login, videoID string) (int, error) {
 	case int(head.N) > here || (head.Commit != "" && !sameCommit(dir, "refs/tags/", int(head.N), head.Commit)):
 		return 0, fmt.Errorf("nothing merged: main has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 sync` first", int(head.N))
 	case here > int(head.N):
-		return 0, fmt.Errorf("nothing merged: this folder's %s isn't on v2.video yet. Run `v2 push` first", tagOf(here))
+		return 0, fmt.Errorf("nothing merged: main's V%d here isn't on v2.video yet. Run `v2 push` first", here)
 	}
 	return here, nil
 }

@@ -32,7 +32,7 @@ func mergedVideo(t *testing.T) (*fakeSite, []string, string, string, string, []s
 // After the owner merges a collaborator's version on the site, the owner's folder is one version
 // behind. Save, restore and push refuse and say to sync; sync brings the merged version in
 // exactly, and the owner goes on from it.
-func TestOwnerCatchesUpWithAMergedVersion(t *testing.T) {
+func TestOwnerSyncsWithAMergedVersion(t *testing.T) {
 	site, env, owner, added, merged, sam := mergedVideo(t)
 	before, pushes := folderState(t, owner), len(site.pushes)
 	for _, args := range [][]string{{"save", "-m", "tighter intro", "--prompt", "make it tighter", "--change", "0:00-0:04 tighter intro"}, {"restore", "v1"}, {"push"}} {
@@ -106,7 +106,7 @@ func TestOwnerCatchesUpWithAMergedVersion(t *testing.T) {
 // The owner saved versions here that never reached the site (offline, or with a v2 that didn't ask),
 // then merged someone's version on the site. Push refuses before sending any file, and sync puts
 // the versions saved here on top of the merged one: the next save is the version after it.
-func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
+func TestOwnerSyncsUnderVersionsNeverPushed(t *testing.T) {
 	site, env, owner, added, merged, _ := mergedVideo(t)
 	put(t, owner, "src/intro.txt", "offline intro")
 	save(t, owner, "-m", "offline intro", "--prompt", "new intro", "--change", "0:00-0:04 offline intro") // signed out, as offline: no check
@@ -154,7 +154,7 @@ func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
 
 // The owner edited and rendered again, unsaved, when a merge landed on the site. Sync combines that
 // work with the merged version, and the next save needs a render of the combined edit.
-func TestOwnerCatchesUpUnderUnsavedWork(t *testing.T) {
+func TestOwnerSyncsUnderUnsavedWork(t *testing.T) {
 	_, env, owner, _, merged, _ := mergedVideo(t)
 	put(t, owner, "src/intro.txt", "unsaved intro")
 	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=yellow:size=320x240")
@@ -193,7 +193,7 @@ func TestOwnerCatchesUpUnderUnsavedWork(t *testing.T) {
 
 // The owner only rendered again when a merge landed: that video is of the edit before the merge, so
 // sync puts the folder on the merged version, video and all.
-func TestOwnerCatchesUpOverANewRenderOnly(t *testing.T) {
+func TestOwnerSyncsOverANewRenderOnly(t *testing.T) {
 	_, env, owner, added, merged, _ := mergedVideo(t)
 	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=yellow:size=320x240")
 	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3: this folder is on v3 now. The video rendered here was of the edit before it, so v3's video replaces it") {
@@ -263,7 +263,7 @@ func TestSaveDoesNotWaitForASilentSite(t *testing.T) {
 // The owner saved with a release v2, which never asks the site, after a merge on the site: the
 // folder's v3 isn't the site's V3. This v2 refuses the push before any file goes up, sync puts that
 // v3 on top of the merged V3 (never "already up to date"), and the owner goes on from it.
-func TestOwnerCatchesUpUnderAReleaseSave(t *testing.T) {
+func TestOwnerSyncsUnderAReleaseSave(t *testing.T) {
 	old := os.Getenv("V2_OLD_BIN")
 	if old == "" {
 		t.Skip("V2_OLD_BIN isn't set")
@@ -313,7 +313,7 @@ func TestOwnerCatchesUpUnderAReleaseSave(t *testing.T) {
 // The owner deleted a file in a version saved here and never pushed, and edited another unsaved, when
 // a merge that changed the deleted file landed on the site. Sync combines all of it, names the
 // file one side deleted, and save waits until it is kept; the save after keeps the unpushed prompts.
-func TestOwnerCatchesUpOverADeleteWithUnpushedWork(t *testing.T) {
+func TestOwnerSyncsOverADeleteWithUnpushedWork(t *testing.T) {
 	_, env, owner, _, merged, _ := mergedVideo(t)
 	must(t, os.Remove(filepath.Join(owner, "src/edit.txt")))
 	save(t, owner, "-m", "no edit", "--prompt", "drop the edit", "--change", "0:01-0:02 no edit") // signed out, as offline

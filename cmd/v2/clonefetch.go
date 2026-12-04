@@ -29,8 +29,8 @@ type siteBlob struct {
 }
 
 // need is a blob the clone wants. Without must, a blob the site has no copy of is skipped with a warning.
-// A version's render may be gone: v2.video stops keeping the videos of someone's own versions once the
-// owner merges them, so one it no longer has is left out and noted in gone.
+// A version's render may be gone: v2.video stops keeping the videos of a branch's earlier versions once
+// the owner merges it, so one it no longer has is left out and noted in gone.
 type need struct {
 	sum, path string
 	must      bool

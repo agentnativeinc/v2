@@ -414,7 +414,7 @@ func TestSyncOnAClosedBranchKeepsYourWork(t *testing.T) {
 	refusedAs(t, dir, sam, []string{"push"}, closed)
 	put(t, dir, "src/intro.txt", "unsaved intro")
 	refusedAs(t, dir, sam, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, closed)
-	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged as V3, so it's closed: this folder is on main's v3 now, with your work since in the files, unsaved. Make a new branch for it: `v2 branch <name>`") {
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged as V3, so it's closed: this folder is on main's V3 now, with your work since in the files, unsaved. Make a new branch for it: `v2 branch <name>`") {
 		t.Fatalf("sync on the closed branch: %s", out)
 	}
 	mustRun(t, owner, alice, "sync")
@@ -463,7 +463,7 @@ func TestSyncOnAClosedBranchBehindIt(t *testing.T) {
 	if out := mustRun(t, dir, sam, "save", "-m", "both", "--prompt", "both", "--change", "both"); !strings.Contains(out, "saved new-intro v3") {
 		t.Fatalf("save during the sync on a closed branch: %s", out)
 	}
-	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's v3 now, with your work since in the files, unsaved") {
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's V3 now, with your work since in the files, unsaved") {
 		t.Fatalf("second sync: %s", out)
 	}
 	if read(t, filepath.Join(dir, "src/ending.txt")) != "sam's ending" || read(t, filepath.Join(dir, "src/intro.txt")) != "priya's intro" || git(t, dir, "rev-parse", "--abbrev-ref", "HEAD") != "main\n" {
