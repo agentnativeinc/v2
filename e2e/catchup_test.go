@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -309,5 +310,78 @@ func TestCatchupAsksAboutAFileOneSideDeleted(t *testing.T) {
 	_, env, _, added := lineAndOwner(t)
 	if out, code := v2(t, added, env, "catchup", "--keep", "src/edit.txt"); code != 1 || !strings.Contains(out, "no catch-up is under way") {
 		t.Fatalf("keep with no catch-up: exit %d: %s", code, out)
+	}
+}
+
+// A catch-up under way can be undone, and restore says so instead of calling the owner's changes
+// unsaved. One stopped after git started merging and before v2 settled its records and the media (here
+// put in that state by hand, as a Ctrl-C would leave it) is finished by running catchup again, or undone.
+func TestCatchupStoppedHalfwayIsFinishedOrUndone(t *testing.T) {
+	_, env, owner, added := lineAndOwner(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, env, "push")
+	put(t, added, "src/ending.txt", "my ending")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=red:size=320x240")
+	save(t, added, "-m", "my ending", "--change", "new ending")
+	files, head := snapshot(t, added), git(t, added, "rev-parse", "HEAD")
+	backToV3 := func(label string) {
+		t.Helper()
+		out := mustRun(t, added, env, "catchup", "--undo")
+		if !strings.Contains(out, "undid the catch-up: this folder is as it was at v3, before `v2 catchup`") {
+			t.Fatalf("%s: undo: %s", label, out)
+		}
+		sameFiles(t, label, snapshot(t, added), files)
+		if git(t, added, "rev-parse", "HEAD") != head || git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
+			t.Fatalf("%s: the folder isn't back on v3", label)
+		}
+	}
+
+	mustRun(t, added, env, "catchup")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	for _, v := range []string{"v3", "v1"} {
+		if out, code := v2(t, added, env, "restore", v); code != 1 || !strings.Contains(out, "nothing restored: a catch-up is under way, and the owner's changes it brought in aren't saved yet. Finish it (run `v2 catchup` to see what's left), or run `v2 catchup --undo`") {
+			t.Fatalf("restore %s during the catch-up: exit %d: %s", v, code, out)
+		}
+	}
+	backToV3("undo after catchup")
+	if out, code := v2(t, added, env, "catchup", "--undo"); code != 1 || !strings.Contains(out, "no catch-up is under way, so there is nothing to undo") {
+		t.Fatalf("undo again: exit %d: %s", code, out)
+	}
+
+	stop := func() {
+		t.Helper()
+		put(t, added, ".git/v2-catchup", "brought in V3 from alice's versions")
+		_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
+		if !strings.Contains(read(t, filepath.Join(added, ".v2/commit.json")), "<<<<<<<") || exists(filepath.Join(added, "assets/generated/music.mp3")) {
+			t.Fatal("the stopped state isn't git's merge with v2's records and media not yet settled")
+		}
+	}
+	stop()
+	stoppedSays := "`v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it"
+	for _, args := range [][]string{{"save", "-m", "x", "--prompt", "x", "--change", "x"}, {"restore", "v1"}} {
+		if out, code := v2(t, added, env, args...); code != 1 || !strings.Contains(out, stoppedSays) {
+			t.Fatalf("%s after a stop: exit %d: %s", args[0], code, out)
+		}
+	}
+	backToV3("undo after a stop")
+
+	stop()
+	if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.") {
+		t.Fatalf("catchup after a stop: %s", out)
+	}
+	if exists(filepath.Join(added, ".git/v2-catchup")) || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(added, "src/intro.txt")) != "the owner's intro" {
+		t.Fatal("catchup didn't finish the stopped one")
+	}
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+	if out := save(t, added, "-m", "both", "--change", "both"); !strings.Contains(out, "saved v4") {
+		t.Fatalf("save: %s", out)
+	}
+	if !strings.Contains(git(t, added, "show", "v4:.v2/assets.json"), "assets/generated/music.mp3") || git(t, added, "show", "v4:src/ending.txt") != "my ending" {
+		t.Fatal("v4 doesn't hold both sides")
+	}
+	if git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
+		t.Fatal("the folder isn't clean after the save")
 	}
 }

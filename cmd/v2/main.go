@@ -140,11 +140,15 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 
 func catchupCmd() *cobra.Command {
 	var keep []string
+	var undo bool
 	c := &cobra.Command{
 		Use:   "catchup",
 		Short: "Bring in this video's newer versions from v2.video: one merged on the site, or the owner's into your own",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
+			if undo {
+				return undoCatchup(".")
+			}
 			if len(keep) > 0 {
 				return keepFiles(".", keep)
 			}
@@ -152,6 +156,7 @@ func catchupCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringArrayVar(&keep, "keep", nil, "in a catch-up under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a catch-up that is under way or was stopped")
 	return c
 }
 
