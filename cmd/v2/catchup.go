@@ -7,12 +7,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
+	"github.com/agentnativeinc/v2/internal/store"
+	"github.com/agentnativeinc/v2/internal/walk"
 )
 
 // headWait caps how long a save waits to hear whether the site is ahead: saving must work offline.
@@ -45,15 +50,29 @@ func refuseBehind(dir, done, again string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), headWait)
 	defer cancel()
-	var head struct{ N whole }
+	var head struct {
+		N      whole
+		Commit string
+	}
 	if err := l.callCtx(ctx, "query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil { // offline, or a site without cli:head
 		return nil
 	}
 	here, err := newestHere(dir)
-	if err != nil || int(head.N) <= here {
+	if err != nil {
 		return err
 	}
+	// The site's VN is this folder's own vN, or else the site has a VN this folder doesn't: one merged
+	// on the site after vN was saved here and not pushed.
+	if n := int(head.N); n <= here && (n == 0 || head.Commit == "" || sameCommit(dir, n, head.Commit)) {
+		return nil
+	}
 	return fmt.Errorf("nothing %s: this video has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 catchup` to bring it in, then `v2 %s` again", done, int(head.N), again)
+}
+
+// sameCommit says whether this folder's version n is commit.
+func sameCommit(dir string, n int, commit string) bool {
+	mine, err := gitx.Run(dir, "rev-parse", "-q", "--verify", tagOf(n)+"^{commit}")
+	return err == nil && strings.TrimSpace(mine) == commit
 }
 
 func runCatchup(dir string) error {
@@ -81,30 +100,33 @@ func runCatchup(dir string) error {
 	if err != nil {
 		return err
 	}
+	if merging(dir) {
+		return underway(dir)
+	}
 	here, err := newestHere(dir)
 	if err != nil {
 		return err
 	}
-	newer, err := newerVersions(dir, append(plan.git, plan.replay...), here)
-	if err != nil || len(newer) == 0 {
-		if err == nil {
+	site := slices.Concat(plan.git, plan.replay)
+	shared := sharedWith(dir, site, here)
+	newer, err := newerVersions(site, shared)
+	if err != nil {
+		return err
+	}
+	if len(newer) == 0 {
+		if here > shared {
+			fmt.Printf("already up to date: V%d is the newest version on v2.video, and this folder's newer versions aren't pushed yet; `v2 push` sends them\n", shared)
+		} else {
 			fmt.Printf("already up to date: v%d is the newest version on v2.video\n", here)
 		}
+		return nil
+	}
+	dirty, err := unsaved(dir)
+	if err != nil {
 		return err
 	}
 	tip := newer[len(newer)-1]
-	names := fmt.Sprintf("V%d", newer[0].N)
-	if len(newer) > 1 {
-		names += fmt.Sprintf("-V%d", tip.N)
-	}
-	if dirty, err := unsaved(dir); err != nil || len(dirty) > 0 {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("nothing changed: v2 catchup brings in %s only when nothing is unsaved, and this folder has %d unsaved change(s):\n  %s\n"+
-			"Copy them out of the folder and undo them here, run `v2 catchup`, then make them again on top of %s", names, len(dirty), strings.Join(dirty, "\n  "), tip.tag())
-	}
-
+	tipRef := catchupRefs + tip.tag()
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
 	if err := c.fetchHistory(newer, catchupRefs); err != nil {
 		return err
@@ -116,12 +138,60 @@ func runCatchup(dir string) error {
 	if err := c.fetch("media", media); err != nil {
 		return err
 	}
-	if err := moveTo(dir, catchupRefs+tip.tag(), "bring in "+names); err != nil {
+	if here > shared || len(dirty) > 0 {
+		return catchupOwn(dir, shared, here, newer, len(dirty) > 0)
+	}
+	if err := moveTo(dir, tipRef, "bring in "+span(newer)); err != nil {
 		return err
 	}
 	// HEAD moves before the tags are made: a run stopped in between is finished by running it again.
 	if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
 		return err
+	}
+	if err := retag(dir, shared, here, newer); err != nil {
+		return err
+	}
+	whose := ""
+	if info, err := commitAt(dir, tip.tag()); err == nil && info.From != nil {
+		whose = fmt.Sprintf(" (%s's version, merged on v2.video)", info.From.By)
+	}
+	fmt.Printf("brought in %s%s: this folder is on %s now\n", span(newer), whose, tip.tag())
+	return nil
+}
+
+// sharedWith is the newest version this folder and v2.video both have, with the same commit. The
+// folder's versions after it were saved here and never pushed.
+func sharedWith(dir string, site []siteVersion, here int) int {
+	for _, v := range slices.Backward(site) {
+		if n := int(v.N); n <= here && (v.Commit == "" || sameCommit(dir, n, v.Commit)) {
+			return n
+		}
+	}
+	return 0
+}
+
+// newerVersions returns the site's versions after shared.
+func newerVersions(site []siteVersion, shared int) ([]siteVersion, error) {
+	var newer []siteVersion
+	for _, v := range site {
+		if int(v.N) <= shared {
+			continue
+		}
+		if v.Commit == "" {
+			return nil, fmt.Errorf("V%d on v2.video wasn't pushed with v2, so it can't be brought in; clone the video again into a new folder", v.N)
+		}
+		newer = append(newer, v)
+	}
+	return newer, nil
+}
+
+// retag makes the folder's tags the site's: the versions saved here after shared and never pushed
+// lose theirs (their work is in HEAD), and the site's newer versions get theirs.
+func retag(dir string, shared, here int, newer []siteVersion) error {
+	for n := shared + 1; n <= here; n++ {
+		if _, err := gitx.Run(dir, "tag", "-d", tagOf(n)); err != nil {
+			return err
+		}
 	}
 	for _, v := range newer {
 		if _, err := gitx.Run(dir, "tag", v.tag(), v.Commit); err != nil {
@@ -131,36 +201,134 @@ func runCatchup(dir string) error {
 			return err
 		}
 	}
-	whose := ""
-	if info, err := commitAt(dir, tip.tag()); err == nil && info.From != nil {
-		whose = fmt.Sprintf(" (%s's version, merged on v2.video)", info.From.By)
-	}
-	fmt.Printf("brought in %s%s: this folder is on %s now\n", names, whose, tip.tag())
 	return nil
 }
 
-// newerVersions returns the site's versions after here, the folder's newest. The site's version here
-// must be the folder's own: one saved here and never pushed is a different version of that number.
-func newerVersions(dir string, site []siteVersion, here int) ([]siteVersion, error) {
-	i := slices.IndexFunc(site, func(v siteVersion) bool { return int(v.N) == here })
-	if i >= 0 && site[i].Commit != "" {
-		mine, err := gitx.Run(dir, "rev-parse", tagOf(here)+"^{commit}")
-		if err != nil {
+// catchupOwn brings in the site's newer versions under the owner's own work in this folder: versions
+// saved here after shared and never pushed, and unsaved changes. Git combines both sides the way a
+// collaborator's catch-up does, and the next save is the version after the site's newest.
+func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) error {
+	tip := newer[len(newer)-1]
+	tipRef := catchupRefs + tip.tag()
+	start, err := gitx.Run(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	start = strings.TrimSpace(start)
+	back := func() error { return nil }
+	if dirty {
+		if back, err = commitUnsaved(dir, start); err != nil {
+			return err
+		}
+	}
+	fail := func(err error) error {
+		if e := back(); e != nil {
+			return e
+		}
+		for _, v := range newer {
+			_, _ = gitx.Run(dir, "update-ref", "-d", catchupRefs+v.tag())
+		}
+		return err
+	}
+	info, err := commitAt(dir, "HEAD")
+	if err != nil {
+		return fail(err)
+	}
+	base, err := gitx.Run(dir, "merge-base", "HEAD", tipRef)
+	if err != nil {
+		return fail(err)
+	}
+	mine, err := changedSince(dir, strings.TrimSpace(base), "HEAD", info.Render)
+	if err != nil {
+		return fail(err)
+	}
+	if !mine {
+		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
+		if err := moveTo(dir, tipRef, "bring in "+span(newer)); err != nil {
+			return fail(err)
+		}
+		if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
+			return err
+		}
+		if err := retag(dir, shared, here, newer); err != nil {
+			return err
+		}
+		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", span(newer), tip.tag(), tip.tag())
+		return nil
+	}
+	err = combine(dir, start, tipRef, span(newer), "v2.video", nil)
+	if !merging(dir) && !holds(dir, "HEAD", tipRef) {
+		return fail(err)
+	}
+	if e := retag(dir, shared, here, newer); e != nil {
+		return e
+	}
+	if here > shared {
+		mine := tagOf(here)
+		if here > shared+1 {
+			mine = tagOf(shared+1) + "-" + mine
+		}
+		fmt.Printf("%s here were saved and never pushed: their changes are in the files too, and the next save is %s\n", mine, tagOf(int(tip.N)+1))
+	}
+	return err
+}
+
+// commitUnsaved commits the folder's unsaved work, media included, the way save does but as no
+// version, so a catch-up can combine it like a saved version. back puts the folder as it was, unsaved.
+func commitUnsaved(dir, start string) (func() error, error) {
+	exclude, err := gitInfoExclude(dir)
+	if err != nil {
+		return nil, err
+	}
+	// save rewrites these three; back writes them as they were.
+	kept, missing := map[string][]byte{}, map[string]bool{}
+	for _, p := range []string{filepath.Join(dir, ".gitignore"), filepath.Join(dir, assetsFile), exclude} {
+		b, err := os.ReadFile(p)
+		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		if strings.TrimSpace(mine) != site[i].Commit {
-			return nil, fmt.Errorf("nothing changed: this folder's v%d isn't the V%d on v2.video (it was saved here and never pushed), so v2 catchup can't bring in the newer versions on top of it", here, here)
-		}
+		kept[p], missing[p] = b, err != nil
 	}
-	var newer []siteVersion
-	for _, v := range site {
-		if int(v.N) <= here {
-			continue
+	back := func() error {
+		if _, err := gitx.Run(dir, "reset", "-q", start); err != nil {
+			return err
 		}
-		if v.Commit == "" {
-			return nil, fmt.Errorf("V%d on v2.video wasn't pushed with v2, so it can't be brought in; clone the video again into a new folder", v.N)
+		for p, b := range kept {
+			if missing[p] {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			} else if err := walk.WriteFile(p, b); err != nil {
+				return err
+			}
 		}
-		newer = append(newer, v)
+		return nil
 	}
-	return newer, nil
+	fail := func(err error) (func() error, error) {
+		if e := back(); e != nil {
+			return nil, e
+		}
+		return nil, err
+	}
+	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
+	if err != nil {
+		return fail(err)
+	}
+	assets, err := storeMedia(dir, files)
+	if err != nil {
+		return fail(err)
+	}
+	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
+		return fail(err)
+	}
+	if err := writeExclude(dir, slices.Collect(maps.Keys(assets))); err != nil {
+		return fail(err)
+	}
+	if _, err := gitx.Run(dir, "add", "-A"); err != nil {
+		return fail(err)
+	}
+	if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "commit", "-q", "--allow-empty", "-m", "unsaved work, combined by v2 catchup")...); err != nil {
+		return fail(err)
+	}
+	return back, nil
 }
