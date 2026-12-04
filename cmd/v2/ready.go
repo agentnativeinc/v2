@@ -21,6 +21,8 @@ import (
 type mergedFrom struct {
 	By string `json:"by"`
 	N  int    `json:"n"`
+	// Branch is set instead of By on a version merged from a branch in this folder.
+	Branch string `json:"branch,omitempty"`
 }
 
 // readyVersion is the commit a merge of a line's newest version makes, and the bundle that carries it.
@@ -122,7 +124,7 @@ func (b pushBuild) addReady(l login, videoID string, lines []siteLine, payload [
 	if !ok || int(head.N) != base || head.Commit != "" && head.Commit != parent {
 		return nil
 	}
-	commit, err := b.merge(repo, since, newest.N, parent, base+1, line.By)
+	commit, err := b.merge(repo, since, newest.N, parent, base+1, mergedFrom{By: line.By})
 	if err != nil {
 		return err
 	}
@@ -172,7 +174,7 @@ func (b pushBuild) owners(repo string, line *siteLine, upTo int) (map[int]string
 		// A merge after one of the owner's own versions builds on that version, which only v2 catchup
 		// brings into this folder.
 		if parent, ok := owner[int(t.MainN)-1]; ok && owner[int(t.MainN)] == "" {
-			if owner[int(t.MainN)], err = b.merge(repo, since, int(t.LineN), parent, int(t.MainN), line.By); err != nil {
+			if owner[int(t.MainN)], err = b.merge(repo, since, int(t.LineN), parent, int(t.MainN), mergedFrom{By: line.By}); err != nil {
 				return nil, 0, err
 			}
 		}
@@ -198,11 +200,11 @@ func (b pushBuild) mine(lines []siteLine) *siteLine {
 
 // merge builds the owner's version n as the site makes it from this folder's versions after since, up
 // to upTo: upTo's files on parent, with a commit.json that has the number n, their prompts, their
-// change-log lines, and from. Like the site, it leaves out change maps, which compare each version with
+// change-log lines, and from, whose N it sets. Like the site, it leaves out change maps, which compare each version with
 // the one before it. Its author and dates are upTo's, so every push builds the same commit. It is made
 // in repo, an empty repository that borrows this folder's objects, because its tag, v<n>, is one of
 // this folder's own here. It returns the commit, tagged there. The versions are read at b.refs+tag.
-func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by string) (string, error) {
+func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, from mergedFrom) (string, error) {
 	merged, err := commitAt(b.dir, b.refs+tagOf(upTo))
 	if err != nil {
 		return "", err
@@ -220,7 +222,8 @@ func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by 
 			}
 		}
 	}
-	merged.From = &mergedFrom{By: by, N: upTo}
+	from.N = upTo
+	merged.From = &from
 
 	git := func(args ...string) (string, error) {
 		out, err := gitx.Run(repo, args...)
@@ -243,12 +246,12 @@ func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by 
 	if err != nil {
 		return "", err
 	}
-	from, err := gitx.Run(b.dir, "rev-parse", b.refs+tagOf(upTo)+"^{commit}")
+	tip, err := gitx.Run(b.dir, "rev-parse", b.refs+tagOf(upTo)+"^{commit}")
 	if err != nil {
 		return "", err
 	}
-	from = strings.TrimSpace(from)
-	if _, err := git("read-tree", from); err != nil {
+	tip = strings.TrimSpace(tip)
+	if _, err := git("read-tree", tip); err != nil {
 		return "", err
 	}
 	if _, err := git("update-index", "--add", "--cacheinfo", "100644,"+blob+","+commitFile); err != nil {
@@ -258,7 +261,7 @@ func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by 
 	if err != nil {
 		return "", err
 	}
-	raw, err := git("cat-file", "commit", from)
+	raw, err := git("cat-file", "commit", tip)
 	if err != nil {
 		return "", err
 	}

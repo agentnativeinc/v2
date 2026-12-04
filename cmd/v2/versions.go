@@ -20,9 +20,15 @@ func tagOf(n int) string {
 	return "v" + strconv.Itoa(n)
 }
 
-// listVersions returns v1, v2, ... in number order (git sorts v10 before v2).
+// listVersions returns the versions of the branch the folder is on, v1, v2, ... in number order (git
+// sorts v10 before v2).
 func listVersions(dir string) ([]string, error) {
-	numbers, err := numbersUnder(dir, "refs/tags/")
+	return versionsUnder(dir, versionRefs(dir))
+}
+
+// versionsUnder is the versions under refs, like listVersions.
+func versionsUnder(dir, refs string) ([]string, error) {
+	numbers, err := numbersUnder(dir, refs)
 	versions := make([]string, 0, len(numbers))
 	for _, n := range numbers {
 		versions = append(versions, tagOf(n))

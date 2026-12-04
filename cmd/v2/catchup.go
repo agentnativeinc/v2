@@ -42,7 +42,7 @@ func newestHere(dir string) (int, error) {
 // pushed video asks, and a site that doesn't answer within headWait lets the command go on.
 func refuseBehind(dir, done, again string) error {
 	videoID := gitx.Config(dir, "v2.video")
-	if videoID == "" || lineFork(dir) > 0 {
+	if videoID == "" || lineFork(dir) > 0 || currentBranch(dir) != "main" {
 		return nil
 	}
 	l, err := readLogin()
@@ -87,6 +87,9 @@ func runCatchup(dir string) error {
 	videoID := gitx.Config(dir, "v2.video")
 	if videoID == "" {
 		return errors.New("this folder isn't on v2.video yet, so there is nothing to catch up with; `v2 push` puts it there")
+	}
+	if on := currentBranch(dir); on != "main" {
+		return fmt.Errorf("nothing changed: this folder is on %s, and v2 catchup brings in main's newer versions on main only; run `v2 switch main` first", on)
 	}
 	if from := gitx.Config(dir, "v2.from"); from != "" {
 		return fmt.Errorf("nothing changed: this folder holds %s's versions to watch and read, and v2 catchup works only in your own folder of the video. For %s's newer versions, clone them again into a new folder with `v2 clone <video> --from %s`", from, from, from)

@@ -26,7 +26,7 @@ func runRestore(dir, v string) error {
 		return err
 	}
 	// rev is where v is: a tag, or in the folder of someone added to the video, V<n> is the owner's.
-	rev := v
+	rev := versionRefs(dir) + v
 	if owners := strings.Replace(v, "V", mainRefs+"v", 1); lineFork(dir) > 0 && v != owners && refExists(dir, owners) {
 		rev = owners
 	} else if !slices.Contains(versions, v) {
@@ -38,7 +38,7 @@ func runRestore(dir, v string) error {
 	if err := refuseCatchup(dir, "restored"); err != nil {
 		return err
 	}
-	if err := refuseUnsaved(dir, v); err != nil {
+	if err := refuseUnsaved(dir, "restore "+v); err != nil {
 		return err
 	}
 	if err := refuseBehind(dir, "restored", "restore "+v); err != nil {
@@ -58,10 +58,11 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
+	branch := currentBranch(dir)
 	if newVersion == "" {
-		fmt.Printf("already at %s's state; nothing to restore\n", v)
+		fmt.Printf("already at %s's state; nothing to restore\n", versionName(branch, v))
 	} else {
-		fmt.Printf("restored %s (saved as %s)\n", v, newVersion)
+		fmt.Printf("restored %s (saved as %s)\n", versionName(branch, v), versionName(branch, newVersion))
 	}
 	return nil
 }
@@ -148,7 +149,8 @@ func moveTo(dir, rev, what string) error {
 	return nil
 }
 
-func refuseUnsaved(dir, v string) error {
+// refuseUnsaved refuses to do what, like "restore v1", while the folder has unsaved changes.
+func refuseUnsaved(dir, what string) error {
 	dirty, err := unsaved(dir)
 	if err != nil {
 		return err
@@ -160,9 +162,9 @@ func refuseUnsaved(dir, v string) error {
 	if len(shown) > 10 {
 		shown = append(slices.Clone(dirty[:10]), fmt.Sprintf("... and %d more", len(dirty)-10))
 	}
-	return fmt.Errorf("can't restore %s: %d unsaved change(s) would be lost:\n  %s\n"+
-		"Save them first with `v2 save -m \"...\" --change \"...\"`, then run `v2 restore %s` again.",
-		v, len(dirty), strings.Join(shown, "\n  "), v)
+	return fmt.Errorf("can't %s: %d unsaved change(s) would be lost:\n  %s\n"+
+		"Save them first with `v2 save -m \"...\" --change \"...\"`, then run `v2 %s` again.",
+		what, len(dirty), strings.Join(shown, "\n  "), what)
 }
 
 func fetchMedia(dir, what string, current, target map[string]asset) (map[string]string, error) {

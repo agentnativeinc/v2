@@ -28,6 +28,9 @@ func runPush(dir string, folder *string) error {
 	if err := refuseFrom(dir, "pushed"); err != nil {
 		return err
 	}
+	if on := currentBranch(dir); on != "main" {
+		return fmt.Errorf("nothing pushed: this folder is on %s, and v2 pushes only main for now; run `v2 switch main` to push main", on)
+	}
 	if err := refuseBehind(dir, "pushed", "push"); err != nil {
 		return err
 	}

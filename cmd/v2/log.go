@@ -24,17 +24,35 @@ func runLog(dir string) error {
 	if by != "" {
 		by = "  (" + by + ")"
 	}
+	refs, branch := versionRefs(dir), currentBranch(dir)
+	// A branch's first version is compared with main's version it started from.
+	start := ""
+	if fork := branchConfig(dir, branch, "fork"); branch != "main" && fork != "" {
+		start = "refs/tags/v" + fork
+	}
 	for i, v := range slices.Backward(versions) {
 		if i < len(versions)-1 {
 			fmt.Println()
 		}
-		prev := ""
+		prev := start
 		if i > 0 {
-			prev = versions[i-1]
+			prev = refs + versions[i-1]
 		}
-		if err := printVersion(dir, v, v, prev, by); err != nil {
+		if err := printVersion(dir, versionName(branch, v), refs+v, prev, by); err != nil {
 			return err
 		}
+	}
+	if branch != "main" {
+		if len(versions) > 0 {
+			fmt.Println()
+		}
+		if len(versions) == 0 {
+			fmt.Printf("no versions on %s yet; run `v2 save`\n", branch)
+		}
+		if start != "" {
+			fmt.Printf("%s started from main's %s; `v2 switch main` shows main's versions\n", branch, strings.TrimPrefix(start, "refs/tags/"))
+		}
+		return nil
 	}
 	return printOwners(dir, len(versions) > 0)
 }
@@ -88,12 +106,13 @@ func printVersion(dir, name, rev, prev, by string) error {
 			return err
 		}
 	}
-	savedAt := strings.Replace(strings.TrimSuffix(info.SavedAt, "Z"), "T", " ", 1) + " UTC"
-
-	if info.From != nil {
+	switch {
+	case info.From != nil && info.From.Branch != "":
+		by += fmt.Sprintf("  (from %s v%d)", info.From.Branch, info.From.N)
+	case info.From != nil:
 		by += fmt.Sprintf("  (from %s's v%d)", info.From.By, info.From.N)
 	}
-	fmt.Printf("%s  %s  %s%s\n", name, savedAt, info.Message, by)
+	fmt.Printf("%s  %s  %s%s\n", name, savedTime(info.SavedAt), info.Message, by)
 	if len(info.Prompts) > 0 {
 		fmt.Printf("    prompts:  \"%s\"\n", strings.Join(info.Prompts, `" ; "`))
 	}
@@ -110,6 +129,11 @@ func printVersion(dir, name, rev, prev, by string) error {
 		fmt.Printf("    render:   %s\n", info.Render)
 	}
 	return nil
+}
+
+// savedTime is a version's saved_at as log shows it: "2026-12-05 10:04:00 UTC".
+func savedTime(savedAt string) string {
+	return strings.Replace(strings.TrimSuffix(savedAt, "Z"), "T", " ", 1) + " UTC"
 }
 
 // recipeChanges lists text files changed since version prev ("" for the first version) by version v,

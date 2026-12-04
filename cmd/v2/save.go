@@ -169,7 +169,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, commit...); err != nil {
 		return "", err
 	}
-	if _, err := gitx.Run(dir, "tag", version); err != nil {
+	if _, err := gitx.Run(dir, "update-ref", versionRefs(dir)+version, "HEAD", ""); err != nil {
 		return "", err
 	}
 	if err := settleComments(dir, version, in.resolves); err != nil {
@@ -179,7 +179,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if own != "" {
 		own += "; "
 	}
-	fmt.Printf("saved %s (%s%d files, %d binaries)\n", version, own, len(files), len(assets))
+	fmt.Printf("saved %s (%s%d files, %d binaries)\n", versionName(currentBranch(dir), version), own, len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
 }
@@ -193,10 +193,10 @@ func refuseFrom(dir, done string) error {
 	return nil
 }
 
-// tellToPush says to push when the project has a link. An agent in a new session knows of the link
+// tellToPush says to push when the project has a link and the folder is on main. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.
 func tellToPush(dir string) {
-	if gitx.Config(dir, "v2.video") != "" {
+	if gitx.Config(dir, "v2.video") != "" && currentBranch(dir) == "main" {
 		fmt.Println("this project has a link on v2.video, which the user asked for earlier: run `v2 push` now so it shows this version, don't ask first")
 	}
 }
@@ -232,7 +232,7 @@ func nothingChanged(dir string, in saveInput, cfg config, assets map[string]asse
 // one is already on the site. A flag the config already holds can't be fixed by setting it: the
 // agent must drop it instead.
 func refuseUnrecorded(dir, last, render, assemble string, cfg config) error {
-	info, err := commitAt(dir, last)
+	info, err := commitAt(dir, versionRefs(dir)+last)
 	if err != nil {
 		return err
 	}

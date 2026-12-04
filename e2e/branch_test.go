@@ -1,0 +1,305 @@
+package e2e
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// objectCount is how many files dir's .v2/objects holds.
+func objectCount(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	must(t, filepath.WalkDir(filepath.Join(dir, ".v2/objects"), func(_ string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			n++
+		}
+		return err
+	}))
+	return n
+}
+
+// mediaIs fails unless dir's media files are exactly what rev's assets.json lists, byte for byte.
+func mediaIs(t *testing.T, dir, rev string) {
+	t.Helper()
+	want := assetsAt(t, dir, rev)
+	for p, a := range want {
+		if got := sum([]byte(read(t, filepath.Join(dir, p)))); got != a.Sha256 {
+			t.Fatalf("%s: %s doesn't match %s", rev, p, a.Sha256)
+		}
+	}
+	for _, p := range []string{"assets/a.mov", "assets/b.mov"} {
+		if _, listed := want[p]; !listed && exists(filepath.Join(dir, p)) {
+			t.Fatalf("%s: %s is on disk but not in that version", rev, p)
+		}
+	}
+	if got := assets(t, dir); len(got) != len(want) {
+		t.Fatalf("assets.json lists %d files, %s %d", len(got), rev, len(want))
+	}
+}
+
+// branchOn is the git branch dir's HEAD is on.
+func branchOn(t *testing.T, dir string) string {
+	t.Helper()
+	return strings.TrimSpace(git(t, dir, "symbolic-ref", "--short", "HEAD"))
+}
+
+// noneLost returns a check that dir's .v2/objects never holds fewer files than at the check before.
+func noneLost(t *testing.T, dir string) func(what string) {
+	t.Helper()
+	objects := objectCount(t, dir)
+	return func(what string) {
+		t.Helper()
+		n := objectCount(t, dir)
+		if n < objects {
+			t.Fatalf("%s: .v2/objects went from %d files to %d", what, objects, n)
+		}
+		objects = n
+	}
+}
+
+// branchedFolder makes a project with main's v1 and a branch new-intro made from it with two saves,
+// the second adding media and a settings file, and leaves the folder on new-intro.
+func branchedFolder(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "main one")
+	writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<16)
+	save(t, dir, "-m", "main one", "--change", "first cut")
+	if out := mustRun(t, dir, nil, "branch"); out != "* main (v1)\n" {
+		t.Fatalf("branch list:\n%s", out)
+	}
+
+	// Unsaved changes come along to the new branch.
+	put(t, dir, "src/edit.txt", "intro one")
+	out := mustRun(t, dir, nil, "branch", "new-intro")
+	if !strings.Contains(out, "on new-intro now") || branchOn(t, dir) != "new-intro" || read(t, filepath.Join(dir, "src/edit.txt")) != "intro one" {
+		t.Fatalf("branch new-intro: %s", out)
+	}
+	if out := save(t, dir, "-m", "intro one", "--prompt", "punchier intro", "--change", "new intro"); !strings.Contains(out, "saved new-intro v1") {
+		t.Fatalf("save on a branch: %s", out)
+	}
+	writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<16)
+	writeRandom(t, filepath.Join(dir, "assets/b.mov"), 1<<16)
+	put(t, dir, ".claude/settings.json", `{"hooks": {}}`)
+	if out := save(t, dir, "-m", "intro two", "--prompt", "new footage", "--change", "new clips"); !strings.Contains(out, "saved new-intro v2") {
+		t.Fatalf("second save on a branch: %s", out)
+	}
+	if tags := git(t, dir, "tag", "--list"); tags != "v1\n" {
+		t.Fatalf("a branch's saves made tags: %q", tags)
+	}
+	return dir
+}
+
+const intro = "refs/v2/branch/new-intro/"
+
+// Branches with no site: switch back and forth with the media matching each time, log and restore
+// on a branch, number two branches apart, and never lose a stored file.
+func TestBranchesSaveAndSwitch(t *testing.T) {
+	dir := branchedFolder(t)
+	if main := git(t, dir, "for-each-ref", "--format=%(refname)", "refs/heads/"); main != "refs/heads/main\nrefs/heads/new-intro\n" {
+		t.Fatalf("the first branch wasn't named main: %s", main)
+	}
+	noneLost := noneLost(t, dir)
+
+	// Back and forth: each side's media, byte for byte.
+	put(t, dir, "src/edit.txt", "not saved")
+	refused(t, dir, []string{"switch", "main"}, "can't switch to main", "unsaved")
+	if branchOn(t, dir) != "new-intro" || read(t, filepath.Join(dir, "src/edit.txt")) != "not saved" {
+		t.Fatal("a refused switch moved the folder")
+	}
+	git(t, dir, "checkout", "--", "src/edit.txt")
+	for range 2 {
+		mustRun(t, dir, nil, "switch", "main")
+		mediaIs(t, dir, "v1")
+		clean(t, dir)
+		noneLost("switch to main")
+		mustRun(t, dir, nil, "switch", "new-intro")
+		mediaIs(t, dir, intro+"v2")
+		clean(t, dir)
+		noneLost("switch to new-intro")
+	}
+
+	// Log and restore read the branch's own versions.
+	log := mustRun(t, dir, nil, "log")
+	for _, want := range []string{"new-intro v2", "new-intro v1", "started from main's v1"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log on a branch misses %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "main one") {
+		t.Fatalf("log on a branch shows main's versions:\n%s", log)
+	}
+	if out := restore(t, dir, "v1"); !strings.Contains(out, "restored new-intro v1 (saved as new-intro v3)") {
+		t.Fatalf("restore on a branch: %s", out)
+	}
+	mediaIs(t, dir, intro+"v1")
+	restore(t, dir, "v2")
+	mediaIs(t, dir, intro+"v4")
+
+	// A second branch numbers from 1 too, without touching the first's.
+	mustRun(t, dir, nil, "switch", "main")
+	refused(t, dir, []string{"switch", "nope"}, "no branch nope")
+	refused(t, dir, []string{"branch", "Bad_Name"}, "can't be a branch name")
+	mustRun(t, dir, nil, "branch", "music")
+	refused(t, dir, []string{"branch", "other"}, "start from main", "on music")
+	put(t, dir, "src/music.txt", "drums")
+	if out := save(t, dir, "-m", "drums", "--change", "music"); !strings.Contains(out, "saved music v1") {
+		t.Fatalf("save on music: %s", out)
+	}
+	if git(t, dir, "rev-parse", "refs/v2/branch/music/v1") == git(t, dir, "rev-parse", intro+"v1") {
+		t.Fatal("music v1 and new-intro v1 are one version")
+	}
+	mustRun(t, dir, nil, "switch", "main")
+	if out := mustRun(t, dir, nil, "branch"); out != "* main (v1)\n  music (v1)\n  new-intro (v4)\n" {
+		t.Fatalf("branch list:\n%s", out)
+	}
+	noneLost("music")
+}
+
+// A local merge: the first run reviews and changes nothing, the second makes main's next version
+// and closes the branch; a branch behind main or changed since the review isn't merged.
+func TestLocalMerge(t *testing.T) {
+	dir := branchedFolder(t)
+	noneLost := noneLost(t, dir)
+	mustRun(t, dir, nil, "switch", "main")
+	mustRun(t, dir, nil, "branch", "music")
+	put(t, dir, "src/music.txt", "drums")
+	save(t, dir, "-m", "drums", "--change", "music")
+	mustRun(t, dir, nil, "switch", "main")
+
+	head := git(t, dir, "rev-parse", "HEAD")
+	review := mustRun(t, dir, nil, "merge", "new-intro")
+	for _, want := range []string{"new-intro v1", "punchier intro", "new footage", "files it changes", ".claude/settings.json   <- can run commands", "Merging makes new-intro v2 main's v2", "`v2 merge new-intro` again"} {
+		if !strings.Contains(review, want) {
+			t.Fatalf("review misses %q:\n%s", want, review)
+		}
+	}
+	if git(t, dir, "tag", "--list") != "v1\n" || git(t, dir, "rev-parse", "HEAD") != head {
+		t.Fatal("the review changed the folder")
+	}
+	put(t, dir, "src/edit.txt", "not saved")
+	refused(t, dir, []string{"merge", "new-intro"}, "unsaved change", "src/edit.txt")
+	git(t, dir, "checkout", "--", "src/edit.txt")
+	out := mustRun(t, dir, gitIdentity, "merge", "new-intro")
+	if !strings.Contains(out, "main's v2 is new-intro v2 now") {
+		t.Fatalf("merge: %s", out)
+	}
+	mediaIs(t, dir, "v2")
+	clean(t, dir)
+	noneLost("merge")
+	if branchOn(t, dir) != "main" || git(t, dir, "rev-parse", "v2^{tree}") == git(t, dir, "rev-parse", intro+"v2^{tree}") {
+		t.Fatal("merge didn't make main's v2 with its own commit.json")
+	}
+	merged := commitAt(t, dir, "v2")
+	if merged["version"] != "v2" || !strings.Contains(mustJSON(t, merged["prompts"]), "punchier intro") {
+		t.Fatalf("merged commit.json: %v", merged)
+	}
+	if log := mustRun(t, dir, nil, "log"); !strings.Contains(log, "(from new-intro v2)") {
+		t.Fatalf("log misses where v2 came from:\n%s", log)
+	}
+	if out := mustRun(t, dir, nil, "branch"); strings.Contains(out, "new-intro") {
+		t.Fatalf("a merged branch is still listed:\n%s", out)
+	}
+	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's v2 already")
+	refused(t, dir, []string{"switch", "new-intro"}, "closed")
+	refused(t, dir, []string{"branch", "new-intro"}, "merged as v2 already")
+
+	// music was made from v1, so merging it would undo v2.
+	refused(t, dir, []string{"merge", "music"}, "main's v2", "isn't in it", "v2 sync")
+
+	// A save on the branch between the review and the merge shows the review again.
+	mustRun(t, dir, nil, "branch", "titles")
+	put(t, dir, "src/titles.txt", "one")
+	save(t, dir, "-m", "titles one", "--change", "titles")
+	mustRun(t, dir, nil, "switch", "main")
+	mustRun(t, dir, nil, "merge", "titles")
+	mustRun(t, dir, nil, "switch", "titles")
+	put(t, dir, "src/titles.txt", "two")
+	save(t, dir, "-m", "titles two", "--change", "titles")
+	mustRun(t, dir, nil, "switch", "main")
+	if out := mustRun(t, dir, nil, "merge", "titles"); !strings.Contains(out, "Merging makes titles v2 main's v3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+		t.Fatalf("merge after a new save didn't review again: %s", out)
+	}
+	mustRun(t, dir, gitIdentity, "merge", "titles")
+	if read(t, filepath.Join(dir, "src/titles.txt")) != "two" || git(t, dir, "tag", "--list") != "v1\nv2\nv3\n" {
+		t.Fatal("titles v2 didn't become v3")
+	}
+	noneLost("titles")
+}
+
+// A branch on v2.video merges there, so a local merge leaves it alone; a branch isn't pushed yet.
+func TestMergeLeavesABranchOnTheSiteAlone(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "one")
+	save(t, dir, "-m", "one", "--change", "first")
+	mustRun(t, dir, nil, "branch", "shared")
+	put(t, dir, "src/edit.txt", "two")
+	save(t, dir, "-m", "two", "--change", "second")
+	// The versions page on a branch shows the branch's versions.
+	if page := get(t, serveDiff(t, dir)+"api/versions", "", 200); !strings.Contains(page, `"message":"two"`) || strings.Contains(page, `"message":"one"`) {
+		t.Fatalf("versions page on a branch: %s", page)
+	}
+	refused(t, dir, []string{"push"}, "on shared", "pushes only main")
+	refused(t, dir, []string{"merge", "shared"}, "on shared", "v2 switch main")
+	mustRun(t, dir, nil, "switch", "main")
+	if out := mustRun(t, dir, nil, "switch", "main"); out != "already on main\n" {
+		t.Fatalf("switch to the branch it's on: %s", out)
+	}
+	refused(t, dir, []string{"merge", "nope"}, "no branch nope")
+	mustRun(t, dir, nil, "branch", "empty")
+	mustRun(t, dir, nil, "switch", "main")
+	refused(t, dir, []string{"merge", "empty"}, "no saved versions")
+	git(t, dir, "config", "branch.shared.v2video", "true")
+	head := git(t, dir, "rev-parse", "HEAD")
+	refused(t, dir, []string{"merge", "shared"}, "on v2.video")
+	if git(t, dir, "rev-parse", "HEAD") != head || exists(filepath.Join(dir, ".git/refs/v2/review/shared")) {
+		t.Fatal("a refused merge changed the folder")
+	}
+}
+
+// A release binary in a folder with branches sees main only: log shows main's versions and restore
+// makes main's next one.
+func TestReleaseBinarySeesMainOnlyWithBranches(t *testing.T) {
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		t.Skip("set V2_OLD_BIN to a release binary")
+	}
+	oldRun := func(dir string, args ...string) string {
+		t.Helper()
+		out, code := runBin(t, old, dir, gitIdentity, args...)
+		if code != 0 {
+			t.Fatalf("old %v: exit %d: %s", args, code, out)
+		}
+		return out
+	}
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "main one")
+	writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<16)
+	save(t, dir, "-m", "main one", "--change", "first")
+	mustRun(t, dir, nil, "branch", "new-intro")
+	put(t, dir, "src/edit.txt", "branch one")
+	writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<16)
+	save(t, dir, "-m", "branch one", "--change", "intro")
+
+	if log := oldRun(dir, "log"); !strings.Contains(log, "main one") || strings.Contains(log, "branch one") {
+		t.Fatalf("old log on a branch:\n%s", log)
+	}
+	mustRun(t, dir, nil, "switch", "main")
+	if log := oldRun(dir, "log"); !strings.Contains(log, "main one") || strings.Contains(log, "branch one") {
+		t.Fatalf("old log on main:\n%s", log)
+	}
+	put(t, dir, "src/edit.txt", "main two")
+	save(t, dir, "-m", "main two", "--change", "second")
+	if out := oldRun(dir, "restore", "v1"); !strings.Contains(out, "saved as v3") {
+		t.Fatalf("old restore: %s", out)
+	}
+	mediaIs(t, dir, "v1")
+	if out := mustRun(t, dir, nil, "branch"); out != "* main (v3)\n  new-intro (v1)\n" {
+		t.Fatalf("branch list after the old restore:\n%s", out)
+	}
+}
