@@ -452,15 +452,15 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 		}
 	}
 	var pushed any = json.RawMessage(`[1.0, 2.0]`)
-	if line, ok := args["line"].(map[string]any); ok {
-		pushed = f.newOnLine(args["versions"].([]any), line["fork"].(float64))
+	if args["line"] != nil {
+		pushed = f.newOnLine(args["versions"].([]any))
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// lineVersions is the fork and the versions after it of the line that line pushes made, by number,
-// each as its last push sent it.
+// lineVersions is the fork and the versions, numbered from 1, of the line that line pushes made, by
+// number, each as its last push sent it.
 func (f *fakeSite) lineVersions() (float64, []any) {
 	var fork float64
 	byN := map[float64]any{}
@@ -471,9 +471,7 @@ func (f *fakeSite) lineVersions() (float64, []any) {
 		}
 		fork = line["fork"].(float64)
 		for _, v := range push["versions"].([]any) {
-			if n := v.(map[string]any)["n"].(float64); n > fork {
-				byN[n] = v
-			}
+			byN[v.(map[string]any)["n"].(float64)] = v
 		}
 	}
 	versions := make([]any, 0, len(byN))
@@ -527,13 +525,14 @@ func (f *fakeSite) ownerView() map[string]any {
 }
 
 // lineView is what cli:clone answers someone added to the video whose line starts after the owner's
-// fork: the owner's versions up to it, then their own, and the owner's after it as ahead.
+// fork: the owner's versions up to it, then their own numbered from 1, and the owner's after it as ahead.
 func (f *fakeSite) lineView(fork float64) map[string]any {
 	view := maps.Clone(f.project)
 	owner := f.ownerVersions()
 	_, line := f.lineVersions()
 	view["versions"] = append(owner[:int(fork):int(fork)], cloneShaped(line)...)
 	view["ahead"] = owner[int(fork):]
+	view["line"] = map[string]any{"fork": fork}
 	return view
 }
 
@@ -601,11 +600,14 @@ func lastOf(versions any) map[string]any {
 	return nil
 }
 
-// newOnLine is the numbers of a line push's versions after fork that no earlier push sent, as the site
+// newOnLine is the numbers of a line push's versions that no earlier line push sent, as the site
 // answers them.
-func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
+func (f *fakeSite) newOnLine(versions []any) []json.Number {
 	sent := map[string]bool{}
 	for _, push := range f.pushes {
+		if push["line"] == nil {
+			continue
+		}
 		for _, v := range push["versions"].([]any) {
 			sent[fmt.Sprint(v.(map[string]any)["n"], v.(map[string]any)["commit"])] = true
 		}
@@ -613,8 +615,8 @@ func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
 	pushed := []json.Number{}
 	for _, v := range versions {
 		v := v.(map[string]any)
-		if n := v["n"].(float64); n > fork && !sent[fmt.Sprint(n, v["commit"])] {
-			pushed = append(pushed, whole(int(n)))
+		if !sent[fmt.Sprint(v["n"], v["commit"])] {
+			pushed = append(pushed, whole(int(v["n"].(float64))))
 		}
 	}
 	return pushed

@@ -77,7 +77,7 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 	if err != nil {
 		return err
 	}
-	recorded, brought, err := record(dir, p.Ahead, fork)
+	recorded, brought, err := record(dir, p.Ahead)
 	if err != nil {
 		return err
 	}
@@ -92,14 +92,14 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 // versions, with no file change, so git knows this folder already has them: combining one would undo
 // whatever the later saves changed. It returns what it said for each, and the versions from the first
 // one that isn't such a merge, which are left to combine.
-func record(dir string, ahead []siteVersion, fork int) ([]string, []siteVersion, error) {
+func record(dir string, ahead []siteVersion) ([]string, []siteVersion, error) {
 	var recorded []string
 	for i, v := range ahead {
 		ref := mainRefs + v.tag()
 		if holds(dir, "HEAD", ref) {
 			continue
 		}
-		own, err := ownMerge(dir, ref, fork)
+		own, err := ownMerge(dir, ref)
 		if err != nil || own == 0 {
 			return recorded, ahead[i:], err
 		}
@@ -325,9 +325,9 @@ func holds(dir, rev, commit string) bool {
 
 // ownMerge is the folder's own version that the owner's version at ref was merged from, or 0: ref's
 // commit.json says from, and its files are that version's but for commit.json.
-func ownMerge(dir, ref string, fork int) (int, error) {
+func ownMerge(dir, ref string) (int, error) {
 	info, err := commitAt(dir, ref)
-	if err != nil || info.From == nil || info.From.N <= fork {
+	if err != nil || info.From == nil || info.From.N < 1 {
 		return 0, err
 	}
 	tag := tagOf(info.From.N)

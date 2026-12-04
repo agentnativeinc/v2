@@ -168,7 +168,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err := settleComments(dir, version, in.resolves); err != nil {
 		return "", fmt.Errorf("saved %s, but the comments weren't updated: %w", version, err)
 	}
-	own := whose(version, lineFork(dir))
+	own := whose(dir)
 	if own != "" {
 		own += "; "
 	}

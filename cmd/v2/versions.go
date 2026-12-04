@@ -22,44 +22,46 @@ func tagOf(n int) string {
 
 // listVersions returns v1, v2, ... in number order (git sorts v10 before v2).
 func listVersions(dir string) ([]string, error) {
-	out, err := gitx.Run(dir, "tag", "--list", "v*")
+	numbers, err := numbersUnder(dir, "refs/tags/")
+	versions := make([]string, 0, len(numbers))
+	for _, n := range numbers {
+		versions = append(versions, tagOf(n))
+	}
+	return versions, err
+}
+
+// numbersUnder is the numbers of the vN refs under prefix, in order.
+func numbersUnder(dir, prefix string) ([]int, error) {
+	out, err := gitx.Run(dir, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil {
 		return nil, err
 	}
 	var numbers []int
-	for tag := range strings.FieldsSeq(out) {
-		if m := versionTag.FindStringSubmatch(tag); m != nil {
+	for ref := range strings.FieldsSeq(out) {
+		if m := versionTag.FindStringSubmatch(strings.TrimPrefix(ref, prefix)); m != nil {
 			n, _ := strconv.Atoi(m[1])
 			numbers = append(numbers, n)
 		}
 	}
 	slices.Sort(numbers)
-	var versions []string
-	for _, n := range numbers {
-		versions = append(versions, tagOf(n))
-	}
-	return versions, nil
+	return numbers, nil
 }
 
-// lineFork is the owner's version a folder cloned by someone added to the video started from
-// (v2.line), or 0 in any other folder. The versions after it are that person's own.
+// lineFork is the owner's version a folder of someone added to the video started from (v2.line), or 0
+// in any other folder. In such a folder the tags v1, v2, ... are that person's own versions, and the
+// owner's live under mainRefs, so their numbers never meet.
 func lineFork(dir string) int {
 	n, _ := strconv.Atoi(gitx.Config(dir, "v2.line"))
 	return n
 }
 
-// whose says who made version v in a folder whose own versions start after the owner's version fork,
-// like "your version 1"; "" in any other folder.
-func whose(v string, fork int) string {
-	n, _ := strconv.Atoi(strings.TrimPrefix(v, "v"))
-	switch {
-	case fork == 0:
-		return ""
-	case n <= fork:
-		return "the owner's"
-	default:
-		return fmt.Sprintf("your version %d", n-fork)
+// whose says whose versions a folder's tags are: "" in the owner's or a lone folder, and "yours" in
+// the folder of someone added to the video.
+func whose(dir string) string {
+	if lineFork(dir) > 0 {
+		return "yours"
 	}
+	return ""
 }
 
 func nextVersion(dir string) (string, error) {

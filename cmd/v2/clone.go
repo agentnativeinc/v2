@@ -70,18 +70,26 @@ type siteProject struct {
 }
 
 // clonePlan is a project's versions in the order they are rebuilt: the git versions, then the
-// replayed ones on top. The starting files (n = 0) aren't a version and make no tag.
+// replayed ones on top. The starting files (n = 0) aren't a version and make no tag. In a folder of
+// someone added to the video (line), those are the owner's, kept under mainRefs, and own is the
+// person's own versions, numbered from 1, which are the folder's tags.
 type clonePlan struct {
 	starting *siteVersion
 	git      []siteVersion
 	replay   []siteVersion
+	line     bool
+	own      []siteVersion
 }
 
 func planClone(p siteProject) (clonePlan, error) {
-	var plan clonePlan
+	plan := clonePlan{line: p.Line != nil}
 	next := whole(1)
 	for i := range p.Versions {
 		v := &p.Versions[i]
+		// The site lists the owner's versions up to the line's fork, then the line's own from 1.
+		if plan.line && v.N == 1 && next == p.Line.Fork+1 {
+			plan.own, next = p.Versions[i:], 1
+		}
 		badBundle := v.Commit != "" && !validSum.MatchString(v.Bundle)
 		badRender := v.Render != nil && v.Render.Sha256 != "" && !validSum.MatchString(v.Render.Sha256)
 		if badBundle || badRender {
@@ -99,11 +107,14 @@ func planClone(p siteProject) (clonePlan, error) {
 			}
 		}
 		switch {
-		case v.N == 0:
+		case v.N == 0 && plan.own == nil:
 			plan.starting = v
 			continue
 		case v.N != next:
 			return plan, fmt.Errorf("%s can't be cloned: it has no V%d, and local version numbers must match the site's", p.Slug, next)
+		case plan.own != nil && (v.Commit == "" || len(plan.replay) > 0):
+			return plan, fmt.Errorf("%s can't be cloned: your v%d builds on a version that wasn't pushed from the CLI", p.Slug, v.N)
+		case plan.own != nil:
 		case v.Commit == "":
 			plan.replay = append(plan.replay, *v)
 		case len(plan.replay) > 0:
@@ -112,6 +123,9 @@ func planClone(p siteProject) (clonePlan, error) {
 			plan.git = append(plan.git, *v)
 		}
 		next++
+	}
+	if plan.line && plan.own == nil && next != p.Line.Fork+1 {
+		return plan, fmt.Errorf("%s can't be cloned: it has no V%d, which your versions start from", p.Slug, p.Line.Fork)
 	}
 	return plan, nil
 }
@@ -193,6 +207,11 @@ func runClone(address, dir string) error {
 	if err := c.remember(); err != nil {
 		return err
 	}
+	if plan.line {
+		if err := c.ownLine(plan); err != nil {
+			return err
+		}
+	}
 	if err := c.link(p); err != nil {
 		return err
 	}
@@ -206,7 +225,7 @@ func runClone(address, dir string) error {
 		return err
 	}
 	c.warnSkipped()
-	fmt.Printf("cloned %d version(s) into %s\n", len(plan.git)+len(plan.replay), dir)
+	fmt.Printf("cloned %d version(s) into %s\n", len(plan.git)+len(plan.replay)+len(plan.own), dir)
 	switch {
 	case p.Mine:
 		fmt.Printf("cd %s, edit, `v2 save`, then `v2 push` updates this project\n", dir)

@@ -434,3 +434,10 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Only in the owner's folder, and only when it is on the video's newest.** Behind, it says to run `v2 catchup`; ahead, `v2 push`. A merge on top of anything else would leave a version out.
 - **A line that doesn't hold the owner's newest isn't reviewed.** It names the owner's versions the merge would leave out, and says the collaborator needs to catch up. If those versions were all merged from that person's own versions, they only need to push once more.
 - **After the merge, take runs the owner's catch-up,** so the folder ends on the new version, as if `v2 catchup` had run. It refuses unsaved changes first, as catch-up does, so it never merges on the site and then stops halfway.
+
+## A collaborator's versions are numbered 1, 2, 3 (2026-12-04)
+- **Trigger:** a collaborator who started from V2 got versions numbered 3, 4 in their folder, shown as "your version 1, 2". The hidden number confused people.
+- **In their folder the tags v1, v2, ... are their own versions.** The owner's versions live under `refs/v2/main/v<n>`, where catch-up already put the newer ones, never as tags, so the two sets of numbers can't clash. Clone rebuilds the owner's versions as it always did, moves them there, then fetches the collaborator's own as the tags. `v2.line` still names the owner's version they started from.
+- **Every number the user sees is theirs:** save, log, push output, the review in `v2 take`, and `v2 take <name> vN`. Log lists their versions, then the owner's they hold as `V1`, `V2`, labelled the owner's.
+- **Push sends only their own versions, numbered from 1,** and the first one's bundle leaves out the owner's version it starts from. The site numbers a line's versions from 1 in every call.
+- **An older v2 in such a folder sees only the collaborator's own versions,** and restores them. It can't restore the owner's versions there; the owner's folder has them.

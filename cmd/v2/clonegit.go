@@ -72,6 +72,42 @@ func (c *cloner) rebuild(plan clonePlan) error {
 	return c.replay(plan, info.Render)
 }
 
+// ownLine finishes the clone of someone added to the video: the owner's versions, rebuilt as tags, move
+// under mainRefs, and the person's own versions become the folder's tags, with the folder on the newest.
+func (c *cloner) ownLine(plan clonePlan) error {
+	owners, err := listVersions(c.dir)
+	if err != nil {
+		return err
+	}
+	for _, v := range owners {
+		if _, err := gitx.Run(c.dir, "update-ref", mainRefs+v, "refs/tags/"+v); err != nil {
+			return err
+		}
+		if _, err := gitx.Run(c.dir, "tag", "-d", v); err != nil {
+			return err
+		}
+	}
+	if len(plan.own) == 0 {
+		return nil
+	}
+	if err := c.fetchHistory(plan.own, "refs/tags/"); err != nil {
+		return err
+	}
+	media, err := c.gitMedia(plan.own, "refs/tags/")
+	if err != nil {
+		return err
+	}
+	if err := c.fetch("media", media); err != nil {
+		return err
+	}
+	tip := plan.own[len(plan.own)-1].tag()
+	if err := moveTo(c.dir, tip, "clone"); err != nil {
+		return err
+	}
+	_, err = gitx.Run(c.dir, "reset", "-q", tip)
+	return err
+}
+
 // checkout is reset --hard, except for the Mac's ._ files an old version tracks: they stay in git
 // marked skip-worktree, so git never writes them, and ignores the Mac's own on an exFAT drive.
 func checkout(dir, tip string) error {
