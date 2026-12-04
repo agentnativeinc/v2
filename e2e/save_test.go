@@ -399,3 +399,34 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	restore(t, proj, "v1")
 	untouched("restore")
 }
+
+// Versions made before the project used v2 are saved oldest first, each dated when it was made, so
+// log and the site show when the work happened rather than the day it was brought in.
+func TestSaveDatesAnOlderVersionWithSavedAt(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.json", `{"cut": 1}`)
+	save(t, dir, "-m", "first cut", "--change", "first cut", "--saved-at", "2026-11-29T18:40:00+01:00")
+	put(t, dir, "src/edit.json", `{"cut": 2}`)
+	save(t, dir, "-m", "tighter", "--change", "tighter", "--saved-at", "2026-11-30")
+	out := mustRun(t, dir, nil, "log")
+	if !strings.Contains(out, "v1  2026-11-29 17:40:00 UTC  first cut") || !strings.Contains(out, "v2  2026-11-30 00:00:00 UTC  tighter") {
+		t.Fatalf("log doesn't show the dates given:\n%s", out)
+	}
+
+	put(t, dir, "src/edit.json", `{"cut": 3}`)
+	for _, bad := range []string{"2026-11-29", "2999-01-01", "yesterday"} {
+		out, code := v2(t, dir, gitIdentity, "save", "-m", "x", "--change", "x", "--prompt", "make it", "--saved-at", bad)
+		if code != 1 || !strings.Contains(out, "--saved-at") {
+			t.Fatalf("--saved-at %s: exit %d: %s", bad, code, out)
+		}
+	}
+	if got := mustRun(t, dir, nil, "log"); strings.Contains(got, "v3") {
+		t.Fatalf("a refused date saved a version:\n%s", got)
+	}
+
+	save(t, dir, "-m", "today", "--change", "today")
+	if out := mustRun(t, dir, nil, "log"); !strings.Contains(out, "v3  "+time.Now().UTC().Format(time.DateOnly)) {
+		t.Fatalf("a save without --saved-at isn't dated now:\n%s", out)
+	}
+}
