@@ -108,12 +108,18 @@ func (c *cloner) ownLine(plan clonePlan) error {
 	tip := plan.own[len(plan.own)-1].tag()
 	// The owner's versions after the fork that the person's versions hold, brought in by catchup or
 	// merged from theirs, go under mainRefs too, as catchup keeps them: push builds on them.
+	var held []siteVersion
 	for _, v := range plan.ahead {
 		if v.Commit != "" && holds(c.dir, tip, v.Commit) {
 			if _, err := gitx.Run(c.dir, "update-ref", mainRefs+v.tag(), v.Commit); err != nil {
 				return err
 			}
+			held = append(held, v)
 		}
+	}
+	// Those the owner merged from someone's versions are checked as the owner's catch-up checks them.
+	if err := checkTakes(c, held, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
+		return err
 	}
 	if err := moveTo(c.dir, tip, "clone"); err != nil {
 		return err

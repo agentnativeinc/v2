@@ -54,7 +54,20 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 	}
 	tip := p.Ahead[len(p.Ahead)-1]
 	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	had, err := gitx.Run(dir, "for-each-ref", "--format=%(refname)", mainRefs)
+	if err != nil {
+		return err
+	}
 	if err := c.fetchHistory(p.Ahead, mainRefs); err != nil {
+		return err
+	}
+	// Checked as the owner's catch-up checks them; one refused leaves no new version here.
+	if err := checkTakes(c, p.Ahead, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
+		for _, v := range p.Ahead {
+			if !slices.Contains(strings.Fields(had), mainRefs+v.tag()) {
+				_, _ = gitx.Run(dir, "update-ref", "-d", mainRefs+v.tag())
+			}
+		}
 		return err
 	}
 	media, err := c.gitMedia([]siteVersion{tip}, mainRefs)
@@ -187,14 +200,7 @@ func mediaSides(dir, theirs string) ([3]map[string]asset, map[string]asset, []st
 // settled yet. It holds the owner's version being brought in, then what the catch-up says it brought
 // in. A run stopped before it is removed is finished by `v2 catchup`.
 func halfway(dir string) (string, error) {
-	out, err := gitx.Run(dir, "rev-parse", "--git-path", "v2-catchup")
-	if err != nil {
-		return "", err
-	}
-	if path := strings.TrimSpace(out); !filepath.IsAbs(path) {
-		return filepath.Join(dir, path), nil
-	}
-	return strings.TrimSpace(out), nil
+	return gitPath(dir, "v2-catchup")
 }
 
 // stopped says which owner's version a catch-up stopped halfway was bringing in, and what it said it
@@ -252,7 +258,10 @@ func abandon(dir, tip string) error {
 	if err != nil {
 		return err
 	}
-	return os.Remove(mark)
+	if err := os.Remove(mark); err != nil {
+		return err
+	}
+	return undoOwn(dir)
 }
 
 // dropTemps removes the temporary files a stopped catch-up left while fetching media for these paths.
@@ -547,6 +556,9 @@ func undoCatchup(dir string) error {
 	}
 	if mark, err := halfway(dir); err == nil {
 		_ = os.Remove(mark)
+	}
+	if err := undoOwn(dir); err != nil {
+		return err
 	}
 	return undone(dir)
 }

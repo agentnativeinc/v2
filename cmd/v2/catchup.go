@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -104,6 +105,9 @@ func runCatchup(dir string) error {
 	// Checked like a clone's, since its hashes become paths in .v2/objects.
 	plan, err := planClone(p)
 	if err != nil {
+		return err
+	}
+	if err := settleOwn(dir); err != nil {
 		return err
 	}
 	if finished, err := resume(dir, ownerSide); finished || err != nil {
@@ -232,32 +236,26 @@ func retag(dir string, shared, here int, newer []siteVersion) error {
 // collaborator's catch-up does, and the next save is the version after the site's newest.
 func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) error {
 	tip := newer[len(newer)-1]
-	tipRef := catchupRefs + tip.tag()
-	start, err := gitx.Run(dir, "rev-parse", "HEAD")
+	st, err := startOwn(dir, shared, here, newer, dirty)
 	if err != nil {
 		return err
 	}
-	start = strings.TrimSpace(start)
-	back := func() error { return nil }
-	if dirty {
-		if back, err = commitUnsaved(dir, start); err != nil {
-			return err
-		}
-	}
 	fail := func(err error) error {
-		if e := back(); e != nil {
+		if e := st.undo(dir); e != nil {
 			return e
 		}
-		for _, v := range newer {
-			_, _ = gitx.Run(dir, "update-ref", "-d", catchupRefs+v.tag())
-		}
 		return err
+	}
+	if dirty {
+		if err := commitUnsaved(dir); err != nil {
+			return fail(err)
+		}
 	}
 	info, err := commitAt(dir, "HEAD")
 	if err != nil {
 		return fail(err)
 	}
-	base, err := gitx.Run(dir, "merge-base", "HEAD", tipRef)
+	base, err := gitx.Run(dir, "merge-base", "HEAD", tip.Commit)
 	if err != nil {
 		return fail(err)
 	}
@@ -267,24 +265,29 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 	}
 	if !mine {
 		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
-		if err := moveTo(dir, tipRef, "bring in "+span(newer)); err != nil {
+		if err := moveTo(dir, tip.Commit, "bring in "+span(newer)); err != nil {
 			return fail(err)
 		}
 		if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
 			return err
 		}
-		if err := retag(dir, shared, here, newer); err != nil {
+		if err := st.retag(dir); err != nil {
 			return err
 		}
 		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", span(newer), tip.tag(), tip.tag())
-		return nil
+		return st.done(dir)
 	}
-	err = combine(dir, start, tipRef, span(newer), ownerSide, nil)
-	if !merging(dir) && !holds(dir, "HEAD", tipRef) {
+	err = combine(dir, st.Start, tip.Commit, span(newer), ownerSide, nil)
+	if !merging(dir) && !holds(dir, "HEAD", tip.Commit) {
 		return fail(err)
 	}
-	if e := retag(dir, shared, here, newer); e != nil {
+	if e := st.retag(dir); e != nil {
 		return e
+	}
+	if !merging(dir) {
+		if e := st.done(dir); e != nil {
+			return e
+		}
 	}
 	if here > shared {
 		mine := tagOf(here)
@@ -300,64 +303,208 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 	return err
 }
 
-// commitUnsaved commits the folder's unsaved work, media included, the way save does but as no
-// version, so a catch-up can combine it like a saved version. back puts the folder as it was, unsaved.
-func commitUnsaved(dir, start string) (func() error, error) {
-	exclude, err := gitInfoExclude(dir)
+// ownCatchup is what the owner's catch-up over their own work changes besides git's merge. It is kept
+// in .git/v2-catchup-own from before the catch-up changes anything until it is saved, so one stopped
+// or undone puts all of it back: HEAD before it (Start), the site's newest it brings in (Tip), the
+// tags of the versions saved here that the site's take over (Tags), the site's versions it tags
+// (Newer), and, when it committed unsaved work, the files save rewrites as they were, as git blobs ("" for
+// a file that wasn't there).
+type ownCatchup struct {
+	Start, Tip  string
+	Tags, Newer map[string]string
+	Kept        map[string]string `json:",omitempty"`
+}
+
+// gitPath is the path of name in the folder's .git.
+func gitPath(dir, name string) (string, error) {
+	out, err := gitx.Run(dir, "rev-parse", "--git-path", name)
+	if err != nil {
+		return "", err
+	}
+	if path := strings.TrimSpace(out); !filepath.IsAbs(path) {
+		return filepath.Join(dir, path), nil
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// startOwn notes, before anything changes, what the owner's catch-up will change.
+func startOwn(dir string, shared, here int, newer []siteVersion, dirty bool) (*ownCatchup, error) {
+	start, err := gitx.Run(dir, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, err
 	}
-	// save rewrites these three; back writes them as they were.
-	kept, missing := map[string][]byte{}, map[string]bool{}
-	for _, p := range []string{filepath.Join(dir, ".gitignore"), filepath.Join(dir, assetsFile), exclude} {
-		b, err := os.ReadFile(p)
-		if err != nil && !os.IsNotExist(err) {
+	st := &ownCatchup{Start: strings.TrimSpace(start), Tip: newer[len(newer)-1].Commit, Tags: map[string]string{}, Newer: map[string]string{}}
+	for n := shared + 1; n <= here; n++ {
+		commit, err := gitx.Run(dir, "rev-parse", tagOf(n)+"^{commit}")
+		if err != nil {
 			return nil, err
 		}
-		kept[p], missing[p] = b, err != nil
+		st.Tags[tagOf(n)] = strings.TrimSpace(commit)
 	}
-	back := func() error {
-		if _, err := gitx.Run(dir, "reset", "-q", start); err != nil {
-			return err
+	for _, v := range newer {
+		st.Newer[v.tag()] = v.Commit
+	}
+	if dirty {
+		exclude, err := gitInfoExclude(dir)
+		if err != nil {
+			return nil, err
 		}
-		for p, b := range kept {
-			if missing[p] {
-				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-					return err
+		st.Kept = map[string]string{}
+		for _, p := range []string{filepath.Join(dir, ".gitignore"), filepath.Join(dir, assetsFile), exclude} {
+			st.Kept[p] = ""
+			if _, err := os.Lstat(p); err == nil {
+				blob, err := gitx.Run(dir, "hash-object", "-w", "--no-filters", p)
+				if err != nil {
+					return nil, err
 				}
-			} else if err := walk.WriteFile(p, b); err != nil {
-				return err
+				st.Kept[p] = strings.TrimSpace(blob)
 			}
 		}
-		return nil
 	}
-	fail := func(err error) (func() error, error) {
-		if e := back(); e != nil {
-			return nil, e
-		}
+	data, err := json.Marshal(st)
+	if err != nil {
 		return nil, err
 	}
+	path, err := gitPath(dir, "v2-catchup-own")
+	if err != nil {
+		return nil, err
+	}
+	return st, walk.WriteFile(path, data)
+}
+
+// readOwn is the owner's catch-up noted in the folder, or nil.
+func readOwn(dir string) *ownCatchup {
+	path, err := gitPath(dir, "v2-catchup-own")
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var st ownCatchup
+	if json.Unmarshal(data, &st) != nil {
+		return nil
+	}
+	return &st
+}
+
+// retag makes the folder's tags the site's: the versions saved here and never pushed lose theirs
+// (their work is in HEAD), and the site's newer versions get theirs. Run again, it does the same.
+func (st *ownCatchup) retag(dir string) error {
+	for tag := range st.Tags {
+		if _, err := gitx.Run(dir, "tag", "-d", tag); err != nil {
+			return err
+		}
+	}
+	for tag, commit := range st.Newer {
+		if _, err := gitx.Run(dir, "tag", "-f", tag, commit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// undo puts back what the owner's catch-up changed besides git's merge, once that is undone: HEAD,
+// unsaved work as unsaved, and the tags.
+func (st *ownCatchup) undo(dir string) error {
+	if _, err := gitx.Run(dir, "reset", "-q", st.Start); err != nil {
+		return err
+	}
+	for p, blob := range st.Kept {
+		if blob == "" {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			continue
+		}
+		data, err := gitx.Run(dir, "cat-file", "blob", blob)
+		if err != nil {
+			return err
+		}
+		if err := walk.WriteFile(p, []byte(data)); err != nil {
+			return err
+		}
+	}
+	for tag := range st.Newer {
+		if _, ok := st.Tags[tag]; !ok {
+			_, _ = gitx.Run(dir, "tag", "-d", tag)
+		}
+	}
+	for tag, commit := range st.Tags {
+		if _, err := gitx.Run(dir, "tag", "-f", tag, commit); err != nil {
+			return err
+		}
+	}
+	return st.done(dir)
+}
+
+// done forgets the owner's catch-up, and the versions it fetched.
+func (st *ownCatchup) done(dir string) error {
+	if err := dropRefs(dir, catchupRefs); err != nil {
+		return err
+	}
+	path, err := gitPath(dir, "v2-catchup-own")
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// undoOwn undoes the rest of an owner's catch-up whose git merge was undone. Elsewhere it does nothing.
+func undoOwn(dir string) error {
+	if st := readOwn(dir); st != nil {
+		return st.undo(dir)
+	}
+	return nil
+}
+
+// settleOwn readies an owner's folder whose catch-up over its own work was stopped: one git is
+// merging gets the site's tags, as the catch-up would have given them; one done is forgotten; and one
+// stopped before git began, with no note of its own, goes back to before it. A note of its own means
+// resume undoes it.
+func settleOwn(dir string) error {
+	st := readOwn(dir)
+	if st == nil {
+		return nil
+	}
+	_, said := stopped(dir)
+	switch {
+	case merging(dir):
+		return st.retag(dir)
+	case said != "":
+		return nil
+	case holds(dir, "HEAD", st.Tip):
+		return st.done(dir)
+	}
+	return st.undo(dir)
+}
+
+// commitUnsaved commits the folder's unsaved work, media included, the way save does but as no
+// version, so a catch-up can combine it like a saved version. The owner's catch-up undoes it.
+func commitUnsaved(dir string) error {
 	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	assets, err := storeMedia(dir, files)
 	if err != nil {
-		return fail(err)
+		return err
 	}
 	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
-		return fail(err)
+		return err
 	}
 	if err := writeExclude(dir, slices.Collect(maps.Keys(assets))); err != nil {
-		return fail(err)
+		return err
 	}
 	if _, err := gitx.Run(dir, "add", "-A"); err != nil {
-		return fail(err)
+		return err
 	}
-	if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "commit", "-q", "--allow-empty", "-m", "unsaved work, combined by v2 catchup")...); err != nil {
-		return fail(err)
-	}
-	return back, nil
+	_, err = gitx.Run(dir, append(fallbackIdentity(dir), "commit", "-q", "--allow-empty", "-m", "unsaved work, combined by v2 catchup")...)
+	return err
 }
 
 // carriedPrompts is the prompts of the owner's versions that a catch-up under way took the tags of

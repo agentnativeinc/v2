@@ -324,3 +324,109 @@ func TestOwnerCatchesUpUnderAReleaseSave(t *testing.T) {
 	}
 	releaseClones(t, env, merged, map[string]string{"src/intro.txt": "release intro", "src/edit.txt": "mine, shorter"})
 }
+
+// The owner deleted a file in a version saved here and never pushed, and edited another unsaved, when
+// a merge that changed the deleted file landed on the site. Catchup combines all of it, names the
+// file one side deleted, and save waits until it is kept; the save after keeps the unpushed prompts.
+func TestOwnerCatchesUpOverADeleteWithUnpushedWork(t *testing.T) {
+	_, env, owner, _, merged := mergedVideo(t)
+	must(t, os.Remove(filepath.Join(owner, "src/edit.txt")))
+	save(t, owner, "-m", "no edit", "--prompt", "drop the edit", "--change", "0:01-0:02 no edit") // signed out, as offline
+	mine := strings.TrimSpace(git(t, owner, "rev-parse", "HEAD"))
+	put(t, owner, "src/intro.txt", "unsaved intro")
+
+	said := "your versions deleted src/edit.txt, and v2.video's changed it"
+	out, code := v2(t, owner, env, "catchup")
+	if code != 1 || !strings.Contains(out, "brought in V3 from v2.video's versions, but "+said+". Ask the user whether to keep each file one side deleted") || !strings.Contains(out, "v3 here was saved and never pushed") {
+		t.Fatalf("catchup: exit %d: %s", code, out)
+	}
+	if git(t, owner, "tag", "--list") != "v1\nv2\nv3\n" || strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged {
+		t.Fatal("after catchup the tags aren't the site's")
+	}
+	if read(t, filepath.Join(owner, "src/intro.txt")) != "unsaved intro" || read(t, filepath.Join(owner, "src/edit.txt")) != "mine, shorter" {
+		t.Fatal("the folder doesn't hold both sides' work")
+	}
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=green:size=320x240")
+	if out, code := v2(t, owner, env, "save", "-m", "both", "--prompt", "combine", "--change", "both"); code != 1 || !strings.Contains(out, "nothing saved: your versions deleted src/edit.txt") {
+		t.Fatalf("save before deciding: exit %d: %s", code, out)
+	}
+	if out := mustRun(t, owner, env, "catchup", "--keep", "src/edit.txt"); !strings.Contains(out, "kept src/edit.txt") {
+		t.Fatalf("keep: %s", out)
+	}
+	if out := mustRun(t, owner, env, "save", "-m", "both", "--prompt", "combine", "--change", "both"); !strings.Contains(out, "saved v4") {
+		t.Fatalf("save: %s", out)
+	}
+	if parents := strings.Fields(git(t, owner, "rev-list", "--parents", "-n1", "v4")); len(parents) != 3 || parents[2] != merged || !strings.Contains(git(t, owner, "rev-list", "v4"), mine) {
+		t.Fatalf("v4's parents are %v", parents[1:])
+	}
+	if git(t, owner, "show", "v4:src/edit.txt") != "mine, shorter" || git(t, owner, "show", "v4:src/intro.txt") != "unsaved intro" {
+		t.Fatal("v4 doesn't hold the kept file and the unsaved intro")
+	}
+	if prompts := fmt.Sprint(commitAt(t, owner, "v4")["prompts"]); prompts != "[drop the edit combine]" {
+		t.Fatalf("v4's prompts are %s", prompts)
+	}
+	mustRun(t, owner, env, "push")
+}
+
+// The owner's catch-up over unpushed and unsaved work can be undone, back to exactly before it: the
+// folder's own tags, HEAD, and the unsaved work still unsaved. One stopped after git began merging,
+// before its tags were the site's, is finished by catchup and then undone the same way.
+func TestOwnerCatchupStoppedIsUndone(t *testing.T) {
+	_, env, owner, _, merged := mergedVideo(t)
+	put(t, owner, "src/intro.txt", "offline intro")
+	save(t, owner, "-m", "offline intro", "--prompt", "new intro", "--change", "0:00-0:04 offline intro") // signed out, as offline
+	mine := strings.TrimSpace(git(t, owner, "rev-parse", "HEAD"))
+	put(t, owner, "src/ending.txt", "unsaved ending")
+	writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<12)
+	before := folderState(t, owner)
+	undoes := func(label string) {
+		t.Helper()
+		if out := mustRun(t, owner, env, "catchup", "--undo"); !strings.Contains(out, "undid the catch-up: this folder is as it was at v3, before `v2 catchup`") {
+			t.Fatalf("%s: undo: %s", label, out)
+		}
+		if folderState(t, owner) != before {
+			t.Fatalf("%s: the folder isn't as it was before the catch-up:\n%s", label, git(t, owner, "status", "--porcelain"))
+		}
+	}
+
+	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") {
+		t.Fatalf("catchup: %s", out)
+	}
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	if out, code := v2(t, owner, env, "restore", "v1"); code != 1 || !strings.Contains(out, "nothing restored: a catch-up is under way") {
+		t.Fatalf("restore during the catch-up: exit %d: %s", code, out)
+	}
+	undoes("after catchup")
+
+	// Stopped after git began merging, before the tags were the site's: the merge is there, the note
+	// says what it was bringing in, and the folder's own v3 is still its tag.
+	mustRun(t, owner, env, "catchup")
+	git(t, owner, "tag", "-f", "v3", mine)
+	put(t, owner, ".git/v2-catchup", merged+"\nbrought in V3 from v2.video's versions")
+	if out, code := v2(t, owner, env, "restore", "v1"); code != 1 || !strings.Contains(out, "`v2 catchup` was stopped before it finished") {
+		t.Fatalf("restore after a stop: exit %d: %s", code, out)
+	}
+	if out, code := v2(t, owner, env, "save", "-m", "x", "--prompt", "x", "--change", "x"); code != 1 || !strings.Contains(out, "Run `v2 catchup`") {
+		t.Fatalf("save after a stop: exit %d: %s", code, out)
+	}
+	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") {
+		t.Fatalf("catchup after a stop: %s", out)
+	}
+	if strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged || exists(filepath.Join(owner, ".git/v2-catchup")) {
+		t.Fatal("catchup didn't finish the stopped one with the site's tags")
+	}
+	undoes("after a stop")
+
+	// Undone, it can run again and be saved.
+	mustRun(t, owner, env, "catchup")
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := mustRun(t, owner, env, "save", "-m", "both", "--prompt", "combine", "--change", "both"); !strings.Contains(out, "saved v4") {
+		t.Fatalf("save: %s", out)
+	}
+	if git(t, owner, "show", "v4:src/ending.txt") != "unsaved ending" || git(t, owner, "rev-parse", "v4^2") != merged+"\n" {
+		t.Fatal("v4 doesn't hold both sides")
+	}
+	if out, code := v2(t, owner, env, "catchup", "--undo"); code != 1 || !strings.Contains(out, "no catch-up is under way") {
+		t.Fatalf("undo after the save: exit %d: %s", code, out)
+	}
+}

@@ -152,8 +152,11 @@ func prepareTake(dir string, l login, videoID string, here int, line siteLine) (
 	if base := int(line.Base); base != here {
 		return nil, changes{}, behindLine(dir, line, base, here)
 	}
-	if line.Ready == nil {
+	switch {
+	case line.Ready == nil:
 		return nil, changes{}, fmt.Errorf("nothing to take yet: %s's newest version was pushed by a v2 that can't prepare a merge. %s needs to update v2 (`v2 update`) and push again", line.By, line.By)
+	case line.Ready.bad():
+		return nil, changes{}, fmt.Errorf("nothing to take: v2.video couldn't check the merge %s pushed with their %s, so it can't be taken. Ask %s to push again", line.By, newest.tag(), line.By)
 	}
 	merged := siteVersion{N: whole(here + 1), Commit: line.Ready.Commit, Bundle: line.Ready.Bundle}
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
@@ -453,6 +456,9 @@ func folded(s string) string {
 	}, s)
 }
 
+// mergeRetryWait is how long take waits before asking once more for a merge the site is still checking.
+const mergeRetryWait = 3 * time.Second
+
 // take merges line's version n on the site, then brings it into the folder.
 func take(dir string, l login, videoID string, here int, line siteLine, n int) error {
 	dirty, err := unsaved(dir)
@@ -479,7 +485,13 @@ func take(dir string, l login, videoID string, here int, line siteLine, n int) e
 		N       whole
 		Already bool
 	}
-	if err := l.call("mutation", "cli:merge", l.authed(args), &out); err != nil {
+	err = l.call("mutation", "cli:merge", l.authed(args), &out)
+	// Right after a push, the site may still be checking the merge it sent.
+	if err != nil && strings.Contains(err.Error(), "v2.video is still checking") {
+		time.Sleep(mergeRetryWait)
+		err = l.call("mutation", "cli:merge", l.authed(args), &out)
+	}
+	if err != nil {
 		return fmt.Errorf("nothing taken: %w\nReview it again with `v2 take %s`, show the user, and wait for their yes", err, line.User)
 	}
 	if err := runCatchup(dir); err != nil {

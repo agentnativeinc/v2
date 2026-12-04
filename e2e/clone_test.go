@@ -963,3 +963,37 @@ func TestCloneAgainWhenAnEarlierVideoIsGone(t *testing.T) {
 		}
 	}
 }
+
+// A merge the owner took that isn't the version it claims, which a collaborator's folder brought in
+// with a catch-up, is refused when anyone opens their versions with clone --from: it may hold files
+// nobody reviewed.
+func TestCloneFromRefusesAForgedMerge(t *testing.T) {
+	site, env, owner, added := lineAndOwner(t)
+	put(t, added, "src/ending.txt", "my ending")
+	save(t, added, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, added, env, "push")
+	forgeReady(t, site, added, "extra")
+	mergeOnSite(t, site)
+
+	// The collaborator's catch-up refuses it; an older v2 recorded it as a merge of their v1.
+	site.owner = false
+	if out, code := v2(t, added, env, "catchup"); code != 1 || !strings.Contains(out, "V3 on v2.video was merged from Alice's v1, but it isn't that version on V2") || git(t, added, "for-each-ref", "refs/v2/main/v3") != "" {
+		t.Fatalf("the collaborator's catchup over a forged merge: exit %d: %s", code, out)
+	}
+	bundle := filepath.Join(t.TempDir(), "v3.bundle")
+	must(t, os.WriteFile(bundle, site.stored[site.takes[0]["version"].(map[string]any)["bundle"].(string)], 0o644))
+	git(t, added, "fetch", "-q", "--no-tags", bundle, "refs/tags/v3:refs/v2/main/v3")
+	git(t, added, "merge", "-q", "-s", "ours", "-m", "V3 is your v1, merged on v2.video", "refs/v2/main/v3")
+	put(t, added, "src/ending.txt", "my ending, again")
+	save(t, added, "-m", "again", "--prompt", "again", "--change", "again")
+	mustRun(t, added, env, "push")
+
+	where := t.TempDir()
+	if out, code := v2(t, where, env, "clone", "alice/demo", "--from", "alice"); code != 1 || !strings.Contains(out, "V3 on v2.video was merged from Alice's v1, but it isn't that version on V2") || exists(filepath.Join(where, "demo-alice")) {
+		t.Fatalf("clone --from over a forged merge: exit %d: %s", code, out)
+	}
+	site.owner = true
+	if out, code := v2(t, owner, env, "catchup"); code != 1 || !strings.Contains(out, "it may hold files nobody reviewed") {
+		t.Fatalf("the owner's catchup over a forged merge: exit %d: %s", code, out)
+	}
+}

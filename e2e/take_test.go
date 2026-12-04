@@ -272,3 +272,41 @@ func TestTakeMarksEveryFileThatCanRunCommands(t *testing.T) {
 		t.Fatalf("review of a risky binary: exit %d: %s", code, out)
 	}
 }
+
+// Right after a push the site may still be checking the merge it sent: take asks once more after a
+// short wait, and says so if the site is still checking. A merge the site couldn't check isn't taken.
+func TestTakeWaitsForTheSiteToCheckTheMerge(t *testing.T) {
+	site, env, owner, added := lineAndOwner(t)
+	put(t, added, "src/ending.txt", "my ending")
+	save(t, added, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, added, env, "push")
+	site.owner = true
+	mustRun(t, owner, env, "take", "alice")
+
+	site.checking = 2
+	if out, code := v2(t, owner, env, "take", "alice", "v1"); code != 1 || !strings.Contains(out, "nothing taken: v2.video is still checking Alice's newest version") || len(site.argsOf["cli:merge"]) != 2 || len(site.takes) != 0 {
+		t.Fatalf("take while the site checks: exit %d, %d merge calls: %s", code, len(site.argsOf["cli:merge"]), out)
+	}
+	site.checking = 1
+	if out := mustRun(t, owner, env, "take", "alice", "v1"); !strings.Contains(out, "brought in V3") || len(site.takes) != 1 {
+		t.Fatalf("take after the site checked: %s", out)
+	}
+}
+
+func TestTakeRefusesAMergeTheSiteCouldntCheck(t *testing.T) {
+	site, env, owner, added := lineAndOwner(t)
+	put(t, added, "src/ending.txt", "my ending")
+	save(t, added, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, added, env, "push")
+	readyOf(t, site, 1)["bad"] = true
+	site.owner = true
+	before := folderState(t, owner)
+	for _, args := range [][]string{{"take", "alice"}, {"take", "alice", "v1"}} {
+		if out, code := v2(t, owner, env, args...); code != 1 || !strings.Contains(out, "nothing to take: v2.video couldn't check the merge Alice pushed with their v1, so it can't be taken. Ask Alice to push again") {
+			t.Fatalf("%v: exit %d: %s", args, code, out)
+		}
+	}
+	if len(site.takes) != 0 || len(site.argsOf["cli:merge"]) != 0 || folderState(t, owner) != before {
+		t.Fatal("a merge the site couldn't check was taken, or the folder changed")
+	}
+}

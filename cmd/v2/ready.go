@@ -27,7 +27,12 @@ type mergedFrom struct {
 type readyVersion struct {
 	Commit string `json:"commit"`
 	Bundle string `json:"bundle"`
+	// Bad is set by cli:lines when the site couldn't check the bundle against the commit.
+	Bad any `json:"bad,omitempty"`
 }
+
+// bad says whether v2.video couldn't check this merge, so it can't be taken.
+func (r *readyVersion) bad() bool { return r.Bad != nil && r.Bad != false }
 
 // siteLine is someone's own versions of a video as cli:lines lists them: their username and their name
 // there, the owner's version they started from, the owner's merges of them in order (the folder's

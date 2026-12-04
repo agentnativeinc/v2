@@ -79,6 +79,7 @@ type fakeSite struct {
 	filed      map[string]string            // videoId -> the folder it's in
 	notOwner   bool                         // the video belongs to another account, as when signed in as someone else
 	stallHead  bool                         // hold cli:head until the caller gives up, like a site that doesn't answer
+	checking   int                          // refuse this many cli:merge calls the way the site does while it checks a merge just pushed
 	takes      []map[string]any             // the owner's merges of the line's versions on the site: {lineN, mainN, commit, version}
 	onLine     map[float64][]map[string]any // comments on the line's versions, by version
 	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
@@ -293,7 +294,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:head":
 		reply(w, f.head())
 	case "cli:merge":
-		if merged, refusal := f.merge(args["user"].(string), args["n"].(float64)); refusal != "" {
+		if f.checking > 0 {
+			f.checking--
+			refuse(w, "v2.video is still checking Alice's newest version. Try again in a moment.")
+		} else if merged, refusal := f.merge(args["user"].(string), args["n"].(float64)); refusal != "" {
 			refuse(w, refusal)
 		} else {
 			reply(w, merged)
