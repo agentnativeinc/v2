@@ -875,6 +875,9 @@ code {
   background: var(--btn-hover);
   color: var(--text);
 }
+.file-input {
+  display: none;
+}
 .composer input {
   flex: 1;
   min-width: 0;
@@ -885,6 +888,43 @@ code {
 }
 .composer input::placeholder {
   color: var(--muted);
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 180px;
+  min-width: 0;
+  padding: 2px 4px 2px 3px;
+  border-radius: var(--r);
+  background: var(--btn);
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.attachment-chip img {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: cover;
+}
+.attachment-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-chip button {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--muted);
+  line-height: 1;
+}
+.attachment-chip button:hover {
+  color: var(--text);
 }
 .send {
   flex: none;
@@ -1095,6 +1135,12 @@ code {
   border-radius: var(--r);
   margin-top: 6px;
   background: #000;
+}
+.attachment-link {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
 }
 .acts {
   position: relative;
