@@ -323,8 +323,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			reply(w, f.ownerView())
 		case isLine && args["lines"] != true:
 			refuse(w, "You're a collaborator on this video. Update v2 to clone it and push your own versions to it.")
+		case isLine && fork == 0: // no line yet: the site offers one from the owner's newest
+			reply(w, f.lineView(max(line["fork"].(float64), float64(len(f.ownerVersions())))))
 		case isLine:
-			reply(w, f.lineView(line["fork"].(float64)))
+			reply(w, f.lineView(fork))
 		default:
 			reply(w, f.project)
 		}
@@ -471,9 +473,12 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 			}
 		}
 	}
-	var pushed any = json.RawMessage(`[1.0, 2.0]`)
+	pushed := f.newOnLine(args["versions"].([]any), args["line"] != nil)
 	if args["line"] != nil {
-		pushed = f.newOnLine(args["versions"].([]any))
+		if n := f.otherCommit(args["versions"].([]any)); n != "" {
+			refuse(w, "Your version "+n+" on v2.video was pushed from another folder of yours, so nothing was pushed. Run `v2 catchup` to bring it in, then save and push again.")
+			return
+		}
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
@@ -568,6 +573,7 @@ func (f *fakeSite) lineView(fork float64) map[string]any {
 	view["versions"] = append(owner[:int(fork):int(fork)], cloneShaped(line)...)
 	view["ahead"] = owner[int(fork):]
 	view["line"] = map[string]any{"fork": fork}
+	view["latestN"] = float64(len(line))
 	return view
 }
 
@@ -641,12 +647,26 @@ func lastOf(versions any) map[string]any {
 	return nil
 }
 
-// newOnLine is the numbers of a line push's versions that no earlier line push sent, as the site
-// answers them.
-func (f *fakeSite) newOnLine(versions []any) []json.Number {
+// otherCommit is the number of a line version an earlier line push sent as another commit, or "".
+func (f *fakeSite) otherCommit(versions []any) string {
+	_, pushed := f.lineVersions()
+	for _, v := range versions {
+		v := v.(map[string]any)
+		for _, was := range pushed {
+			if was := was.(map[string]any); was["n"] == v["n"] && was["commit"] != v["commit"] {
+				return fmt.Sprint(v["n"])
+			}
+		}
+	}
+	return ""
+}
+
+// newOnLine is the numbers of a push's versions that no earlier push of the same kind (a line's, or
+// the owner's) sent, as the site answers them.
+func (f *fakeSite) newOnLine(versions []any, line bool) []json.Number {
 	sent := map[string]bool{}
 	for _, push := range f.pushes {
-		if push["line"] == nil {
+		if (push["line"] != nil) != line {
 			continue
 		}
 		for _, v := range push["versions"].([]any) {

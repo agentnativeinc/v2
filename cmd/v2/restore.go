@@ -25,7 +25,11 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(versions, v) {
+	// rev is where v is: a tag, or in the folder of someone added to the video, V<n> is the owner's.
+	rev := v
+	if owners := strings.Replace(v, "V", mainRefs+"v", 1); lineFork(dir) > 0 && v != owners && refExists(dir, owners) {
+		rev = owners
+	} else if !slices.Contains(versions, v) {
 		return fmt.Errorf("no version %s; run `v2 log` to see versions", v)
 	}
 	if err := refuseFrom(dir, "restored"); err != nil {
@@ -42,11 +46,11 @@ func runRestore(dir, v string) error {
 	}
 
 	// v's render and assemble may have come from flags, which its config doesn't hold.
-	was, err := commitAt(dir, v)
+	was, err := commitAt(dir, rev)
 	if err != nil {
 		return err
 	}
-	if err := moveTo(dir, v, "restore "+v); err != nil {
+	if err := moveTo(dir, rev, "restore "+v); err != nil {
 		return err
 	}
 
@@ -60,6 +64,15 @@ func runRestore(dir, v string) error {
 		fmt.Printf("restored %s (saved as %s)\n", v, newVersion)
 	}
 	return nil
+}
+
+// refExists says whether ref names a version: a strict vN under refs/v2/main.
+func refExists(dir, ref string) bool {
+	if !versionTag.MatchString(strings.TrimPrefix(ref, mainRefs)) {
+		return false
+	}
+	_, err := gitx.Run(dir, "rev-parse", "-q", "--verify", ref+"^{commit}")
+	return err == nil
 }
 
 // moveTo puts the folder in rev's state exactly, media included. what names the move in its errors,

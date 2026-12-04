@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// People are added to one project on v2.video by email. A collaborator signs in to v2.video and watches
-// every version; a client signs in with a code sent to their email and watches only versions sent for review.
+// People are added to one project on v2.video by email. A collaborator signs in to v2.video, watches
+// every version and pushes their own; a client signs in with a code sent to their email and watches only versions sent for review.
 
 type person struct {
 	Email string `json:"email"`

@@ -102,7 +102,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		foldersCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
-			Short: "Bring the folder back to version N exactly (saved as a new version)",
+			Short: "Bring the folder back to version N exactly (saved as a new version); in your own versions of someone's video, VN is the owner's",
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
@@ -159,7 +159,7 @@ func peopleCmd() *cobra.Command {
 	var client bool
 	add := &cobra.Command{
 		Use:   "add <email>...",
-		Short: "Let these emails watch and comment on this project (as collaborators, or clients with --client)",
+		Short: "Add these emails to this project: collaborators watch, comment and push their own versions of it; clients (--client) only watch and comment",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}
