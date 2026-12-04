@@ -17,7 +17,9 @@ import (
 	"github.com/agentnativeinc/v2/internal/walk"
 )
 
-func (c *cloner) rebuild(plan clonePlan) error {
+// rebuild makes the folder from plan, after checking that each of merges the owner merged from someone's
+// versions on v2.video is what `v2 take` reviewed.
+func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 	if _, err := gitx.Run(c.dir, "init", "-q"); err != nil {
 		return err
 	}
@@ -33,6 +35,9 @@ func (c *cloner) rebuild(plan clonePlan) error {
 
 	tip := plan.git[len(plan.git)-1].tag()
 	if err := c.fetchHistory(plan.git, "refs/tags/"); err != nil {
+		return err
+	}
+	if err := checkTakes(c, merges, tagOf); err != nil {
 		return err
 	}
 	media, err := c.gitMedia(plan.git, "refs/tags/")

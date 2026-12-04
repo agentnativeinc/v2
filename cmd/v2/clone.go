@@ -201,7 +201,13 @@ func runClone(address, dir, from string) error {
 	}
 
 	c := &cloner{l: l, videoID: p.VideoID, dir: part, objects: objectsDir(part), skipped: map[string]bool{}, placed: map[string]string{}}
-	if err := c.rebuild(plan); err != nil {
+	// Only the owner and people added to the video can see whose versions the owner merged, so only
+	// their clones check those merges.
+	var merges []siteVersion
+	if p.Mine || p.Line != nil {
+		merges = slices.DeleteFunc(slices.Clone(plan.git), func(v siteVersion) bool { return p.Line != nil && v.N > p.Line.Fork })
+	}
+	if err := c.rebuild(plan, merges); err != nil {
 		return err
 	}
 	if err := c.remember(); err != nil {
@@ -282,12 +288,10 @@ func askClone(l login, address, from string) (siteProject, error) {
 	return p, nil
 }
 
-// Settings a cloned stranger's project can carry that make an agent or editor run commands (hooks, MCP servers, tasks).
-var commandSettings = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc"}
-
+// runsCommands lists the settings at the top of dir that make an agent or editor run commands.
 func runsCommands(dir string) []string {
 	var found []string
-	for _, name := range commandSettings {
+	for _, name := range append(settingsNames, ".github/copilot-instructions.md") {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			found = append(found, name)
 		}

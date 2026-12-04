@@ -58,6 +58,7 @@ type blobSource struct {
 type pushBuild struct {
 	dir, objects, tmp, gitDir string
 	fork                      int
+	refs                      string // where merge reads this folder's versions: "" for its tags
 	blobs                     map[string]blobSource
 	noCopy                    map[string]bool     // why a 1080p copy wasn't made, once said
 	code                      map[string]pushFile // by git object, since most text files repeat across versions
@@ -204,11 +205,13 @@ func (b pushBuild) addPreview(src, sum string) (string, error) {
 const maxCodeFiles = 1000
 
 // addCode sends version v's git-tracked files as readable files, because the site can't open a bundle.
-// .v2/ is v2's own bookkeeping.
+// .v2/ is v2's own bookkeeping, but for its config, whose render command an agent runs. A symlink goes as
+// the path it points to, with source "symlink", so the site can show it.
 func (b pushBuild) addCode(v string, entries []treeEntry, assets map[string]asset, pv *pushVersion) error {
 	sent := 0
 	for _, e := range entries {
-		if !strings.HasPrefix(e.mode, "100") || strings.HasPrefix(e.path, ".v2/") {
+		link := e.mode == "120000"
+		if !link && !strings.HasPrefix(e.mode, "100") || strings.HasPrefix(e.path, ".v2/") && e.path != configFile {
 			continue
 		}
 		if _, isAsset := assets[e.path]; isAsset {
@@ -219,14 +222,17 @@ func (b pushBuild) addCode(v string, entries []treeEntry, assets map[string]asse
 			break
 		}
 		sent++
-		f, seen := b.code[e.object]
+		f, seen := b.code[e.mode+e.object]
 		if !seen {
 			data, err := gitx.Run(b.dir, "cat-file", "blob", e.object)
 			if err != nil {
 				return err
 			}
 			f = pushFile{Sha256: b.addData([]byte(data)), Size: int64(len(data)), Source: "code"}
-			b.code[e.object] = f
+			if link {
+				f.Source = "symlink"
+			}
+			b.code[e.mode+e.object] = f
 		}
 		f.Path = e.path
 		pv.Files = append(pv.Files, f)

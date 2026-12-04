@@ -118,8 +118,12 @@ func checkFirstPush(t *testing.T, site *fakeSite) {
 	if codeIn(1)["src/a.txt"] != sum([]byte("x")) || codeIn(1)["README.md"] == "" {
 		t.Fatalf("v2's code: %v", codeIn(1))
 	}
+	// .v2/config.json holds the render command an agent runs, so the site shows it with the code.
+	if codeIn(1)[".v2/config.json"] != sum([]byte(`{"render": "out/final.mp4"}`)) {
+		t.Fatalf("v2's code has no .v2/config.json: %v", codeIn(1))
+	}
 	for path := range codeIn(1) {
-		if strings.HasPrefix(path, ".v2/") || strings.HasPrefix(path, "out/") {
+		if strings.HasPrefix(path, ".v2/") && path != ".v2/config.json" || strings.HasPrefix(path, "out/") {
 			t.Fatalf("%s isn't code", path)
 		}
 	}
