@@ -27,6 +27,10 @@ type mergedFrom struct {
 type readyVersion struct {
 	Commit string `json:"commit"`
 	Bundle string `json:"bundle"`
+	// Proof and ParentProof are proofOf's blobs for the merge and the owner's version it builds on, so the
+	// site can show what the merge changes, and check it is the newest version's files and nothing else.
+	Proof       string `json:"proof,omitempty"`
+	ParentProof string `json:"parentProof,omitempty"`
 	// Bad is set by cli:lines when the site couldn't check the bundle against the commit.
 	Bad any `json:"bad,omitempty"`
 }
@@ -131,7 +135,11 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 		return err
 	}
 	newest.Ready = &readyVersion{Commit: commit, Bundle: b.addData([]byte(bundle))}
-	return nil
+	if newest.Ready.Proof, err = b.proofOf(repo, commit); err != nil {
+		return err
+	}
+	newest.Ready.ParentProof, err = b.proofOf(repo, parent)
+	return err
 }
 
 // readyRepo makes the empty repository merge builds in, borrowing this folder's objects.

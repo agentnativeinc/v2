@@ -141,17 +141,7 @@ func runCatchup(dir string) error {
 	tip := newer[len(newer)-1]
 	tipRef := catchupRefs + tip.tag()
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
-	if err := c.fetchHistory(newer, catchupRefs); err != nil {
-		return err
-	}
-	if err := checkTakes(c, newer, fetchedAs(shared)); err != nil {
-		return err
-	}
-	media, err := c.gitMedia(newer, catchupRefs)
-	if err != nil {
-		return err
-	}
-	if err := c.fetch("media", media); err != nil {
+	if err := stuckOn(c, newer, c.bringIn(newer, catchupRefs, fetchedAs(shared))); err != nil {
 		return err
 	}
 	if here > shared || len(dirty) > 0 {

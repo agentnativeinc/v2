@@ -100,9 +100,10 @@ func (c *cloner) fetchAhead(ahead []siteVersion) error {
 		return err
 	}
 	if err := c.fetchHistory(ahead, mainRefs); err != nil {
-		return err
+		return stuckOn(c, ahead, err)
 	}
 	if err := checkTakes(c, ahead, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
+		err = stuckOn(c, ahead, err)
 		for _, v := range ahead {
 			if !slices.Contains(strings.Fields(had), mainRefs+v.tag()) {
 				_, _ = gitx.Run(c.dir, "update-ref", "-d", mainRefs+v.tag())

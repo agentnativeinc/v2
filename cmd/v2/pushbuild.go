@@ -3,6 +3,7 @@ package main
 // What a push sends: each version's payload, and every blob the payloads name.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,9 @@ type pushFile struct {
 	Sha256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	Source string `json:"source"`
+	// ID is, on someone's own version of another's video, a text file's git object, which the site
+	// matches with the version's tree before it shows the file.
+	ID string `json:"id,omitempty"`
 }
 
 type pushVersion struct {
@@ -45,6 +49,9 @@ type pushVersion struct {
 	Base int `json:"base,omitempty"`
 	// Ready is, on the newest of someone's own versions, the owner's version a merge of it makes.
 	Ready *readyVersion `json:"ready,omitempty"`
+	// Proof is, on someone's own versions, the blob of proofOf: what the site checks the version's files
+	// with, since it runs no git.
+	Proof string `json:"proof,omitempty"`
 }
 
 // blobSource is where a blob's bytes are: a file on disk (store objects, posters) or git output (bundles).
@@ -119,6 +126,9 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	}
 	if b.fork > 0 {
 		pv.Base = b.fork
+		if pv.Proof, err = b.proofOf(b.dir, v); err != nil {
+			return pushVersion{}, err
+		}
 	}
 	if pv.Prompts == nil {
 		pv.Prompts = []string{}
@@ -130,7 +140,7 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 		if !store.Has(b.objects, a.Sha256) {
 			return pushVersion{}, fmt.Errorf("%s: %s is missing from .v2/objects", v, path)
 		}
-		pv.Files = append(pv.Files, pushFile{path, a.Sha256, a.Size, a.Source})
+		pv.Files = append(pv.Files, pushFile{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
 		if err := b.addFile(a.Sha256, store.Path(b.objects, a.Sha256)); err != nil {
 			return pushVersion{}, err
 		}
@@ -201,7 +211,8 @@ func (b pushBuild) addPreview(src, sum string) (string, error) {
 }
 
 // maxCodeFiles keeps a repo with a committed vendor folder from breaking its video page, which reads
-// every listed file. All the code is still in the version's bundle.
+// every listed file. All the code is still in the version's bundle, and every file that can run commands
+// goes up whatever the count, so the review can show it.
 const maxCodeFiles = 1000
 
 // addCode sends version v's git-tracked files as readable files, because the site can't open a bundle.
@@ -217,11 +228,14 @@ func (b pushBuild) addCode(v string, entries []treeEntry, assets map[string]asse
 		if _, isAsset := assets[e.path]; isAsset {
 			continue
 		}
-		if sent == maxCodeFiles {
-			fmt.Printf("%s has over %d text files; the site lists the first %d\n", v, maxCodeFiles, maxCodeFiles)
-			break
+		if !link && runsHow(e.path) == "" {
+			if sent == maxCodeFiles {
+				fmt.Printf("%s has over %d text files; the site shows the first %d, and every file that can run commands\n", v, maxCodeFiles, maxCodeFiles)
+			}
+			if sent++; sent > maxCodeFiles {
+				continue
+			}
 		}
-		sent++
 		f, seen := b.code[e.mode+e.object]
 		if !seen {
 			data, err := gitx.Run(b.dir, "cat-file", "blob", e.object)
@@ -232,10 +246,48 @@ func (b pushBuild) addCode(v string, entries []treeEntry, assets map[string]asse
 			if link {
 				f.Source = "symlink"
 			}
+			if b.fork > 0 {
+				f.ID = e.object
+			}
 			b.code[e.mode+e.object] = f
 		}
 		f.Path = e.path
 		pv.Files = append(pv.Files, f)
 	}
 	return nil
+}
+
+// proof is what v2.video checks a version with, since it runs no git: the commit as git stores it, every
+// file in its tree as {mode, git object, path}, and the text of the files the site reads (.v2's records and
+// where each symlink points). The site hashes them the way git does, so they must match the commit.
+type proof struct {
+	Commit string            `json:"commit"`
+	Tree   [][3]string       `json:"tree"`
+	Files  map[string]string `json:"files"`
+}
+
+// proofOf adds the proof of commit rev in the repository at dir, and returns its blob.
+func (b pushBuild) proofOf(dir, rev string) (string, error) {
+	raw, err := gitx.Run(dir, "cat-file", "commit", rev)
+	if err != nil {
+		return "", err
+	}
+	entries, err := lsTree(dir, rev)
+	if err != nil {
+		return "", err
+	}
+	p := proof{Commit: raw, Tree: [][3]string{}, Files: map[string]string{}}
+	for _, e := range entries {
+		p.Tree = append(p.Tree, [3]string{e.mode, e.object, e.path})
+		if e.mode == "120000" || e.path == commitFile || e.path == assetsFile {
+			if p.Files[e.path], err = gitx.Run(dir, "cat-file", "blob", e.object); err != nil {
+				return "", err
+			}
+		}
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return b.addData(data), nil
 }

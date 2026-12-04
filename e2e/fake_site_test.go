@@ -452,9 +452,9 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	for _, ver := range args["versions"].([]any) {
 		ver := ver.(map[string]any)
-		hashes := []any{ver["bundle"], ver["poster"], ver["preview"]}
+		hashes := []any{ver["bundle"], ver["poster"], ver["preview"], ver["proof"]}
 		if ready, ok := ver["ready"].(map[string]any); ok {
-			hashes = append(hashes, ready["bundle"])
+			hashes = append(hashes, ready["bundle"], ready["proof"], ready["parentProof"])
 		}
 		for _, file := range ver["files"].([]any) {
 			hashes = append(hashes, file.(map[string]any)["sha256"])
@@ -597,6 +597,12 @@ func (f *fakeSite) merge(user string, n float64) (map[string]any, string) {
 	delete(merged, "base")
 	f.takes = append(f.takes, map[string]any{"lineN": n, "mainN": head + 1, "commit": ready["commit"], "version": merged})
 	return map[string]any{"n": head + 1, "already": false, "url": "/v/demo"}, ""
+}
+
+// undoMerge does what the owner's Undo merge on the site does: the newest version, merged from the
+// line, is gone again, and the line's version can be merged again.
+func (f *fakeSite) undoMerge() {
+	f.takes = f.takes[:len(f.takes)-1]
 }
 
 // lastOf is the last of a list of versions, as a test or a push wrote it.
