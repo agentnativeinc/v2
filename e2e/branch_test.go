@@ -243,7 +243,7 @@ func TestMergeLeavesABranchOnTheSiteAlone(t *testing.T) {
 	if page := get(t, serveDiff(t, dir)+"api/versions", "", 200); !strings.Contains(page, `"message":"two"`) || strings.Contains(page, `"message":"one"`) {
 		t.Fatalf("versions page on a branch: %s", page)
 	}
-	refused(t, dir, []string{"push"}, "on shared", "pushes only main")
+	refused(t, dir, []string{"push"}, "nothing pushed: shared goes on the video's page, and main isn't on v2.video yet")
 	refused(t, dir, []string{"merge", "shared"}, "on shared", "v2 switch main")
 	mustRun(t, dir, nil, "switch", "main")
 	if out := mustRun(t, dir, nil, "switch", "main"); out != "already on main\n" {

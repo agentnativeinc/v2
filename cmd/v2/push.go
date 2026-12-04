@@ -4,7 +4,7 @@ package main
 // keyed by sha256.
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -19,20 +19,23 @@ import (
 
 var heading = regexp.MustCompile(`(?m)^#\s+(.+)$`)
 
-// runPush uploads every saved version, then files the video in the folder called *folder when it isn't nil.
+// runPush uploads every saved version of the branch the folder is on, then files the video in the
+// folder called *folder when it isn't nil.
 func runPush(dir string, folder *string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
 	}
-	if err := refuseFrom(dir, "pushed"); err != nil {
+	branch := currentBranch(dir)
+	if err := refuseMain(dir, "pushed"); err != nil {
 		return err
-	}
-	if on := currentBranch(dir); on != "main" {
-		return fmt.Errorf("nothing pushed: this folder is on %s, and v2 pushes only main for now; run `v2 switch main` to push main", on)
 	}
 	if err := refuseBehind(dir, "pushed", "push"); err != nil {
 		return err
+	}
+	videoID := gitx.Config(dir, "v2.video")
+	if branch != "main" && videoID == "" {
+		return fmt.Errorf("nothing pushed: %s goes on the video's page, and main isn't on v2.video yet. Run `v2 switch main` and `v2 push`, then switch back and push %s", branch, branch)
 	}
 	l, err := readLogin()
 	if err != nil {
@@ -43,7 +46,7 @@ func runPush(dir string, folder *string) error {
 		return err
 	}
 	if len(versions) == 0 {
-		return errors.New("nothing to push; save a version first")
+		return fmt.Errorf("nothing to push; save a version on %s first", branch)
 	}
 	tmp, err := os.MkdirTemp("", "v2push")
 	if err != nil {
@@ -56,27 +59,12 @@ func runPush(dir string, folder *string) error {
 	}
 	gitDir = strings.TrimSpace(gitDir)
 
-	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, fork: lineFork(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}, stored: map[int]string{}}
-	videoID := gitx.Config(dir, "v2.video")
-	lines, err := b.findStored(l, videoID, versions)
+	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, refs: versionRefs(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}, stored: map[int]string{}}
+	if branch != "main" {
+		b.branch = branch
+	}
+	payload, fork, err := b.payload(l, videoID, versions)
 	if err != nil {
-		return err
-	}
-	var payload []pushVersion
-	prev := ""
-	if b.fork > 0 { // the first of someone's own versions builds on the owner's version they started from
-		prev = mainRefs + tagOf(b.fork)
-	}
-	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
-	for _, v := range versions {
-		pv, err := b.version(v, prev)
-		if err != nil {
-			return err
-		}
-		payload = append(payload, pv)
-		prev = v
-	}
-	if err := b.addReady(l, videoID, lines, payload); err != nil {
 		return err
 	}
 	forkOf := gitx.Config(dir, "v2.forkOf")
@@ -84,11 +72,12 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
-	// In a folder cloned by someone added to the video, the versions after fork are their own and go to
-	// their own line on it. Their files are counted as the owner's, so storage calls name the video.
+	// A branch's files are counted as the video owner's, so storage calls name the video.
 	ownerFiles := ""
-	if b.fork > 0 {
-		args["line"] = map[string]any{"fork": b.fork}
+	if b.branch != "" {
+		if err := b.addBranch(l, videoID, fork, payload, args); err != nil {
+			return err
+		}
 		ownerFiles = videoID
 	}
 	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf, ownerFiles)
@@ -115,14 +104,13 @@ func runPush(dir string, folder *string) error {
 	if err := l.call("mutation", "cli:push", args, &out); err != nil {
 		return err
 	}
-	// Kept in .git/config: never part of a version, so restoring one can't lose it.
-	if _, err := gitx.Run(dir, "config", "v2.video", out.VideoID); err != nil {
+	if err := rememberPush(dir, out.VideoID, branch); err != nil {
 		return err
 	}
 	if err := sendSiteResolves(dir, l, out.VideoID); err != nil {
 		return fmt.Errorf("pushed, but the fixed comments are still open on the site, the next push retries them: %w", err)
 	}
-	sayPushed(l.Site+out.URL, out.Pushed, b.fork)
+	sayPushed(l.Site+out.URL, out.Pushed, branch)
 	if folder == nil {
 		return nil
 	}
@@ -132,24 +120,71 @@ func runPush(dir string, folder *string) error {
 	return nil
 }
 
-// sayPushed names the versions the site took; in a folder of someone added to the video they are
-// that person's own.
-func sayPushed(link string, pushed []float64, fork int) {
+// payload builds every version to push, and returns it with the main version a branch started from.
+func (b pushBuild) payload(l login, videoID string, versions []string) ([]pushVersion, int, error) {
+	fork := 0
+	prev := ""
+	if b.branch != "" {
+		// A branch's first version builds on main's version it started from.
+		fork, _ = strconv.Atoi(branchConfig(b.dir, b.branch, "fork"))
+		prev = "refs/tags/" + tagOf(fork)
+	}
+	if err := b.findStored(l, videoID, versions); err != nil {
+		return nil, 0, err
+	}
+	var payload []pushVersion
+	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
+	for _, v := range versions {
+		pv, err := b.version(v, prev)
+		if err != nil {
+			return nil, 0, err
+		}
+		payload = append(payload, pv)
+		prev = b.refs + v
+	}
+	return payload, fork, nil
+}
+
+// addBranch names the branch and the main version it started from in args, and adds to the newest
+// version the merge it makes on main.
+func (b pushBuild) addBranch(l login, videoID string, fork int, payload []pushVersion, args map[string]any) error {
+	head, _, err := askHead(context.Background(), l, videoID, "main")
+	if err != nil {
+		return err
+	}
+	if err := b.addReady(head, fork, payload); err != nil {
+		return err
+	}
+	args["branch"] = map[string]any{"name": b.branch, "fork": fork}
+	return nil
+}
+
+// rememberPush keeps the video's id, and that branch is on it, in .git/config: never part of a
+// version, so restoring one can't lose it.
+func rememberPush(dir, videoID, branch string) error {
+	settings := [][2]string{{"v2.video", videoID}}
+	if branch != "main" {
+		settings = append(settings, [2]string{"branch." + branch + ".v2video", "true"})
+	}
+	for _, kv := range settings {
+		if _, err := gitx.Run(dir, "config", kv[0], kv[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sayPushed names the versions the site took, of branch.
+func sayPushed(link string, pushed []float64, branch string) {
 	if len(pushed) == 0 {
 		fmt.Printf("already up to date: %s\n", link)
 		return
 	}
-	first, last := pushed[0], pushed[len(pushed)-1]
-	switch {
-	case fork == 0 && first == last:
-		fmt.Printf("pushed v%g: %s\n", first, link)
-	case fork == 0:
-		fmt.Printf("pushed v%g-v%g: %s\n", first, last, link)
-	case first == last:
-		fmt.Printf("pushed your version %g: %s\n", first, link)
-	default:
-		fmt.Printf("pushed your versions %g-%g: %s\n", first, last, link)
+	first, last := tagOf(int(pushed[0])), tagOf(int(pushed[len(pushed)-1]))
+	if first != last {
+		first += "-" + last
 	}
+	fmt.Printf("pushed %s: %s\n", versionName(branch, first), link)
 }
 
 // pushArgs is cli:push's arguments: the project it updates, or the title of a new one and the

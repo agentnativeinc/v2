@@ -20,10 +20,6 @@ func runLog(dir string) error {
 	if err != nil {
 		return err
 	}
-	by := whose(dir)
-	if by != "" {
-		by = "  (" + by + ")"
-	}
 	refs, branch := versionRefs(dir), currentBranch(dir)
 	// A branch's first version is compared with main's version it started from.
 	start := ""
@@ -38,7 +34,7 @@ func runLog(dir string) error {
 		if i > 0 {
 			prev = refs + versions[i-1]
 		}
-		if err := printVersion(dir, versionName(branch, v), refs+v, prev, by); err != nil {
+		if err := printVersion(dir, versionName(branch, v), refs+v, prev); err != nil {
 			return err
 		}
 	}
@@ -54,40 +50,15 @@ func runLog(dir string) error {
 		}
 		return nil
 	}
-	return printOwners(dir, len(versions) > 0)
-}
-
-// printOwners prints, in the folder of someone added to the video, the owner's versions it holds,
-// newest first, named V1, V2, ... as the owner numbers them. gap says something was printed before.
-func printOwners(dir string, gap bool) error {
-	if lineFork(dir) == 0 {
-		if !gap {
-			fmt.Println("no versions yet; run `v2 save`")
-		}
-		return nil
-	}
-	numbers, err := numbersUnder(dir, mainRefs)
-	if err != nil {
-		return err
-	}
-	for i, n := range slices.Backward(numbers) {
-		if gap || i < len(numbers)-1 {
-			fmt.Println()
-		}
-		prev := ""
-		if i > 0 {
-			prev = mainRefs + tagOf(numbers[i-1])
-		}
-		if err := printVersion(dir, fmt.Sprintf("V%d", n), mainRefs+tagOf(n), prev, "  (the owner's)"); err != nil {
-			return err
-		}
+	if len(versions) == 0 {
+		fmt.Println("no versions yet; run `v2 save`")
 	}
 	return nil
 }
 
 // printVersion prints the version at rev as name, and its media changes since prev ("" for the first
-// version: everything is added). by ends its first line.
-func printVersion(dir, name, rev, prev, by string) error {
+// version: everything is added).
+func printVersion(dir, name, rev, prev string) error {
 	info, err := commitAt(dir, rev)
 	if err != nil {
 		return err
@@ -106,11 +77,9 @@ func printVersion(dir, name, rev, prev, by string) error {
 			return err
 		}
 	}
-	switch {
-	case info.From != nil && info.From.Branch != "":
-		by += fmt.Sprintf("  (from %s v%d)", info.From.Branch, info.From.N)
-	case info.From != nil:
-		by += fmt.Sprintf("  (from %s's v%d)", info.From.By, info.From.N)
+	by := ""
+	if info.From != nil {
+		by = "  (from " + info.From.name() + ")"
 	}
 	fmt.Printf("%s  %s  %s%s\n", name, savedTime(info.SavedAt), info.Message, by)
 	if len(info.Prompts) > 0 {

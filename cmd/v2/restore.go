@@ -25,14 +25,11 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
-	// rev is where v is: a tag, or in the folder of someone added to the video, V<n> is the owner's.
 	rev := versionRefs(dir) + v
-	if owners := strings.Replace(v, "V", mainRefs+"v", 1); lineFork(dir) > 0 && v != owners && refExists(dir, owners) {
-		rev = owners
-	} else if !slices.Contains(versions, v) {
+	if !slices.Contains(versions, v) {
 		return fmt.Errorf("no version %s; run `v2 log` to see versions", v)
 	}
-	if err := refuseFrom(dir, "restored"); err != nil {
+	if err := refuseMain(dir, "restored"); err != nil {
 		return err
 	}
 	if err := refuseCatchup(dir, "restored"); err != nil {
@@ -67,15 +64,6 @@ func runRestore(dir, v string) error {
 	return nil
 }
 
-// refExists says whether ref names a version: a strict vN under refs/v2/main.
-func refExists(dir, ref string) bool {
-	if !versionTag.MatchString(strings.TrimPrefix(ref, mainRefs)) {
-		return false
-	}
-	_, err := gitx.Run(dir, "rev-parse", "-q", "--verify", ref+"^{commit}")
-	return err == nil
-}
-
 // moveTo puts the folder in rev's state exactly, media included. what names the move in its errors,
 // like "restore v1".
 func moveTo(dir, rev, what string) error {
@@ -87,12 +75,15 @@ func moveTo(dir, rev, what string) error {
 	if err != nil {
 		return err
 	}
-	// A render v2.video no longer keeps (it drops the videos of someone's versions the owner merged)
-	// comes back as files only: the old video at its path goes, and the user renders it again.
 	info, err := commitAt(dir, rev)
 	if err != nil {
 		return err
 	}
+	if err := fetchMissing(dir, what, target, info.Render); err != nil {
+		return err
+	}
+	// A render v2.video no longer keeps (it drops the videos of a branch's earlier versions once the
+	// branch is merged) comes back as files only: the old video at its path goes, and the user renders it again.
 	render, gone := target[info.Render]
 	if gone = gone && !store.Has(objectsDir(dir), render.Sha256); gone {
 		delete(target, info.Render)

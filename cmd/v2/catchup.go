@@ -37,42 +37,48 @@ func newestHere(dir string) (int, error) {
 	return strconv.Atoi(strings.TrimPrefix(versions[len(versions)-1], "v"))
 }
 
-// refuseBehind fails a command that would add to this folder's versions when the video on v2.video
-// has a newer one. done and again finish its message ("saved", "save"). Only the owner's folder of a
-// pushed video asks, and a site that doesn't answer within headWait lets the command go on.
+// refuseBehind fails a command that would add to the versions of the branch the folder is on when that
+// branch on v2.video has a newer one, or was merged and is closed. done and again finish its message
+// ("saved", "save"). Only a folder of a pushed video asks, and a site that doesn't answer within
+// headWait lets the command go on.
 func refuseBehind(dir, done, again string) error {
 	videoID := gitx.Config(dir, "v2.video")
-	if videoID == "" || lineFork(dir) > 0 || currentBranch(dir) != "main" {
+	if videoID == "" {
 		return nil
 	}
 	l, err := readLogin()
 	if err != nil { // signed out: no check
 		return nil
 	}
+	branch := currentBranch(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), headWait)
 	defer cancel()
-	var head struct {
-		N      whole
-		Commit string
-	}
-	if err := l.callCtx(ctx, "query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil { // offline, or a site without cli:head
+	head, ok, err := askHead(ctx, l, videoID, branch)
+	if err != nil || !ok { // offline, a site without cli:head, or a branch not on v2.video yet
 		return nil
 	}
-	here, err := newestHere(dir)
+	if head.MergedAs > 0 {
+		return fmt.Errorf("nothing %s: %s was merged into main as V%d, so it's closed. Run `v2 sync` to move this folder to main with your work, then make a new branch for it: `v2 branch <name>`", done, branch, int(head.MergedAs))
+	}
+	refs := versionRefs(dir)
+	here, err := newestOn(dir, refs)
 	if err != nil {
 		return err
 	}
-	// The site's VN is this folder's own vN, or else the site has a VN this folder doesn't: one merged
-	// on the site after vN was saved here and not pushed.
-	if n := int(head.N); n <= here && (n == 0 || head.Commit == "" || sameCommit(dir, n, head.Commit)) {
+	// The site's newest is this folder's own, or else the site has one this folder doesn't: merged or
+	// pushed from another folder after this folder's was saved and not pushed.
+	if n := int(head.N); n <= here && (n == 0 || head.Commit == "" || sameCommit(dir, refs, n, head.Commit)) {
 		return nil
+	}
+	if branch != "main" {
+		return fmt.Errorf("nothing %s: %s has a newer version on v2.video (v%d, %s) that this folder doesn't have. Run `v2 sync` to bring it in, then `v2 %s` again", done, branch, int(head.N), head.By, again)
 	}
 	return fmt.Errorf("nothing %s: this video has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 catchup` to bring it in, then `v2 %s` again", done, int(head.N), again)
 }
 
-// sameCommit says whether this folder's version n is commit.
-func sameCommit(dir string, n int, commit string) bool {
-	mine, err := gitx.Run(dir, "rev-parse", "-q", "--verify", tagOf(n)+"^{commit}")
+// sameCommit says whether this folder's version n, under refs, is commit.
+func sameCommit(dir, refs string, n int, commit string) bool {
+	mine, err := gitx.Run(dir, "rev-parse", "-q", "--verify", refs+tagOf(n)+"^{commit}")
 	return err == nil && strings.TrimSpace(mine) == commit
 }
 
@@ -91,19 +97,13 @@ func runCatchup(dir string) error {
 	if on := currentBranch(dir); on != "main" {
 		return fmt.Errorf("nothing changed: this folder is on %s, and v2 catchup brings in main's newer versions on main only; run `v2 switch main` first", on)
 	}
-	if from := gitx.Config(dir, "v2.from"); from != "" {
-		return fmt.Errorf("nothing changed: this folder holds %s's versions to watch and read, and v2 catchup works only in your own folder of the video. For %s's newer versions, clone them again into a new folder with `v2 clone <video> --from %s`", from, from, from)
-	}
 	l, err := readLogin()
 	if err != nil {
 		return err
 	}
 	var p siteProject
-	if err := l.call("query", "cli:clone", l.authed(map[string]any{"videoId": videoID, "lines": true}), &p); err != nil {
+	if err := l.call("query", "cli:clone", l.authed(map[string]any{"videoId": videoID, "branches": true}), &p); err != nil {
 		return err
-	}
-	if fork := lineFork(dir); fork > 0 {
-		return catchupLine(dir, l, p, fork)
 	}
 	// Checked like a clone's, since its hashes become paths in .v2/objects.
 	plan, err := planClone(p)
@@ -156,16 +156,13 @@ func runCatchup(dir string) error {
 	return nil
 }
 
-// whoseMerges names, of the versions catch-up brought in, each one merged from someone's own versions,
-// since they may not all be the same person's: " (V3 is Alice's version, merged on v2.video)".
+// whoseMerges names, of the versions catch-up brought in, each one merged from a branch: " (V3 is
+// new-intro v2, merged on v2.video)".
 func whoseMerges(dir string, newer []siteVersion) string {
 	var merged []string
 	for _, v := range newer {
 		if info, err := commitAt(dir, v.tag()); err == nil && info.From != nil {
-			merged = append(merged, fmt.Sprintf("V%d is %s's version", v.N, info.From.By))
-			if len(newer) == 1 {
-				merged[0] = info.From.By + "'s version"
-			}
+			merged = append(merged, fmt.Sprintf("V%d is %s", v.N, info.From.name()))
 		}
 	}
 	if len(merged) == 0 {
@@ -189,7 +186,7 @@ func fetchedAs(shared int) func(n int) string {
 // folder's versions after it were saved here and never pushed.
 func sharedWith(dir string, site []siteVersion, here int) int {
 	for _, v := range slices.Backward(site) {
-		if n := int(v.N); n <= here && (v.Commit == "" || sameCommit(dir, n, v.Commit)) {
+		if n := int(v.N); n <= here && (v.Commit == "" || sameCommit(dir, "refs/tags/", n, v.Commit)) {
 			return n
 		}
 	}
@@ -238,13 +235,7 @@ func moveToSite(dir string, newer []siteVersion, names string) error {
 // collaborator's catch-up does, and the next save is the version after the site's newest.
 func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) error {
 	tip := newer[len(newer)-1]
-	// In the folder of someone added to the video, the site's newer versions are their own, pushed from
-	// another of their folders.
 	names, said, theirs, side := span(newer), "brought in "+span(newer)+" from v2.video's versions", ownerSide+"'s "+span(newer), ownerSide
-	if lineFork(dir) > 0 {
-		names = ownSpan(newer)
-		said, theirs, side = "brought in "+names+", pushed from another of your folders", names+" pushed from another of your folders", "your other folder"
-	}
 	st, err := startOwn(dir, shared, here, newer, dirty)
 	if err != nil {
 		return err
@@ -286,7 +277,7 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", names, tip.tag(), tip.tag())
 		return st.done(dir)
 	}
-	err = combine(dir, st.Start, tip.Commit, said, theirs, side, nil)
+	err = combine(dir, st.Start, tip.Commit, said, theirs, side)
 	if !merging(dir) && !holds(dir, "HEAD", tip.Commit) {
 		return fail(err)
 	}
@@ -525,8 +516,8 @@ func carriedPrompts(dir string) ([]string, error) {
 		return nil, nil
 	}
 	// The commits that saved a version and have no tag now; the unsaved work catch-up committed
-	// leaves commit.json alone. The owner's versions in a collaborator's folder aren't tags.
-	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--glob="+mainRefs+"*", "--", commitFile)
+	// leaves commit.json alone.
+	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--", commitFile)
 	if err != nil {
 		return nil, err
 	}

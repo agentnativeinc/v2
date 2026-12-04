@@ -17,8 +17,8 @@ import (
 	"github.com/agentnativeinc/v2/internal/walk"
 )
 
-// rebuild makes the folder from plan, after checking that each of merges the owner merged from someone's
-// versions on v2.video is what `v2 take` reviewed.
+// rebuild makes the folder from plan, after checking that each of merges that was merged from a branch
+// on v2.video is that branch's newest version, as `v2 merge` reviews it.
 func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 	if _, err := gitx.Run(c.dir, "init", "-q"); err != nil {
 		return err
@@ -34,10 +34,10 @@ func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 	}
 
 	tip := plan.git[len(plan.git)-1].tag()
-	if err := c.fetchHistory(plan.git, "refs/tags/"); err != nil {
+	if err := c.fetchHistory(plan.git, "refs/tags/", "refs/tags/"); err != nil {
 		return stuckOn(c, plan.git, err)
 	}
-	if err := checkTakes(c, merges, tagOf); err != nil {
+	if err := checkMerges(c, merges, tagOf); err != nil {
 		return stuckOn(c, plan.git, err)
 	}
 	media, err := c.gitMedia(plan.git, "refs/tags/")
@@ -77,57 +77,6 @@ func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 	return c.replay(plan, info.Render)
 }
 
-// ownLine finishes the clone of someone added to the video: the owner's versions, rebuilt as tags, move
-// under mainRefs, and the person's own versions become the folder's tags, with the folder on the newest.
-func (c *cloner) ownLine(plan clonePlan) error {
-	owners, err := listVersions(c.dir)
-	if err != nil {
-		return err
-	}
-	for _, v := range owners {
-		if _, err := gitx.Run(c.dir, "update-ref", mainRefs+v, "refs/tags/"+v); err != nil {
-			return err
-		}
-		if _, err := gitx.Run(c.dir, "tag", "-d", v); err != nil {
-			return err
-		}
-	}
-	if len(plan.own) == 0 {
-		return nil
-	}
-	if err := c.fetchHistory(plan.own, "refs/tags/"); err != nil {
-		return err
-	}
-	media, err := c.gitMedia(plan.own, "refs/tags/")
-	if err != nil {
-		return err
-	}
-	if err := c.fetch("media", media); err != nil {
-		return err
-	}
-	tip := plan.own[len(plan.own)-1].tag()
-	// The owner's versions after the fork that the person's versions hold, brought in by catchup or
-	// merged from theirs, go under mainRefs too, as catchup keeps them: push builds on them.
-	var held []siteVersion
-	for _, v := range plan.ahead {
-		if v.Commit != "" && holds(c.dir, tip, v.Commit) {
-			if _, err := gitx.Run(c.dir, "update-ref", mainRefs+v.tag(), v.Commit); err != nil {
-				return err
-			}
-			held = append(held, v)
-		}
-	}
-	// Those the owner merged from someone's versions are checked as the owner's catch-up checks them.
-	if err := checkTakes(c, held, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
-		return err
-	}
-	if err := moveTo(c.dir, tip, "clone"); err != nil {
-		return err
-	}
-	_, err = gitx.Run(c.dir, "reset", "-q", tip)
-	return err
-}
-
 // checkout is reset --hard, except for the Mac's ._ files an old version tracks: they stay in git
 // marked skip-worktree, so git never writes them, and ignores the Mac's own on an exFAT drive.
 func checkout(dir, tip string) error {
@@ -156,13 +105,13 @@ func checkout(dir, tip string) error {
 	return nil
 }
 
-// bringIn fetches versions as into+tag, checks those merged from someone's versions (fetched as ref(n)),
+// bringIn fetches main's versions as into+tag, checks those merged from a branch (fetched as ref(n)),
 // and fetches their media.
 func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) string) error {
-	if err := c.fetchHistory(versions, into); err != nil {
+	if err := c.fetchHistory(versions, "refs/tags/", into); err != nil {
 		return err
 	}
-	if err := checkTakes(c, versions, ref); err != nil {
+	if err := checkMerges(c, versions, ref); err != nil {
 		return err
 	}
 	media, err := c.gitMedia(versions, into)
@@ -172,31 +121,29 @@ func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) st
 	return c.fetch("media", media)
 }
 
-// stuckOn adds to err, from bringing in versions, that the video's owner can undo the newest of them on
-// v2.video when it was merged there from someone's versions: a merge this v2 can't bring in would
+// stuckOn adds to err, from bringing in main's versions, that the video's owner can undo the newest of
+// them on v2.video when it was merged there from a branch: a merge this v2 can't bring in would
 // otherwise keep every folder of the video from going on.
 func stuckOn(c *cloner, versions []siteVersion, err error) error {
 	if err == nil || len(versions) == 0 {
 		return err
 	}
 	newest := versions[len(versions)-1].N
-	var lines []siteLine
-	if c.l.call("query", "cli:lines", c.l.authed(map[string]any{"videoId": c.videoID}), &lines) != nil {
+	var branches []branchSummary
+	if c.l.call("query", "cli:branches", c.l.authed(map[string]any{"videoId": c.videoID}), &branches) != nil {
 		return err
 	}
-	for _, line := range lines {
-		for _, t := range line.Takes {
-			if t.MainN == newest {
-				return fmt.Errorf("%w\nV%d was merged on v2.video from %s's versions. If this fails the same way again, the video's owner can undo that merge on V%d's page on v2.video, then run this again", err, int(newest), line.By, int(newest))
-			}
+	for _, b := range branches {
+		if b.MergedAs == newest {
+			return fmt.Errorf("%w\nV%d was merged on v2.video from the branch %s. If this fails the same way again, the video's owner can undo that merge on V%d's page on v2.video, then run this again", err, int(newest), b.Name, int(newest))
 		}
 	}
 	return err
 }
 
-// fetchHistory brings each git version's commits in from its bundle as the ref into+tag, and checks
-// what they hold.
-func (c *cloner) fetchHistory(versions []siteVersion, into string) error {
+// fetchHistory brings each git version's commits in from its bundle, where they are the ref from+tag,
+// as the ref into+tag, and checks what they hold.
+func (c *cloner) fetchHistory(versions []siteVersion, from, into string) error {
 	needs := make([]need, 0, len(versions))
 	for _, v := range versions {
 		needs = append(needs, need{sum: v.Bundle, path: fmt.Sprintf("V%d's history", v.N), must: true})
@@ -207,9 +154,9 @@ func (c *cloner) fetchHistory(versions []siteVersion, into string) error {
 	for _, v := range versions {
 		ref := into + v.tag()
 		// --no-tags: git would also copy the bundle's tag as a tag, before the folder is on it. "+": a
-		// later review of someone's versions fetches another merge into the same ref; the commit is
-		// checked below either way.
-		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "+refs/tags/"+v.tag()+":"+ref); err != nil {
+		// later review of a branch fetches another merge into the same ref; the commit is checked below
+		// either way.
+		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "+"+from+v.tag()+":"+ref); err != nil {
 			return fmt.Errorf("V%d: %w", v.N, err)
 		}
 		got, err := gitx.Run(c.dir, "rev-parse", ref+"^{commit}")

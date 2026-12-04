@@ -17,28 +17,13 @@ func folderState(t *testing.T, dir string) string {
 	return fmt.Sprint(git(t, dir, "for-each-ref"), git(t, dir, "rev-parse", "HEAD"), git(t, dir, "status", "--porcelain", "--untracked-files=all"), snapshot(t, dir))
 }
 
-// readyOf is the ready version the fake site's last push sent with version n, or nil.
-func readyOf(t *testing.T, site *fakeSite, n float64) map[string]any {
-	t.Helper()
-	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
-		if v := v.(map[string]any); v["n"] == n {
-			ready, _ := v["ready"].(map[string]any)
-			return ready
-		}
-	}
-	t.Fatalf("the last push has no V%g", n)
-	return nil
-}
-
-// A push from the folder of someone added to the video also carries the owner's next version as a
-// merge of their newest would make it: their files on the owner's version the line started from,
-// with all their prompts and change-log lines. Building it leaves their folder untouched, and the owner's
-// folder, which has none of their versions, takes it from its bundle the way clone does.
-func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
-	site, env := cloneSite(t)
-	owner, _, _ := pushedProject(t, env)
-	dir := filepath.Join(t.TempDir(), "demo")
-	addedClone(t, site, env, dir)
+// A push of a branch also carries main's next version as a merge of its newest would make it: the
+// newest's files on main's version the branch holds, with the prompts and change-log lines of all its
+// versions. Building it leaves the folder untouched, and the owner's folder, which has none of the
+// branch's versions, takes it from its bundle the way clone does.
+func TestBranchPushCarriesTheMergedVersion(t *testing.T) {
+	site, _, owner, env, dir := sharedVideo(t)
+	mustRun(t, dir, env, "branch", "new-intro")
 	put(t, dir, "src/edit.txt", "mine")
 	put(t, dir, "scripts/render.sh", "#!/bin/sh\necho render\n")
 	must(t, os.Chmod(filepath.Join(dir, "scripts/render.sh"), 0o755))
@@ -53,11 +38,11 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 		t.Fatalf("push changed the folder:\n%s\nwas:\n%s", after, before)
 	}
 	if readyOf(t, site, 1) != nil {
-		t.Fatal("their v1 carries a merged version; only the newest of the added person's does")
+		t.Fatal("new-intro v1 carries a merged version; only the branch's newest does")
 	}
 	ready := readyOf(t, site, 2)
 	if ready == nil || site.uploads[ready["bundle"].(string)] == nil {
-		t.Fatalf("their v2 carries no merged version, or its bundle wasn't uploaded: %v", ready)
+		t.Fatalf("new-intro v2 carries no merged version, or its bundle wasn't uploaded: %v", ready)
 	}
 
 	bundle := filepath.Join(t.TempDir(), "ready.bundle")
@@ -72,22 +57,23 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 	tree := func(dir, rev string) []string {
 		return slices.DeleteFunc(strings.Split(git(t, dir, "ls-tree", "-r", rev), "\n"), func(l string) bool { return strings.HasSuffix(l, "\t.v2/commit.json") })
 	}
-	if got, want := tree(owner, "v3"), tree(dir, "v2"); !slices.Equal(got, want) {
-		t.Fatalf("the merged version's files differ from the added person's newest beyond .v2/commit.json:\n%v\nwant\n%v", got, want)
+	if got, want := tree(owner, "v3"), tree(dir, intro+"v2"); !slices.Equal(got, want) {
+		t.Fatalf("the merged version's files differ from the branch's newest beyond .v2/commit.json:\n%v\nwant\n%v", got, want)
 	}
 	var info struct {
 		Version string           `json:"version"`
 		Message string           `json:"message"`
 		Prompts []string         `json:"prompts"`
 		Changes []map[string]any `json:"changes"`
-		From    struct {
-			By string `json:"by"`
-			N  int    `json:"n"`
-		} `json:"from"`
 	}
-	must(t, json.Unmarshal([]byte(git(t, owner, "show", "v3:.v2/commit.json")), &info))
-	if info.Version != "v3" || info.Message != "my ending, shorter" || !slices.Equal(info.Prompts, []string{"end on the product shot", "cut two seconds"}) || len(info.Changes) != 1 || info.Changes[0]["text"] != "shorter ending" || info.From.By != "Alice" || info.From.N != 2 {
+	record := git(t, owner, "show", "v3:.v2/commit.json")
+	must(t, json.Unmarshal([]byte(record), &info))
+	if info.Version != "v3" || info.Message != "my ending, shorter" || !slices.Equal(info.Prompts, []string{"end on the product shot", "cut two seconds"}) || len(info.Changes) != 1 || info.Changes[0]["text"] != "shorter ending" {
 		t.Fatalf("the merged version's commit.json: %+v", info)
+	}
+	// The site checks the record as it writes it: from is {n, branch}, in that order.
+	if !strings.Contains(record, "\"from\": {\n    \"n\": 2,\n    \"branch\": \"new-intro\"\n  }") {
+		t.Fatalf("the merged version's from:\n%s", record)
 	}
 
 	// A release binary reads a merged version's commit.json, which has a field it doesn't know.
@@ -105,75 +91,62 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 	}
 }
 
-// After the owner merges someone's version, their next versions hold that merge: they say so (base),
-// and the next merge builds on it with only the prompts since. Its bundle then needs only what the
-// owner's folder took from the first merge.
-func TestAddedPersonBuildsOnTheirMergedVersion(t *testing.T) {
-	site, env := cloneSite(t)
-	owner, _, _ := pushedProject(t, env)
-	dir := filepath.Join(t.TempDir(), "demo")
-	addedClone(t, site, env, dir)
+// A push of a branch that doesn't hold main's newest on v2.video carries no merge, and says to sync;
+// a branch made from the merged main builds its merge on it, with only its own prompts.
+func TestBranchBuildsOnTheMergedVersion(t *testing.T) {
+	site, alice, owner, env, dir := sharedVideo(t)
+	mustRun(t, dir, env, "branch", "new-intro")
 	for _, text := range []string{"mine", "mine, shorter"} {
 		put(t, dir, "src/edit.txt", text)
 		save(t, dir, "-m", text, "--prompt", text, "--change", text)
 	}
 	mustRun(t, dir, env, "push")
-	first := readyOf(t, site, 2)
-	site.takes = []map[string]any{{"lineN": 2.0, "mainN": 3.0, "commit": first["commit"]}}
-	fetch := func(ready map[string]any, tag string) {
-		t.Helper()
-		bundle := filepath.Join(t.TempDir(), "ready.bundle")
-		must(t, os.WriteFile(bundle, site.uploads[ready["bundle"].(string)], 0o644))
-		git(t, owner, "fetch", "-q", bundle, "refs/tags/"+tag+":refs/tags/"+tag)
-	}
-	fetch(first, "v3")
+	first := mergeOnSite(t, site, "new-intro")
+	mustRun(t, owner, alice, "catchup")
 
-	put(t, dir, "src/edit.txt", "mine, after the merge")
-	save(t, dir, "-m", "after the merge", "--prompt", "add a title", "--change", "a title")
+	mustRun(t, dir, env, "switch", "main")
+	mustRun(t, dir, env, "branch", "titles")
+	put(t, dir, "src/titles.txt", "a title")
+	save(t, dir, "-m", "a title", "--prompt", "add a title", "--change", "a title")
+	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "main has a newer version on v2.video (V3) that titles doesn't hold yet, so it can't be merged: run `v2 sync`") || readyOf(t, site, 1) != nil {
+		t.Fatalf("a push behind main sent a merge, or didn't say to sync: %s", out)
+	}
+	mustRun(t, dir, env, "switch", "main")
+	mustRun(t, dir, env, "catchup")
+	mustRun(t, dir, env, "branch", "titles-two")
+	put(t, dir, "src/titles.txt", "a title")
+	save(t, dir, "-m", "a title", "--prompt", "add a title", "--change", "a title")
 	mustRun(t, dir, env, "push")
-	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
-		v := v.(map[string]any)
-		if want := map[float64]any{1: 2.0, 2: 2.0, 3: 3.0}[v["n"].(float64)]; v["base"] != want {
-			t.Fatalf("V%v holds the owner's V%v, want V%v", v["n"], v["base"], want)
-		}
+	if v := site.branchPushes[len(site.branchPushes)-1]["versions"].([]any)[0].(map[string]any); v["base"] != 3.0 {
+		t.Fatalf("titles-two v1 holds main's V%v, want V3", v["base"])
 	}
-	next := readyOf(t, site, 3)
+	next := readyOf(t, site, 1)
 	if next == nil {
-		t.Fatal("their v3 carries no merged version")
+		t.Fatal("titles-two v1 carries no merged version")
 	}
-	fetch(next, "v4")
-	if parents := git(t, owner, "rev-list", "--parents", "-n1", "v4"); parents != next["commit"].(string)+" "+first["commit"].(string)+"\n" {
-		t.Fatalf("the second merge's parents are %q; want only the first merge, %s", parents, first["commit"])
+	bundle := filepath.Join(t.TempDir(), "ready.bundle")
+	must(t, os.WriteFile(bundle, site.uploads[next["bundle"].(string)], 0o644))
+	git(t, owner, "fetch", "-q", bundle, "refs/tags/v4:refs/tags/v4")
+	if parents := git(t, owner, "rev-list", "--parents", "-n1", "v4"); parents != next["commit"].(string)+" "+first+"\n" {
+		t.Fatalf("the second merge's parents are %q; want only the first merge, %s", parents, first)
 	}
 	var info struct {
 		Version string   `json:"version"`
 		Prompts []string `json:"prompts"`
-		From    struct {
-			N int `json:"n"`
-		} `json:"from"`
 	}
 	must(t, json.Unmarshal([]byte(git(t, owner, "show", "v4:.v2/commit.json")), &info))
-	if info.Version != "v4" || !slices.Equal(info.Prompts, []string{"add a title"}) || info.From.N != 3 {
+	if info.Version != "v4" || !slices.Equal(info.Prompts, []string{"add a title"}) {
 		t.Fatalf("the second merge's commit.json: %+v", info)
-	}
-
-	// A first merge the site holds as another commit than this folder builds can't be built on.
-	site.takes[0]["commit"] = strings.Repeat("0", 40)
-	mustRun(t, dir, env, "push")
-	if readyOf(t, site, 3) != nil {
-		t.Fatal("their v3 carries a merged version built on a first merge the site doesn't have")
 	}
 }
 
-// v2.video can't open a bundle, so an added person's push proves each version's files to it: the commit
-// as git stores it, every file in its tree, and v2's records. A version over the cap on readable files
-// still lists every file there, and a file that can run commands goes up as a readable file wherever it
-// sorts, with its git object, so the review shows it.
-func TestAddedPersonPushProvesEveryFile(t *testing.T) {
-	site, env := cloneSite(t)
-	owner, _, _ := pushedProject(t, env)
-	dir := filepath.Join(t.TempDir(), "demo")
-	addedClone(t, site, env, dir)
+// v2.video can't open a bundle, so a branch's push proves each version's files to it: the commit as git
+// stores it, every file in its tree, and v2's records. A version over the cap on readable files still
+// lists every file there, and a file that can run commands goes up as a readable file wherever it sorts,
+// with its git object, so the review shows it.
+func TestBranchPushProvesEveryFile(t *testing.T) {
+	site, _, owner, env, dir := sharedVideo(t)
+	mustRun(t, dir, env, "branch", "captions")
 	for i := range 1001 {
 		put(t, dir, fmt.Sprintf("src/captions/%04d.txt", i), strconv.Itoa(i))
 	}
@@ -193,7 +166,7 @@ func TestAddedPersonPushProvesEveryFile(t *testing.T) {
 			Ready struct{ Commit, Bundle, Proof, ParentProof string }
 		}
 	}
-	recode(t, site.pushes[len(site.pushes)-1], &push)
+	recode(t, site.branchPushes[len(site.branchPushes)-1], &push)
 	newest := push.Versions[len(push.Versions)-1]
 	captions, sent := 0, map[string]string{}
 	for _, f := range newest.Files {
@@ -208,7 +181,7 @@ func TestAddedPersonPushProvesEveryFile(t *testing.T) {
 			t.Fatalf("%s went up without its git object, or as other bytes: %q", f.Path, f.ID)
 		}
 	}
-	if want := strings.TrimSpace(git(t, dir, "rev-parse", "v1:"+risky)); sent[risky] != want || sent["src/link"] == "" || sent[".v2/config.json"] == "" || captions == 1001 {
+	if want := strings.TrimSpace(git(t, dir, "rev-parse", "refs/v2/branch/captions/v1:"+risky)); sent[risky] != want || sent["src/link"] == "" || sent[".v2/config.json"] == "" || captions == 1001 {
 		t.Fatalf("sent %d of 1001 captions; %s as %q, want %s, and the symlink and config", captions, risky, sent[risky], want)
 	}
 
@@ -241,8 +214,8 @@ func TestAddedPersonPushProvesEveryFile(t *testing.T) {
 			t.Fatalf("%s's proof has %d texts for %d symlinks", rev, len(p.Files), links)
 		}
 	}
-	check(newest.Proof, dir, "v1")
-	if len(git(t, dir, "ls-tree", "-r", "v1")) < 1003*40 || newest.Ready.Proof == "" || newest.Ready.ParentProof == "" {
+	check(newest.Proof, dir, "refs/v2/branch/captions/v1")
+	if len(git(t, dir, "ls-tree", "-r", "refs/v2/branch/captions/v1")) < 1003*40 || newest.Ready.Proof == "" || newest.Ready.ParentProof == "" {
 		t.Fatalf("the merge has no proof, or the tree is short")
 	}
 	bundle := filepath.Join(t.TempDir(), "ready.bundle")

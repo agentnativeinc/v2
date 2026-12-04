@@ -4,6 +4,7 @@ package main
 // every v2 reads; a branch's are refs of their own, so the numbers never meet and older v2s never see them.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -71,17 +72,77 @@ func branchConfig(dir, name, key string) string {
 	return gitx.Config(dir, "branch."+name+".v2"+key)
 }
 
-// startBranches readies the folder for a branch command: its first branch is named main, and a
-// folder of someone's own versions of a video has no branches.
+// startBranches readies the folder for a branch command: its first branch is named main.
 func startBranches(dir string) (string, error) {
 	dir, err := findProject(dir)
 	if err != nil {
 		return "", err
 	}
-	if lineFork(dir) > 0 || gitx.Config(dir, "v2.from") != "" {
-		return "", errors.New("this folder holds someone's own versions of a video, so it has no branches")
-	}
 	return dir, ensureMain(dir)
+}
+
+// branchSummary is a branch on v2.video as cli:branches lists it. MergedAs is main's version it
+// became, 0 while it's open.
+type branchSummary struct {
+	Name     string
+	By       string
+	Fork     whole
+	LatestN  whole
+	Commit   string
+	Pushers  []string
+	Proposal *struct{ By string }
+	MergedAs whole
+}
+
+// siteBranch is one branch on v2.video with its versions, as cli:branch answers: Base is the newest of
+// main's versions its newest holds, and Ready the merge its newest makes.
+type siteBranch struct {
+	branchSummary
+
+	Base     whole
+	Ready    *readyVersion
+	Versions []branchVersion
+}
+
+// branchVersion is a version of a branch on v2.video, with the open comments on it.
+type branchVersion struct {
+	siteVersion
+
+	Base     whole
+	Comments []siteComment
+}
+
+// siteBranches lists the video's branches on v2.video, or nil when this folder isn't on it, nobody is
+// signed in, or the site doesn't answer within headWait: listing works offline.
+func siteBranches(dir string) []branchSummary {
+	videoID := gitx.Config(dir, "v2.video")
+	if videoID == "" {
+		return nil
+	}
+	l, err := readLogin()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), headWait)
+	defer cancel()
+	var branches []branchSummary
+	_ = l.callCtx(ctx, "query", "cli:branches", l.authed(map[string]any{"videoId": videoID}), &branches)
+	return branches
+}
+
+// askBranch is branch name on v2.video, with its versions.
+func askBranch(l login, videoID, name string) (siteBranch, error) {
+	var b siteBranch
+	err := l.call("query", "cli:branch", l.authed(map[string]any{"videoId": videoID, "name": name}), &b)
+	return b, err
+}
+
+// credit names people the way the site credits them: "Sam", "Sam and Priya", "Sam, Priya and Lee".
+func credit(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // newestOn is the newest version number of the branch whose versions are under refs, 0 for none.
@@ -114,6 +175,11 @@ func runBranch(dir string, args []string) error {
 	if on := currentBranch(dir); on != "main" {
 		return fmt.Errorf("nothing made: new branches start from main, and this folder is on %s. Run `v2 switch main` first", on)
 	}
+	for _, b := range siteBranches(dir) {
+		if b.Name == name && b.MergedAs == 0 {
+			return fmt.Errorf("nothing made: there is a branch called %s on v2.video already, by %s; `v2 switch %s` works on it, or give yours another name", name, b.By, name)
+		}
+	}
 	if err := refuseCatchup(dir, "made"); err != nil {
 		return err
 	}
@@ -135,7 +201,8 @@ func runBranch(dir string, args []string) error {
 	return nil
 }
 
-// listBranches prints main and the open branches with their newest versions, * on the one the folder is on.
+// listBranches prints main and the open branches with their newest versions, * on the one the folder is
+// on, then the open branches on v2.video this folder doesn't have.
 func listBranches(dir string) error {
 	out, err := gitx.Run(dir, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/")
 	if err != nil {
@@ -149,6 +216,7 @@ func listBranches(dir string) error {
 	}
 	slices.Sort(names[1:])
 	on := currentBranch(dir)
+	site := siteBranches(dir)
 	for _, name := range names {
 		refs := branchRefs + name + "/"
 		if name == "main" {
@@ -166,9 +234,33 @@ func listBranches(dir string) error {
 		if newest > 0 {
 			shown = tagOf(newest)
 		}
+		if i := slices.IndexFunc(site, func(b branchSummary) bool { return b.Name == name }); i >= 0 {
+			shown += "; " + onSite(site[i])
+		}
 		fmt.Printf("%s%s (%s)\n", mark, name, shown)
 	}
+	var more []branchSummary
+	for _, b := range site {
+		if b.MergedAs == 0 && !slices.Contains(names, b.Name) {
+			more = append(more, b)
+		}
+	}
+	if len(more) > 0 {
+		fmt.Println("\non v2.video, not in this folder yet (`v2 switch <name>` brings one here):")
+		for _, b := range more {
+			fmt.Printf("  %s (%s)\n", b.Name, onSite(b))
+		}
+	}
 	return nil
+}
+
+// onSite says what v2.video has of branch b: "v2.video has v3, by Sam and Priya, proposed".
+func onSite(b branchSummary) string {
+	said := fmt.Sprintf("v2.video has v%d, by %s", int(b.LatestN), credit(b.Pushers))
+	if b.Proposal != nil {
+		said += ", proposed"
+	}
+	return said
 }
 
 // runSwitch puts the folder in branch name's newest state, files and media, and moves onto it.
@@ -182,6 +274,8 @@ func runSwitch(dir, name string) error {
 		return nil
 	}
 	switch {
+	case name != "main" && !hasRef(dir, "refs/heads/"+name) && gitx.Config(dir, "v2.video") != "":
+		return switchToSite(dir, name)
 	case name != "main" && !hasRef(dir, "refs/heads/"+name):
 		return fmt.Errorf("nothing switched: there is no branch %s. `v2 branch` lists them, and `v2 branch %s` makes it from main", name, name)
 	case name != "main" && branchConfig(dir, name, "merged") != "":
@@ -193,6 +287,11 @@ func runSwitch(dir, name string) error {
 	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
 		return err
 	}
+	return moveOnto(dir, name)
+}
+
+// moveOnto puts the folder in branch name's newest state, files and media, and moves onto it.
+func moveOnto(dir, name string) error {
 	if err := moveTo(dir, "refs/heads/"+name, "switch to "+name); err != nil {
 		return err
 	}
@@ -209,6 +308,62 @@ func runSwitch(dir, name string) error {
 	}
 	fmt.Printf("on %s now (%s)\n", name, shown)
 	return nil
+}
+
+// switchToSite brings branch name in from v2.video and moves the folder onto it: every version's
+// history, and the media of its newest only. Restore and diff fetch an older version's when they need it.
+func switchToSite(dir, name string) error {
+	l, err := readLogin()
+	if err != nil {
+		return err
+	}
+	videoID := gitx.Config(dir, "v2.video")
+	b, err := askBranch(l, videoID, name)
+	if err != nil {
+		return fmt.Errorf("nothing switched: %w `v2 branch` lists the branches, and `v2 branch %s` makes it from main", err, name)
+	}
+	fork := int(b.Fork)
+	switch {
+	case b.MergedAs > 0:
+		return fmt.Errorf("nothing switched: %s was merged as main's V%d, so it's closed. For more work, make a new branch from main: `v2 branch <name>`", name, int(b.MergedAs))
+	case !hasRef(dir, "refs/tags/"+tagOf(fork)):
+		return fmt.Errorf("nothing switched: %s starts from main's V%d, which this folder doesn't have yet. Run `v2 sync` on main to bring it in, then switch again", name, fork)
+	}
+	if err := refuseCatchup(dir, "switched"); err != nil {
+		return err
+	}
+	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
+		return err
+	}
+	versions := make([]siteVersion, 0, len(b.Versions))
+	for _, v := range b.Versions {
+		versions = append(versions, v.siteVersion)
+	}
+	if err := checkVersions(name, versions); err != nil {
+		return err
+	}
+	refs := branchRefs + name + "/"
+	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	if err := c.fetchHistory(versions, refs, refs); err != nil {
+		return err
+	}
+	tip := versions[len(versions)-1]
+	media, err := c.gitMedia([]siteVersion{tip}, refs)
+	if err != nil {
+		return err
+	}
+	if err := c.fetch("media", media); err != nil {
+		return err
+	}
+	for _, kv := range [][2]string{{"v2fork", strconv.Itoa(fork)}, {"v2video", "true"}} {
+		if _, err := gitx.Run(dir, "config", "branch."+name+"."+kv[0], kv[1]); err != nil {
+			return err
+		}
+	}
+	if _, err := gitx.Run(dir, "update-ref", "refs/heads/"+name, tip.Commit, ""); err != nil {
+		return err
+	}
+	return moveOnto(dir, name)
 }
 
 // runMerge merges branch name, never pushed, into main from this folder. The first run prints the

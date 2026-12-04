@@ -49,8 +49,14 @@ func mustRun(t *testing.T, dir string, env []string, args ...string) string {
 // refused runs v2 in dir, fails the test unless it exits 1 naming every want, and checks it made no version.
 func refused(t *testing.T, dir string, args []string, want ...string) {
 	t.Helper()
-	tags := git(t, dir, "tag", "--list")
-	out, code := v2(t, dir, gitIdentity, args...)
+	refusedAs(t, dir, gitIdentity, args, want...)
+}
+
+// refusedAs is refused for v2 run with env, as someone signed in.
+func refusedAs(t *testing.T, dir string, env, args []string, want ...string) {
+	t.Helper()
+	tags := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/")
+	out, code := v2(t, dir, env, args...)
 	if code != 1 {
 		t.Fatalf("%v: want refusal, got exit %d: %s", args, code, out)
 	}
@@ -59,7 +65,7 @@ func refused(t *testing.T, dir string, args []string, want ...string) {
 			t.Fatalf("%v: output should mention %q:\n%s", args, w, out)
 		}
 	}
-	if after := git(t, dir, "tag", "--list"); after != tags {
+	if after := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/"); after != tags {
 		t.Fatalf("%v: a refusal changed the versions from %q to %q", args, tags, after)
 	}
 }

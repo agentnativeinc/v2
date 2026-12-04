@@ -73,18 +73,36 @@ type fakeSite struct {
 	tooOld     bool // refuse every call but cli:latest, as the site does a v2 below CLI_MIN
 	taken      bool // refuse a new project's cli:push: the account already has one of that name
 	visibility map[string]string
-	people     map[string]string            // email -> role, for v2 people
-	reviewed   []int                        // versions sent for review
-	folders    []string                     // the account's folder names, in the order made
-	filed      map[string]string            // videoId -> the folder it's in
-	notOwner   bool                         // the video belongs to another account, as when signed in as someone else
-	stallHead  bool                         // hold cli:head until the caller gives up, like a site that doesn't answer
-	checking   int                          // refuse this many cli:merge calls the way the site does while it checks a merge just pushed
-	takes      []map[string]any             // the owner's merges of the line's versions on the site: {lineN, mainN, commit, version}
-	onLine     map[float64][]map[string]any // comments on the line's versions, by version
-	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
-	oldClone   bool                         // cli:clone doesn't know from, like a site from before it, and answers as it answers the owner
-	gone       map[string]bool              // blobs storage answers 404 for, like a render the site deleted after a merge
+	people     map[string]string // email -> role, for v2 people
+	reviewed   []int             // versions sent for review
+	folders    []string          // the account's folder names, in the order made
+	filed      map[string]string // videoId -> the folder it's in
+	notOwner   bool              // the video belongs to another account, as when signed in as someone else
+	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
+	checking   int               // refuse this many cli:merge calls the way the site does while it checks a merge just pushed
+	owner      bool              // cli:clone answers the owner from the pushes and merges so far, not from project
+	gone       map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
+	// People: who each login token is (by its hash), the name the next login gets, and who was added to
+	// the video. The video's owner is Alice.
+	byToken       map[string]string
+	as            string
+	collaborators map[string]bool
+	branches      []*fakeBranch
+	branchPushes  []map[string]any // pushes of a branch; pushes holds main's
+	merges        []map[string]any // main's versions merged from branches: {mainN, commit, version, branch}
+}
+
+// fakeBranch is a branch of the video on the fake site: its versions as pushed, who pushed each, and
+// its proposal and merge.
+type fakeBranch struct {
+	name, by string
+	fork     float64
+	versions []map[string]any
+	byOf     []string
+	pushers  []string
+	proposal map[string]any
+	mergedAs float64
+	comments map[float64][]map[string]any // open comments by version
 }
 
 const partSize = 64 << 20
@@ -96,7 +114,7 @@ func startSite(t *testing.T) *fakeSite {
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
 		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{}, filed: map[string]string{},
-		argsOf: map[string][]map[string]any{},
+		argsOf: map[string][]map[string]any{}, byToken: map[string]string{}, as: "Alice", collaborators: map[string]bool{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -253,9 +271,10 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:startLogin":
 		f.approved = true // the user approves in the browser right away
 		f.revoked = false
+		f.byToken[args["tokenHash"].(string)] = f.as
 		reply(w, map[string]string{"code": "ABCD-2345", "url": "/cli/ABCD-2345"})
 	case "cli:whoami":
-		f.whoami(w)
+		f.whoami(w, f.who(args))
 	case "cli:missingBlobs":
 		if len(args["hashes"].([]any)) > 200 {
 			send(w, map[string]any{"status": "error", "errorMessage": "Too many reads in a single function execution"})
@@ -285,51 +304,28 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:r2Complete":
 		f.r2Complete(w, args)
 	case "cli:comments":
+		if b := f.branch(args["branch"]); b != nil {
+			cs := []map[string]any{}
+			for _, n := range slices.Sorted(maps.Keys(b.comments)) {
+				cs = append(cs, b.comments[n]...)
+			}
+			reply(w, cs)
+			return
+		}
 		reply(w, f.comments)
 	case "cli:resolveComments":
 		f.resolved = append(f.resolved, args["done"].([]any)...)
 		reply(w, nil)
-	case "cli:lines":
-		f.lines(w)
 	case "cli:head":
-		reply(w, f.head())
-	case "cli:merge":
-		if f.checking > 0 {
-			f.checking--
-			refuse(w, "v2.video is still checking Alice's newest version. Try again in a moment.")
-		} else if merged, refusal := f.merge(args["user"].(string), args["n"].(float64)); refusal != "" {
-			refuse(w, refusal)
-		} else {
-			reply(w, merged)
-		}
-	case "cli:clone":
-		f.cloneArgs = args
-		if id, byID := args["videoId"]; byID && id != f.project["videoId"] {
-			refuse(w, "That project doesn't exist or you can't read it.")
+		if name, ok := args["branch"].(string); ok {
+			reply(w, f.branchHead(name))
 			return
 		}
-		line, isLine := f.project["line"].(map[string]any)
-		fork, _ := f.lineVersions()
-		switch {
-		case args["from"] != nil && f.oldClone:
-			reply(w, f.ownerView())
-		case args["from"] == "alice" && fork > 0:
-			view := f.lineView(fork)
-			view["readOnly"] = true
-			reply(w, view)
-		case args["from"] != nil:
-			refuse(w, fmt.Sprintf("%v has no versions of this video.", args["from"]))
-		case f.owner:
-			reply(w, f.ownerView())
-		case isLine && args["lines"] != true:
-			refuse(w, "You're a collaborator on this video. Update v2 to clone it and push your own versions to it.")
-		case isLine && fork == 0: // no line yet: the site offers one from the owner's newest
-			reply(w, f.lineView(max(line["fork"].(float64), float64(len(f.ownerVersions())))))
-		case isLine:
-			reply(w, f.lineView(fork))
-		default:
-			reply(w, f.project)
-		}
+		reply(w, f.head())
+	case "cli:branches", "cli:branch", "cli:propose", "cli:merge":
+		f.branchCall(w, fn, f.who(args), args)
+	case "cli:clone":
+		f.clone(w, f.who(args), args)
 	case "cli:blobUrls":
 		f.blobURLs(w, args)
 	case "cli:shareBlobs":
@@ -352,13 +348,17 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 		f.loggedOut = true
 		reply(w, nil)
 	case "cli:push":
-		f.push(w, args)
+		if args["branch"] != nil {
+			f.pushBranch(w, f.who(args), args)
+			return
+		}
+		f.push(w, f.who(args), args)
 	default:
 		http.Error(w, fn, http.StatusNotFound)
 	}
 }
 
-func (f *fakeSite) whoami(w http.ResponseWriter) {
+func (f *fakeSite) whoami(w http.ResponseWriter, name string) {
 	if len(f.pollFaults) > 0 {
 		fault := f.pollFaults[0]
 		f.pollFaults = f.pollFaults[1:]
@@ -388,7 +388,7 @@ func (f *fakeSite) whoami(w http.ResponseWriter) {
 		reply(w, nil)
 		return
 	}
-	who := map[string]any{"name": "Alice", "email": "a@example.com"}
+	who := map[string]any{"name": name, "email": strings.ToLower(name[:1]) + "@example.com"}
 	if f.limit > 0 {
 		who["storedBytes"], who["limitBytes"] = 0.0, f.limit
 	}
@@ -442,7 +442,11 @@ func (f *fakeSite) blobURLs(w http.ResponseWriter, args map[string]any) {
 	reply(w, found)
 }
 
-func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
+func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) {
+	if f.collaborators[who] {
+		refuse(w, "That project doesn't exist or you can't push to it.")
+		return
+	}
 	if f.refuse {
 		w.WriteHeader(http.StatusBadRequest)
 		send(w, map[string]string{"code": "BadJsonBody", "message": "the request was too large"})
@@ -454,42 +458,41 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	for _, ver := range args["versions"].([]any) {
 		ver := ver.(map[string]any)
-		hashes := []any{}
-		if ready, ok := ver["ready"].(map[string]any); ok {
-			hashes = append(hashes, ready["bundle"], ready["proof"], ready["parentProof"])
-		}
 		// Like the site, a version it has stays as it is and needs none of its files again.
-		if f.has(args["line"] != nil, ver) {
-			ver = map[string]any{"n": ver["n"], "files": []any{}}
-		}
-		hashes = append(hashes, ver["bundle"], ver["poster"], ver["preview"], ver["proof"])
-		for _, file := range ver["files"].([]any) {
-			hashes = append(hashes, file.(map[string]any)["sha256"])
-		}
-		for _, h := range hashes {
-			if h, _ := h.(string); h != "" && !f.blobs[h] {
-				refuse(w, fmt.Sprintf("V%v needs blobs you haven't uploaded: %s", ver["n"], h))
-				return
-			}
-		}
-	}
-	pushed := f.newOnLine(args["versions"].([]any), args["line"] != nil)
-	if args["line"] != nil {
-		if n := f.otherCommit(args["versions"].([]any)); n != "" {
-			refuse(w, "Your version "+n+" on v2.video was pushed from another folder of yours, so nothing was pushed. Run `v2 catchup` to bring it in, then save and push again.")
+		if missing := f.missingBlob(ver, f.has(ver)); missing != "" {
+			refuse(w, fmt.Sprintf("V%v needs blobs you haven't uploaded: %s", ver["n"], missing))
 			return
 		}
 	}
+	pushed := f.newOnMain(args["versions"].([]any))
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// has says whether an earlier push, to the line or to the owner's versions as line says, sent ver.
-func (f *fakeSite) has(line bool, ver map[string]any) bool {
-	for _, push := range f.pushes {
-		if (push["line"] != nil) != line {
-			continue
+// missingBlob is a blob ver names that wasn't uploaded, or "". A version the site has (stored) needs
+// none of its files again, only a new merge's.
+func (f *fakeSite) missingBlob(ver map[string]any, stored bool) string {
+	hashes := []any{}
+	if ready, ok := ver["ready"].(map[string]any); ok {
+		hashes = append(hashes, ready["bundle"], ready["proof"], ready["parentProof"])
+	}
+	if !stored {
+		hashes = append(hashes, ver["bundle"], ver["poster"], ver["preview"], ver["proof"])
+		for _, file := range ver["files"].([]any) {
+			hashes = append(hashes, file.(map[string]any)["sha256"])
 		}
+	}
+	for _, h := range hashes {
+		if h, _ := h.(string); h != "" && !f.blobs[h] {
+			return h
+		}
+	}
+	return ""
+}
+
+// has says whether an earlier push to main sent ver.
+func (f *fakeSite) has(ver map[string]any) bool {
+	for _, push := range f.pushes {
 		for _, v := range push["versions"].([]any) {
 			if v := v.(map[string]any); v["n"] == ver["n"] && v["commit"] == ver["commit"] {
 				return true
@@ -499,82 +502,246 @@ func (f *fakeSite) has(line bool, ver map[string]any) bool {
 	return false
 }
 
-// lineVersions is the fork and the versions, numbered from 1, of the line that line pushes made, by
-// number, each as its last push sent it.
-func (f *fakeSite) lineVersions() (float64, []any) {
-	var fork float64
-	byN := map[float64]any{}
-	for _, push := range f.pushes {
-		line, ok := push["line"].(map[string]any)
-		if !ok {
-			continue
-		}
-		fork = line["fork"].(float64)
-		for _, v := range push["versions"].([]any) {
-			byN[v.(map[string]any)["n"].(float64)] = v
-		}
-	}
-	versions := make([]any, 0, len(byN))
-	for _, n := range slices.Sorted(maps.Keys(byN)) {
-		versions = append(versions, byN[n])
-	}
-	return fork, versions
-}
-
-// lines answers cli:lines like the site: the line, the owner's version its newest holds, the merge it
-// makes, the owner's merges of it, and its versions with their comments.
-func (f *fakeSite) lines(w http.ResponseWriter) {
-	fork, pushed := f.lineVersions()
-	if len(pushed) == 0 {
-		reply(w, []any{})
-		return
-	}
-	versions := cloneShaped(pushed)
-	for _, v := range versions {
-		v["comments"] = f.onLine[v["n"].(float64)]
-	}
-	takes := []map[string]any{}
-	for _, take := range f.takes {
-		takes = append(takes, map[string]any{"lineN": take["lineN"], "mainN": take["mainN"], "at": 0.0})
-	}
-	newest := lastOf(pushed)
-	reply(w, []any{map[string]any{"user": "alice", "by": "Alice", "fork": fork, "base": newest["base"], "ready": newest["ready"], "takes": takes, "versions": versions}})
-}
-
-// ownerVersions is the owner's versions as cli:clone answers them: the owner's last push, then the
-// merges made on the site since.
+// ownerVersions is main's versions as cli:clone answers them: the owner's last push, then the merges
+// made on the site since.
 func (f *fakeSite) ownerVersions() []map[string]any {
 	var versions []map[string]any
-	for _, push := range f.pushes {
-		if push["line"] == nil {
-			versions = cloneShaped(push["versions"])
-		}
+	if len(f.pushes) > 0 {
+		versions = cloneShaped(f.pushes[len(f.pushes)-1]["versions"])
 	}
-	for _, take := range f.takes {
-		if v, ok := take["version"].(map[string]any); ok && take["mainN"].(float64) > float64(len(versions)) {
+	for _, m := range f.merges {
+		if v, ok := m["version"].(map[string]any); ok && m["mainN"].(float64) > float64(len(versions)) {
 			versions = append(versions, v)
 		}
 	}
 	return versions
 }
 
-// ownerView is what cli:clone answers the owner.
+// ownerView is what cli:clone answers from the pushes and merges so far.
 func (f *fakeSite) ownerView() map[string]any {
 	versions := f.ownerVersions()
-	return map[string]any{"videoId": "vid1", "mine": true, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+	return map[string]any{"videoId": "vid1", "mine": true, "owner": "alice", "slug": "demo", "title": "demo", "latestN": float64(len(versions)), "versions": versions}
 }
 
-// lineView is what cli:clone answers someone added to the video whose line starts after the owner's
-// fork: the owner's versions up to it, then their own numbered from 1, and the owner's after it as ahead.
-func (f *fakeSite) lineView(fork float64) map[string]any {
-	view := maps.Clone(f.project)
-	owner := f.ownerVersions()
-	_, line := f.lineVersions()
-	view["versions"] = append(owner[:int(fork):int(fork)], cloneShaped(line)...)
-	view["ahead"] = owner[int(fork):]
-	view["line"] = map[string]any{"fork": fork}
-	view["latestN"] = float64(len(line))
+// who is the person signed in with args' token: whoever logged in with it, else Alice.
+func (f *fakeSite) who(args map[string]any) string {
+	token, _ := args["token"].(string)
+	if name := f.byToken[sum([]byte(token))]; name != "" {
+		return name
+	}
+	return "Alice"
+}
+
+// role is who's role on the video: its owner, Alice, unless the test's project isn't hers.
+func (f *fakeSite) role(who string) string {
+	switch {
+	case f.collaborators[who]:
+		return "collaborator"
+	case who == "Alice" && (f.project == nil || f.project["mine"] == true || f.owner):
+		return "owner"
+	}
+	return ""
+}
+
+// clone answers cli:clone like the site: main's versions, and for the owner and collaborators, with
+// branches set, the branches.
+func (f *fakeSite) clone(w http.ResponseWriter, who string, args map[string]any) {
+	f.cloneArgs = args
+	if id, byID := args["videoId"]; byID && id != "vid1" && id != f.project["videoId"] {
+		refuse(w, "That project doesn't exist or you can't read it.")
+		return
+	}
+	role := f.role(who)
+	if role == "collaborator" && args["branches"] != true {
+		refuse(w, "You're a collaborator on this video. Update v2 to clone it and push to its branches: curl -fsSL https://v2.video/install.sh | sh")
+		return
+	}
+	view := f.ownerView()
+	if f.project != nil && !f.owner && role != "collaborator" {
+		view = maps.Clone(f.project)
+	}
+	view["role"] = nil
+	if role != "" {
+		view["role"] = role
+		view["mine"] = role == "owner"
+	}
+	if args["branches"] == true && role != "" {
+		view["branches"] = f.summaries()
+	}
+	reply(w, view)
+}
+
+// branch is the branch called name, or nil.
+func (f *fakeSite) branch(name any) *fakeBranch {
+	for _, b := range f.branches {
+		if b.name == name {
+			return b
+		}
+	}
+	return nil
+}
+
+// summary is b as cli:branches lists it.
+func (b *fakeBranch) summary() map[string]any {
+	var merged any
+	if b.mergedAs > 0 {
+		merged = b.mergedAs
+	}
+	var proposal any
+	if b.proposal != nil {
+		proposal = b.proposal
+	}
+	newest := b.versions[len(b.versions)-1]
+	return map[string]any{"name": b.name, "by": b.by, "fork": b.fork, "latestN": float64(len(b.versions)), "commit": newest["commit"], "pushers": b.pushers, "proposal": proposal, "mergedAs": merged, "updatedAt": 0.0}
+}
+
+func (f *fakeSite) summaries() []map[string]any {
+	list := []map[string]any{}
+	for _, b := range slices.Backward(f.branches) {
+		list = append(list, b.summary())
+	}
+	return list
+}
+
+// branchHead is cli:head's answer for branch name: its newest version, or nil before its first push.
+func (f *fakeSite) branchHead(name string) any {
+	b := f.branch(name)
+	if b == nil {
+		return nil
+	}
+	newest := b.versions[len(b.versions)-1]
+	var merged any
+	if b.mergedAs > 0 {
+		merged = b.mergedAs
+	}
+	return map[string]any{"n": float64(len(b.versions)), "commit": newest["commit"], "by": b.byOf[len(b.byOf)-1], "fork": b.fork, "mergedAs": merged, "proposal": b.proposal}
+}
+
+// branchCall answers cli:branches, cli:branch, cli:propose and cli:merge like the site.
+func (f *fakeSite) branchCall(w http.ResponseWriter, fn, who string, args map[string]any) {
+	if f.role(who) == "" {
+		refuse(w, "That project doesn't exist or you can't read it.")
+		return
+	}
+	if fn == "cli:branches" {
+		reply(w, f.summaries())
+		return
+	}
+	name, _ := args["name"].(string)
+	if fn != "cli:branch" {
+		name, _ = args["branch"].(string)
+	}
+	b := f.branch(name)
+	switch {
+	case fn == "cli:propose" && b == nil:
+		refuse(w, "There's no branch called "+name+" on v2.video. Push it first: `v2 push`.")
+	case b == nil:
+		refuse(w, "There's no branch called "+name+" on this video.")
+	case fn == "cli:branch":
+		reply(w, f.branchView(b))
+	case fn == "cli:propose" && b.mergedAs > 0:
+		refuse(w, fmt.Sprintf("%s was merged as V%v.", name, b.mergedAs))
+	case fn == "cli:propose":
+		already := b.proposal != nil
+		if !already {
+			b.proposal = map[string]any{"by": who, "at": 0.0}
+		}
+		reply(w, map[string]any{"url": "/alice/demo/branch/" + name, "already": already})
+	case f.role(who) != "owner":
+		refuse(w, "Only the video's owner can merge into it.")
+	default:
+		commit, _ := args["commit"].(string)
+		if merged, refusal := f.merge(b, commit); refusal != "" {
+			refuse(w, refusal)
+		} else {
+			reply(w, merged)
+		}
+	}
+}
+
+// branchView is cli:branch's answer: b's summary, the main version its newest holds, its merge, and its
+// versions with their comments.
+func (f *fakeSite) branchView(b *fakeBranch) map[string]any {
+	view := b.summary()
+	newest := b.versions[len(b.versions)-1]
+	view["base"] = newest["base"]
+	view["ready"] = newest["ready"]
+	versions := cloneShaped(b.versions)
+	for _, v := range versions {
+		v["comments"] = b.comments[v["n"].(float64)]
+		if v["comments"] == nil {
+			v["comments"] = []any{}
+		}
+	}
+	view["versions"] = versions
 	return view
+}
+
+// pushBranch takes a push of a branch's versions like the site: from the owner or a collaborator, never
+// to a closed branch, and refused when the branch has a version this push doesn't.
+func (f *fakeSite) pushBranch(w http.ResponseWriter, who string, args map[string]any) {
+	if f.role(who) == "" {
+		refuse(w, "That project doesn't exist or you can't push to it.")
+		return
+	}
+	to := args["branch"].(map[string]any)
+	name, fork := to["name"].(string), to["fork"].(float64)
+	b := f.branch(name)
+	switch {
+	case b != nil && b.mergedAs > 0:
+		refuse(w, fmt.Sprintf("%s was merged as V%v, so nothing was pushed. Run `v2 sync` to move this folder to main with your work, then make a new branch with `v2 branch <name>`.", name, b.mergedAs))
+		return
+	case b != nil && b.fork != fork:
+		refuse(w, fmt.Sprintf("There's already a branch called %s on this video, made from V%v. Pick another name, or run `v2 switch %s` to work on it.", name, b.fork, name))
+		return
+	case fork < 1 || fork > float64(len(f.ownerVersions())):
+		refuse(w, fmt.Sprintf("This video has no V%v on v2.video.", fork))
+		return
+	}
+	var have []map[string]any
+	if b != nil {
+		have = b.versions
+	}
+	var fresh []map[string]any
+	pushed := []json.Number{}
+	for _, v := range args["versions"].([]any) {
+		v := v.(map[string]any)
+		n := int(v["n"].(float64))
+		stored := n <= len(have) && have[n-1]["commit"] == v["commit"]
+		switch {
+		case n <= len(have) && !stored:
+			refuse(w, fmt.Sprintf("%s has a newer version on v2.video (v%d, %s) that this folder doesn't have, so nothing was pushed. Run `v2 sync`.", name, len(have), b.byOf[len(b.byOf)-1]))
+			return
+		case n > len(have)+len(fresh)+1:
+			refuse(w, fmt.Sprintf("%s v%d can't follow v%d; push the versions in between first.", name, n, len(have)+len(fresh)))
+			return
+		}
+		if missing := f.missingBlob(v, stored); missing != "" {
+			refuse(w, fmt.Sprintf("%s v%d needs a blob you haven't uploaded: %s", name, n, missing))
+			return
+		}
+		if !stored {
+			fresh = append(fresh, v)
+			pushed = append(pushed, whole(n))
+		}
+	}
+	if b == nil {
+		b = &fakeBranch{name: name, by: who, fork: fork, comments: map[float64][]map[string]any{}}
+		f.branches = append(f.branches, b)
+	}
+	// A repeat of the newest brings its new merge and proof.
+	if last := lastOf(args["versions"]); len(fresh) == 0 && last != nil && len(b.versions) > 0 {
+		b.versions[len(b.versions)-1]["ready"] = last["ready"]
+	}
+	for _, v := range fresh {
+		b.versions = append(b.versions, v)
+		b.byOf = append(b.byOf, who)
+	}
+	if len(fresh) > 0 && !slices.Contains(b.pushers, who) {
+		b.pushers = append(b.pushers, who)
+	}
+	f.branchPushes = append(f.branchPushes, args)
+	reply(w, map[string]any{"videoId": "vid1", "owner": "alice", "slug": "demo", "url": "/alice/demo/branch/" + name, "pushed": pushed, "skipped": []any{}, "branch": name})
 }
 
 // head is cli:head's answer: the owner's newest version, the last merge's or else the newest of the
@@ -585,8 +752,8 @@ func (f *fakeSite) head() map[string]any {
 	if f.project["mine"] == true {
 		candidates = append(candidates, lastOf(f.project["versions"]))
 	}
-	for _, take := range f.takes {
-		candidates = append(candidates, map[string]any{"n": take["mainN"], "commit": take["commit"]})
+	for _, m := range f.merges {
+		candidates = append(candidates, map[string]any{"n": m["mainN"], "commit": m["commit"]})
 	}
 	for _, c := range candidates {
 		if c != nil && c["n"].(float64) > newest["n"].(float64) {
@@ -596,39 +763,49 @@ func (f *fakeSite) head() map[string]any {
 	return newest
 }
 
-// merge does what the site's merge of someone's version does: it refuses a version that isn't their
-// newest, or doesn't hold the owner's newest, and otherwise makes the merge it carries the owner's next
-// version. A refusal is the site's message.
-func (f *fakeSite) merge(user string, n float64) (map[string]any, string) {
-	_, pushed := f.lineVersions()
-	if user != "alice" || len(pushed) == 0 {
-		return nil, user + " has no versions of this video."
+// merge does what the site's merge of a branch does: it refuses one with no proposal, a newer version
+// than the review showed, or a newest version that doesn't hold main's newest, and otherwise makes the
+// merge the newest carries main's next version, credited to everyone who pushed. A refusal is the
+// site's message.
+func (f *fakeSite) merge(b *fakeBranch, commit string) (map[string]any, string) {
+	if b.mergedAs > 0 {
+		return map[string]any{"n": b.mergedAs, "already": true, "url": fmt.Sprintf("/alice/demo/v%v", b.mergedAs)}, ""
 	}
-	if len(f.takes) > 0 && f.takes[len(f.takes)-1]["lineN"] == n {
-		return map[string]any{"n": f.takes[len(f.takes)-1]["mainN"], "already": true, "url": "/v/demo"}, ""
-	}
-	newest, head := lastOf(pushed), f.head()["n"].(float64)
+	newest, head := lastOf(b.versions), f.head()["n"].(float64)
 	ready, _ := newest["ready"].(map[string]any)
 	switch {
-	case newest["n"] != n:
-		return nil, "Alice pushed a newer version since you looked. Review it first."
-	case newest["base"] != head:
-		return nil, fmt.Sprintf("Alice's V%v was made from V%v and needs to catch up.", n, newest["base"])
+	case b.proposal == nil:
+		return nil, b.name + " isn't proposed yet. Ask for a merge first: `v2 propose` on that branch."
+	case f.checking > 0:
+		f.checking--
+		return nil, "v2.video is still checking " + b.name + "'s newest version. Try again in a moment; if this stays, someone on it needs to push again."
 	case ready == nil:
-		return nil, fmt.Sprintf("Alice's V%v has no merge ready.", n)
+		return nil, b.name + "'s newest version was pushed by a v2 that can't prepare a merge. Someone on it needs to update v2 and push again."
+	case commit != ready["commit"]:
+		return nil, b.name + " has a newer version since you looked. Review it first."
+	case newest["base"] != head:
+		return nil, fmt.Sprintf("%s was made from V%v. V%v isn't in it. Someone on it needs to sync.", b.name, newest["base"], head)
 	}
 	merged := cloneShaped([]any{newest})[0]
 	merged["n"], merged["commit"], merged["bundle"] = head+1, ready["commit"], ready["bundle"]
+	var prompts []any
+	for _, v := range b.versions {
+		prompts = append(prompts, v["prompts"].([]any)...)
+	}
+	merged["prompts"], merged["by"] = prompts, credit(b.pushers)
 	delete(merged, "ready")
 	delete(merged, "base")
-	f.takes = append(f.takes, map[string]any{"lineN": n, "mainN": head + 1, "commit": ready["commit"], "version": merged})
-	return map[string]any{"n": head + 1, "already": false, "url": "/v/demo"}, ""
+	b.mergedAs = head + 1
+	f.merges = append(f.merges, map[string]any{"mainN": head + 1, "commit": ready["commit"], "version": merged, "branch": b.name})
+	return map[string]any{"n": head + 1, "already": false, "url": fmt.Sprintf("/alice/demo/v%v", head+1)}, ""
 }
 
-// undoMerge does what the owner's Undo merge on the site does: the newest version, merged from the
-// line, is gone again, and the line's version can be merged again.
-func (f *fakeSite) undoMerge() {
-	f.takes = f.takes[:len(f.takes)-1]
+// credit names people the way the site does: "Sam", "Sam and Priya", "Sam, Priya and Lee".
+func credit(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
 // lastOf is the last of a list of versions, as a test or a push wrote it.
@@ -647,36 +824,11 @@ func lastOf(versions any) map[string]any {
 	return nil
 }
 
-// otherCommit is the number of a line version an earlier line push sent as another commit, or "".
-func (f *fakeSite) otherCommit(versions []any) string {
-	_, pushed := f.lineVersions()
-	for _, v := range versions {
-		v := v.(map[string]any)
-		for _, was := range pushed {
-			if was := was.(map[string]any); was["n"] == v["n"] && was["commit"] != v["commit"] {
-				return fmt.Sprint(v["n"])
-			}
-		}
-	}
-	return ""
-}
-
-// newOnLine is the numbers of a push's versions that no earlier push of the same kind (a line's, or
-// the owner's) sent, as the site answers them.
-func (f *fakeSite) newOnLine(versions []any, line bool) []json.Number {
-	sent := map[string]bool{}
-	for _, push := range f.pushes {
-		if (push["line"] != nil) != line {
-			continue
-		}
-		for _, v := range push["versions"].([]any) {
-			sent[fmt.Sprint(v.(map[string]any)["n"], v.(map[string]any)["commit"])] = true
-		}
-	}
+// newOnMain is the numbers of a push's versions that no earlier push to main sent, as the site answers them.
+func (f *fakeSite) newOnMain(versions []any) []json.Number {
 	pushed := []json.Number{}
 	for _, v := range versions {
-		v := v.(map[string]any)
-		if !sent[fmt.Sprint(v["n"], v["commit"])] {
+		if v := v.(map[string]any); !f.has(v) {
 			pushed = append(pushed, whole(int(v["n"].(float64))))
 		}
 	}

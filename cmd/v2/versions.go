@@ -53,27 +53,6 @@ func numbersUnder(dir, prefix string) ([]int, error) {
 	return numbers, nil
 }
 
-// lineFork is the owner's version a folder of someone added to the video started from (v2.line), or 0
-// in any other folder. In such a folder the tags v1, v2, ... are that person's own versions, and the
-// owner's live under mainRefs, so their numbers never meet.
-func lineFork(dir string) int {
-	n, _ := strconv.Atoi(gitx.Config(dir, "v2.line"))
-	return n
-}
-
-// whose says whose versions a folder's tags are: "" in the owner's or a lone folder, "yours" in the
-// folder of someone added to the video, and "<name>'s" in one opened with clone --from, where every
-// version is theirs: save is refused there.
-func whose(dir string) string {
-	switch from := gitx.Config(dir, "v2.from"); {
-	case from != "":
-		return from + "'s"
-	case lineFork(dir) > 0:
-		return "yours"
-	}
-	return ""
-}
-
 func nextVersion(dir string) (string, error) {
 	versions, err := listVersions(dir)
 	if err != nil {

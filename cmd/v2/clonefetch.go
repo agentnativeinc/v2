@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/agentnativeinc/v2/internal/gitx"
 	"github.com/agentnativeinc/v2/internal/store"
 )
 
@@ -182,4 +183,45 @@ func getParts(urls []string, tmp string, sent *store.Progress) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), closeErr
+}
+
+// fetchMissing downloads from v2.video the media of target that this folder doesn't have, render being
+// the version's video: a folder switched to a branch on v2.video holds only its newest version's.
+// A render v2.video no longer keeps is left out, as clone leaves it out.
+func fetchMissing(dir, what string, target map[string]asset, render string) error {
+	var needs []need
+	for _, p := range slices.Sorted(maps.Keys(target)) {
+		if sum := target[p].Sha256; !store.Has(objectsDir(dir), sum) {
+			needs = append(needs, need{sum: sum, path: p, must: true, render: p == render})
+		}
+	}
+	videoID := gitx.Config(dir, "v2.video")
+	if len(needs) == 0 || videoID == "" {
+		return nil
+	}
+	l, err := readLogin()
+	if err != nil {
+		return fmt.Errorf("can't %s, nothing was changed: %s isn't in this folder yet and comes from v2.video: %w", what, needs[0].path, err)
+	}
+	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	return c.fetch(what, needs)
+}
+
+// fetchRenders downloads, for the diff page, the videos of the versions under refs this folder doesn't
+// have, when v2.video answers: one switched to a branch there holds only its newest version's.
+func fetchRenders(dir, refs string) {
+	versions, err := versionsUnder(dir, refs)
+	if err != nil {
+		return
+	}
+	for _, v := range versions {
+		info, err := commitAt(dir, refs+v)
+		if err != nil || info.Render == "" {
+			continue
+		}
+		assets, err := assetsAt(dir, refs+v)
+		if r, ok := assets[info.Render]; err == nil && ok {
+			_ = fetchMissing(dir, "show "+v+"'s video", map[string]asset{info.Render: r}, info.Render)
+		}
+	}
 }

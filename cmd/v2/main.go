@@ -102,17 +102,11 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		foldersCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
-			Short: "Bring the folder back to version N exactly (saved as a new version); in your own versions of someone's video, VN is the owner's",
+			Short: "Bring the folder back to version N of the branch it is on exactly (saved as a new version)",
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
 		catchupCmd(),
-		&cobra.Command{
-			Use:   "take <name> [vN]",
-			Short: "Review someone's own versions of your video; with their vN, make it the video's next version",
-			Args:  cobra.MaximumNArgs(2),
-			RunE:  func(_ *cobra.Command, args []string) error { return runTake(".", args) },
-		},
 		&cobra.Command{
 			Use:   "branch [name]",
 			Short: "List the branches; with a name, make that branch from main and move this folder onto it",
@@ -273,8 +267,7 @@ func diffCmd() *cobra.Command {
 }
 
 func cloneCmd() *cobra.Command {
-	var from string
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "clone <address> [dir]",
 		Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
 		Args:  cobra.RangeArgs(1, 2),
@@ -283,9 +276,7 @@ func cloneCmd() *cobra.Command {
 			if len(args) == 2 {
 				dir = args[1]
 			}
-			return runClone(args[0], dir, from)
+			return runClone(args[0], dir)
 		},
 	}
-	cmd.Flags().StringVar(&from, "from", "", "open this person's own versions of the video, to watch and read, in a folder of their own")
-	return cmd
 }

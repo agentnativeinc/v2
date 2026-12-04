@@ -1,7 +1,7 @@
 package main
 
-// v2 catchup in a folder of someone's own versions of another's video: the owner's newer versions come
-// in and are combined with theirs. Git combines the code; v2 settles its own records and the media.
+// Combining two sides' versions in a catch-up: git combines the code; v2 settles its own records and
+// the media.
 
 import (
 	"bytes"
@@ -18,192 +18,11 @@ import (
 	"github.com/agentnativeinc/v2/internal/walk"
 )
 
-// mainRefs holds the owner's versions a catch-up brought in, never as tags: the folder's own v3 isn't
-// the owner's V3.
-const mainRefs = "refs/v2/main/"
-
-func catchupLine(dir string, l login, p siteProject, fork int) error {
-	if err := fromFork(&p, fork); err != nil {
-		return err
-	}
-	if err := settleOwn(dir); err != nil {
-		return err
-	}
-	if finished, err := resume(dir, p.Owner); finished || err != nil {
-		return err
-	}
-	if merging(dir) || unmerged(dir) {
-		return underway(dir, p.Owner)
-	}
-	if dirty, err := unsaved(dir); err != nil || len(dirty) > 0 {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("nothing changed: save first (`v2 save ...`), then run `v2 catchup` again. Unsaved:\n  %s", strings.Join(dirty, "\n  "))
-	}
-	// Their own versions on v2.video that this folder lacks, pushed from another of their folders, come
-	// in first, the way the owner's folder brings in the site's.
-	if done, err := catchupMine(dir, l, p); done || err != nil {
-		return err
-	}
-	for _, v := range p.Ahead {
-		if v.Commit == "" || !validSum.MatchString(v.Bundle) {
-			return fmt.Errorf("the owner's V%d on v2.video wasn't pushed with v2, so it can't be brought in", v.N)
-		}
-	}
-	newest := fork
-	if len(p.Ahead) > 0 {
-		newest = int(p.Ahead[len(p.Ahead)-1].N)
-	}
-	tipRef := mainRefs + tagOf(newest)
-	if newest == fork || holds(dir, "HEAD", tipRef) {
-		fmt.Printf("already up to date: your versions hold the owner's newest, V%d\n", newest)
-		return nil
-	}
-	tip := p.Ahead[len(p.Ahead)-1]
-	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
-	if err := c.fetchAhead(p.Ahead); err != nil {
-		return err
-	}
-	media, err := c.gitMedia([]siteVersion{tip}, mainRefs)
-	if err != nil {
-		return err
-	}
-	if err := c.fetch("media", media); err != nil {
-		return err
-	}
-
-	// No versions of its own yet: the folder moves to the owner's newest, like the owner's folder does.
-	if holds(dir, tipRef, "HEAD") {
-		if err := moveTo(dir, tipRef, "catch up"); err != nil {
-			return err
-		}
-		if _, err := gitx.Run(dir, "reset", "-q", tipRef); err != nil {
-			return err
-		}
-		fmt.Printf("brought in %s from %s's versions: your next save builds on it\n", span(p.Ahead), p.Owner)
-		return nil
-	}
-
-	start, err := gitx.Run(dir, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	recorded, brought, err := record(dir, p.Ahead)
-	if err != nil {
-		return err
-	}
-	if len(brought) == 0 {
-		fmt.Printf("%s: recorded, nothing to render or save\n", strings.Join(recorded, "; "))
-		return nil
-	}
-	return combine(dir, strings.TrimSpace(start), tipRef, fmt.Sprintf("brought in %s from %s's versions", span(brought), p.Owner), p.Owner+"'s "+span(brought), p.Owner, recorded)
-}
-
-// fromFork checks that the site's line of this person starts where the folder's does, fork. Before their
-// first push the site offers a line from the owner's newest, so p is changed to start at fork, with the
-// owner's versions after it as the ones the folder lacks.
-func fromFork(p *siteProject, fork int) error {
-	if p.Line != nil && int(p.Line.Fork) > fork && p.LatestN == 0 {
-		p.Ahead = append(slices.DeleteFunc(slices.Clone(p.Versions), func(v siteVersion) bool { return int(v.N) <= fork }), p.Ahead...)
-		p.Versions = slices.DeleteFunc(p.Versions, func(v siteVersion) bool { return int(v.N) > fork })
-		p.Line.Fork = whole(fork)
-	}
-	if p.Line == nil || int(p.Line.Fork) != fork {
-		return errors.New("v2.video has no versions of yours on this video that started from this folder's (were you removed from it?), so there is nothing to catch up with")
-	}
-	return nil
-}
-
-// catchupMine brings in the versions of this folder's line on v2.video that it doesn't have, pushed
-// from another of the person's folders, and says whether there were any. Their own unpushed versions
-// here are combined with them as the owner's are with the site's (catchupOwn).
-func catchupMine(dir string, l login, p siteProject) (bool, error) {
-	plan, err := planClone(p)
-	if err != nil {
-		return false, err
-	}
-	here, err := newestHere(dir)
-	if err != nil {
-		return false, err
-	}
-	shared := sharedWith(dir, plan.own, here)
-	newer, err := newerVersions(plan.own, shared)
-	if err != nil || len(newer) == 0 {
-		return false, err
-	}
-	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
-	if err := c.fetchHistory(newer, catchupRefs); err != nil {
-		return true, err
-	}
-	media, err := c.gitMedia(newer, catchupRefs)
-	if err != nil {
-		return true, err
-	}
-	if err := c.fetch("media", media); err != nil {
-		return true, err
-	}
-	if here > shared {
-		return true, catchupOwn(dir, shared, here, newer, false)
-	}
-	if err := moveToSite(dir, newer, ownSpan(newer)); err != nil {
-		return true, err
-	}
-	fmt.Printf("brought in %s, pushed from another of your folders: this folder is on %s now\n", ownSpan(newer), newer[len(newer)-1].tag())
-	return true, nil
-}
-
-// fetchAhead fetches the owner's versions in ahead under mainRefs, and checks the merges among them as
-// the owner's catch-up checks them. One refused leaves no new version here.
-func (c *cloner) fetchAhead(ahead []siteVersion) error {
-	had, err := gitx.Run(c.dir, "for-each-ref", "--format=%(refname)", mainRefs)
-	if err != nil {
-		return err
-	}
-	if err := c.fetchHistory(ahead, mainRefs); err != nil {
-		return stuckOn(c, ahead, err)
-	}
-	if err := checkTakes(c, ahead, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
-		err = stuckOn(c, ahead, err)
-		for _, v := range ahead {
-			if !slices.Contains(strings.Fields(had), mainRefs+v.tag()) {
-				_, _ = gitx.Run(c.dir, "update-ref", "-d", mainRefs+v.tag())
-			}
-		}
-		return err
-	}
-	return nil
-}
-
-// record records, in order, the owner's versions in ahead that were merged from this folder's own
-// versions, with no file change, so git knows this folder already has them: combining one would undo
-// whatever the later saves changed. It returns what it said for each, and the versions from the first
-// one that isn't such a merge, which are left to combine.
-func record(dir string, ahead []siteVersion) ([]string, []siteVersion, error) {
-	var recorded []string
-	for i, v := range ahead {
-		ref := mainRefs + v.tag()
-		if holds(dir, "HEAD", ref) {
-			continue
-		}
-		own, err := ownMerge(dir, ref)
-		if err != nil || own == 0 {
-			return recorded, ahead[i:], err
-		}
-		said := fmt.Sprintf("V%d is your v%d, merged on v2.video", v.N, own)
-		if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "merge", "-q", "-s", "ours", "--no-edit", "-m", said, ref)...); err != nil {
-			return nil, nil, err
-		}
-		recorded = append(recorded, said)
-	}
-	return recorded, nil, nil
-}
-
 // combine starts git's merge of the versions at tipRef, settles v2's records and the media, and says
-// what is left to do. said is what it brought in ("brought in V3 from alice's versions"), theirs names
-// those versions ("alice's V3"), owner the side they're from in git's marks; start is HEAD before any
-// recorded merge, so a refusal can undo them.
-func combine(dir, start, tipRef, said, theirs, owner string, recorded []string) error {
+// what is left to do. said is what it brought in ("brought in V3 from v2.video's versions"), theirs
+// names those versions ("v2.video's V3"), owner the side they're from in git's marks; start is HEAD
+// before the catch-up, so a refusal can undo what it did.
+func combine(dir, start, tipRef, said, theirs, owner string) error {
 	undo := func(err error) error {
 		if _, e := gitx.Run(dir, "reset", "-q", "--soft", start); e != nil {
 			return e
@@ -216,9 +35,6 @@ func combine(dir, start, tipRef, said, theirs, owner string, recorded []string) 
 	}
 	if len(both) > 0 {
 		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't yet combine two versions of a media file, so this folder can't bring in %s. Tell the user which file it is, and that v2 can't combine it yet", strings.Join(both, ", "), theirs, theirs))
-	}
-	if len(recorded) > 0 {
-		said += " (and " + strings.Join(recorded, "; ") + ")"
 	}
 	// Written before media is fetched into temporary files, so a run stopped from here on is finished
 	// or undone, temporary files and all.
@@ -562,11 +378,8 @@ func underway(dir, owner string) error {
 // broughtIn names what a catch-up under way brought in: the owner's changes, or, in a catch-up over the
 // folder's own unpushed work (catchupOwn), the newer versions on v2.video.
 func broughtIn(dir string) string {
-	switch {
-	case readOwn(dir) == nil:
+	if readOwn(dir) == nil {
 		return "the owner's changes"
-	case lineFork(dir) > 0:
-		return "your versions from another folder"
 	}
 	return "v2.video's newer versions"
 }
@@ -748,36 +561,6 @@ func keepFiles(dir string, paths []string) error {
 func holds(dir, rev, commit string) bool {
 	_, err := gitx.Run(dir, "merge-base", "--is-ancestor", commit, rev)
 	return err == nil
-}
-
-// ownMerge is the folder's own version that the owner's version at ref was merged from, or 0: ref's
-// commit.json says from, and its files are that version's but for commit.json.
-func ownMerge(dir, ref string) (int, error) {
-	info, err := commitAt(dir, ref)
-	if err != nil || info.From == nil || info.From.N < 1 {
-		return 0, err
-	}
-	tag := tagOf(info.From.N)
-	if !holds(dir, "HEAD", tag) {
-		return 0, nil
-	}
-	diff, err := gitx.Run(dir, "diff", "--name-only", tag, ref)
-	if err != nil {
-		return 0, err
-	}
-	if d := strings.TrimSpace(diff); d != "" && d != commitFile {
-		return 0, nil
-	}
-	return info.From.N, nil
-}
-
-// ownSpan names someone's own versions in their folder, like "your version 2" or "your versions 2-3".
-func ownSpan(versions []siteVersion) string {
-	first, last := versions[0].N, versions[len(versions)-1].N
-	if first == last {
-		return fmt.Sprintf("your version %d", first)
-	}
-	return fmt.Sprintf("your versions %d-%d", first, last)
 }
 
 // span names versions like "V3" or "V3-V5".

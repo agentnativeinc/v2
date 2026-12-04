@@ -3,6 +3,8 @@ package main
 // What a push sends: each version's payload, and every blob the payloads name.
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -20,8 +22,8 @@ type pushFile struct {
 	Sha256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	Source string `json:"source"`
-	// ID is, on someone's own version of another's video, a text file's git object, which the site
-	// matches with the version's tree before it shows the file.
+	// ID is, on a branch's version, a text file's git object, which the site matches with the version's
+	// tree before it shows the file.
 	ID string `json:"id,omitempty"`
 }
 
@@ -44,12 +46,12 @@ type pushVersion struct {
 	Width    int        `json:"width,omitempty"`
 	Height   int        `json:"height,omitempty"`
 	FPS      float64    `json:"fps,omitempty"`
-	// Base is, for someone's own version of another's video, the newest of the owner's versions it holds.
-	// N is then their own number, from 1.
+	// Base is, for a branch's version, the newest of main's versions it holds. N is then the branch's
+	// own number, from 1.
 	Base int `json:"base,omitempty"`
-	// Ready is, on the newest of someone's own versions, the owner's version a merge of it makes.
+	// Ready is, on a branch's newest version, main's version a merge of it makes.
 	Ready *readyVersion `json:"ready,omitempty"`
-	// Proof is, on someone's own versions, the blob of proofOf: what the site checks the version's files
+	// Proof is, on a branch's versions, the blob of proofOf: what the site checks the version's files
 	// with, since it runs no git.
 	Proof string `json:"proof,omitempty"`
 }
@@ -61,58 +63,63 @@ type blobSource struct {
 	size int64
 }
 
-// pushBuild gathers what a push sends. fork is lineFork's: when set, every version is the pusher's own.
+// pushBuild gathers what a push sends: the versions under refs, of branch (empty for main).
 type pushBuild struct {
 	dir, objects, tmp, gitDir string
-	fork                      int
-	refs                      string // where merge reads this folder's versions: "" for its tags
+	branch                    string
+	refs                      string
 	blobs                     map[string]blobSource
 	noCopy                    map[string]bool     // why a 1080p copy wasn't made, once said
 	code                      map[string]pushFile // by git object, since most text files repeat across versions
 	stored                    map[int]string      // the versions v2.video already has, number -> commit (findStored)
 }
 
+// siteHead is a branch's newest version on v2.video as cli:head answers, or main's without a branch.
+type siteHead struct {
+	N        whole
+	Commit   string
+	By       string
+	MergedAs whole
+}
+
+// askHead is cli:head's answer for branch, or for main when branch is "main". ok is false when the site
+// has no such branch yet.
+func askHead(ctx context.Context, l login, videoID, branch string) (siteHead, bool, error) {
+	args := map[string]any{"videoId": videoID}
+	if branch != "main" {
+		args["branch"] = branch
+	}
+	var head *siteHead
+	if err := l.callCtx(ctx, "query", "cli:head", l.authed(args), &head); err != nil || head == nil {
+		return siteHead{}, false, err
+	}
+	return *head, true, nil
+}
+
 // findStored notes the versions v2.video already has, so their media isn't needed again: the site keeps
-// a stored version as it is, and may have deleted the videos of someone's versions once the owner merged
-// them, which a folder cloned since never got. In a folder of someone added to the video they are the ones
-// cli:lines lists, and the answer is returned for addReady; in the owner's folder, every version up to the
-// site's newest when that is this folder's own. A site that doesn't answer cli:head has none noted, and
-// the push sends every version's media as before.
-func (b pushBuild) findStored(l login, videoID string, versions []string) ([]siteLine, error) {
+// a stored version as it is, and may have deleted the videos of a branch's versions once it was merged,
+// which a folder switched to it since never got. They are every version up to the site's newest of the
+// branch, when that is this folder's own. A site that doesn't answer cli:head has none noted, and the
+// push sends every version's media.
+func (b pushBuild) findStored(l login, videoID string, versions []string) error {
 	if videoID == "" {
-		return nil, nil
-	}
-	if b.fork > 0 {
-		var lines []siteLine
-		if err := l.call("query", "cli:lines", l.authed(map[string]any{"videoId": videoID}), &lines); err != nil {
-			return nil, err
-		}
-		if line := b.mine(lines); line != nil {
-			for _, v := range line.Versions {
-				b.stored[int(v.N)] = v.Commit
-			}
-		}
-		return lines, nil
-	}
-	var head struct {
-		N      whole
-		Commit string
+		return nil
 	}
 	// An unanswered cli:head leaves Commit empty.
-	_ = l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head)
-	if head.Commit == "" || !sameCommit(b.dir, int(head.N), head.Commit) {
-		return nil, nil
+	head, _, _ := askHead(context.Background(), l, videoID, cmp.Or(b.branch, "main"))
+	if head.Commit == "" || !sameCommit(b.dir, b.refs, int(head.N), head.Commit) {
+		return nil
 	}
 	for _, v := range versions {
 		if n, _ := strconv.Atoi(strings.TrimPrefix(v, "v")); n <= int(head.N) {
-			commit, err := gitx.Run(b.dir, "rev-parse", v+"^{commit}")
+			commit, err := gitx.Run(b.dir, "rev-parse", b.refs+v+"^{commit}")
 			if err != nil {
-				return nil, err
+				return err
 			}
 			b.stored[n] = strings.TrimSpace(commit)
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (b pushBuild) addFile(sum, path string) error {
@@ -134,19 +141,20 @@ func (b pushBuild) addData(data []byte) string {
 // render, the render's shape, poster and, for a big render, a 1080p copy.
 func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	n, _ := strconv.Atoi(strings.TrimPrefix(v, "v"))
-	info, err := commitAt(b.dir, v)
+	ref := b.refs + v
+	info, err := commitAt(b.dir, ref)
 	if err != nil {
 		return pushVersion{}, err
 	}
-	assets, err := savedAssetsAt(b.dir, v)
+	assets, err := savedAssetsAt(b.dir, ref)
 	if err != nil {
 		return pushVersion{}, err
 	}
-	commit, err := gitx.Run(b.dir, "rev-parse", v+"^{commit}")
+	commit, err := gitx.Run(b.dir, "rev-parse", ref+"^{commit}")
 	if err != nil {
 		return pushVersion{}, err
 	}
-	entries, err := lsTree(b.dir, v)
+	entries, err := lsTree(b.dir, ref)
 	if err != nil {
 		return pushVersion{}, err
 	}
@@ -155,7 +163,7 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 		return pushVersion{}, err
 	}
 	// The bundle packs v's commits, minus what the previous version's bundle carried.
-	bundleArgs := []string{"bundle", "create", "-", v}
+	bundleArgs := []string{"bundle", "create", "-", ref}
 	if prev != "" {
 		bundleArgs = append(bundleArgs, "^"+prev)
 	}
@@ -168,9 +176,8 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 		Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Readme: readme,
 		Changes: info.Changes, Assemble: info.Assemble, Render: info.Render, Files: []pushFile{},
 	}
-	if b.fork > 0 {
-		pv.Base = b.fork
-		if pv.Proof, err = b.proofOf(b.dir, v); err != nil {
+	if b.branch != "" {
+		if pv.Proof, err = b.proofOf(b.dir, ref); err != nil {
 			return pushVersion{}, err
 		}
 	}
@@ -296,7 +303,7 @@ func (b pushBuild) addCode(v string, entries []treeEntry, assets map[string]asse
 			if link {
 				f.Source = "symlink"
 			}
-			if b.fork > 0 {
+			if b.branch != "" {
 				f.ID = e.object
 			}
 			b.code[e.mode+e.object] = f

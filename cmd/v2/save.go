@@ -40,7 +40,7 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := refuseFrom(dir, "saved"); err != nil {
+	if err := refuseMain(dir, "saved"); err != nil {
 		return "", err
 	}
 	if in.message == "" || len(in.changes) == 0 {
@@ -175,20 +175,16 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err := settleComments(dir, version, in.resolves); err != nil {
 		return "", fmt.Errorf("saved %s, but the comments weren't updated: %w", version, err)
 	}
-	own := whose(dir)
-	if own != "" {
-		own += "; "
-	}
-	fmt.Printf("saved %s (%s%d files, %d binaries)\n", versionName(currentBranch(dir), version), own, len(files), len(assets))
+	fmt.Printf("saved %s (%d files, %d binaries)\n", versionName(currentBranch(dir), version), len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
 }
 
-// refuseFrom refuses a command that would add a version in a folder of someone else's versions (clone
-// --from): only they add to them. done finishes its message ("saved").
-func refuseFrom(dir, done string) error {
-	if from := gitx.Config(dir, "v2.from"); from != "" {
-		return fmt.Errorf("nothing %s: this folder holds %s's versions, to watch, run and read. Only %s adds to %s's versions; to build on it, wait for the owner to take it, then catch up (`v2 catchup`) in your own folder of the video", done, from, from, from)
+// refuseMain refuses a command that would add to main in a collaborator's folder: only the video's
+// owner adds to main, by merging branches. done finishes its message ("saved").
+func refuseMain(dir, done string) error {
+	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
+		return fmt.Errorf("nothing %s: on this video only its owner adds to main, by merging branches. Make a branch for your work: `v2 branch <name>` (unsaved changes come along), then run this again", done)
 	}
 	return nil
 }

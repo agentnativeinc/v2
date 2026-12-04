@@ -52,6 +52,7 @@ type versionView struct {
 type diffServer struct {
 	dir, objects string
 	refs         string             // where the versions of the branch the server started on live
+	branch       string             // that branch
 	views        *memo[versionView] // by version
 	probes       *memo[media.Info]  // by render sha256, like posters and peaks
 	posters      *memo[[]byte]
@@ -70,7 +71,8 @@ func runDiff(dir string, port int, open bool) error {
 		return err
 	}
 	project := filepath.Base(abs)
-	s := &diffServer{dir: dir, objects: objectsDir(dir), refs: versionRefs(dir)}
+	s := &diffServer{dir: dir, objects: objectsDir(dir), refs: versionRefs(dir), branch: currentBranch(dir)}
+	fetchRenders(dir, s.refs)
 	s.views = newMemo(s.loadView)
 	s.probes = newMemo(func(sum string) (media.Info, error) { return media.Probe(store.Path(s.objects, sum)), nil })
 	s.posters = newMemo(func(sum string) ([]byte, error) {
