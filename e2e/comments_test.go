@@ -17,8 +17,8 @@ func TestCommentsReachTheAgentAndCloseOnSave(t *testing.T) {
 
 	url := serveDiff(t, proj)
 
-	post := func(fields map[string]string, drawing []byte) {
-		body, contentType := commentForm(t, fields, drawing)
+	postImage := func(fields map[string]string, drawing, attachment []byte) {
+		body, contentType := commentFormWithAttachment(t, fields, drawing, attachment, "reference.jpg")
 		resp, err := http.Post(url+"api/comments", contentType, body)
 		if err != nil {
 			t.Fatalf("post comment: %v", err)
@@ -28,11 +28,15 @@ func TestCommentsReachTheAgentAndCloseOnSave(t *testing.T) {
 			t.Fatalf("post comment: %v", resp.Status)
 		}
 	}
-	post(map[string]string{"version": "v1", "at": "13.2", "text": "make this card bigger"}, []byte("\x89PNG fake"))
+	post := func(fields map[string]string, drawing []byte) { postImage(fields, drawing, nil) }
+	postImage(map[string]string{"version": "v1", "at": "13.2", "text": "make this card bigger"}, []byte("\x89PNG fake"), []byte{0xff, 0xd8, 0xff, 0xe0, 0, 0, 0})
 	post(map[string]string{"version": "v1", "at": "24", "text": "hold the branch a beat longer"}, nil)
 
 	if got := read(t, filepath.Join(proj, ".v2/comments/c1.png")); got != "\x89PNG fake" {
 		t.Fatalf("drawing = %q", got)
+	}
+	if got := read(t, filepath.Join(proj, ".v2/comments/c1-attachment.jpg")); got != string([]byte{0xff, 0xd8, 0xff, 0xe0, 0, 0, 0}) {
+		t.Fatalf("attachment = %q", got)
 	}
 	// Comments are temporary: git never sees them, so they don't block a restore.
 	clean(t, proj)
@@ -41,7 +45,7 @@ func TestCommentsReachTheAgentAndCloseOnSave(t *testing.T) {
 	resolved, err := filepath.EvalSymlinks(proj)
 	must(t, err)
 	out, _ := v2(t, filepath.Join(proj, "src"), nil, "comments")
-	for _, want := range []string{"c1 on v1 at 0:13.2: make this card bigger", "drawing: " + filepath.Join(resolved, ".v2/comments/c1.png"), "c2 on v1 at 0:24: hold the branch"} {
+	for _, want := range []string{"c1 on v1 at 0:13.2: make this card bigger", "drawing: " + filepath.Join(resolved, ".v2/comments/c1.png"), "attachment: " + filepath.Join(resolved, ".v2/comments/c1-attachment.jpg"), "c2 on v1 at 0:24: hold the branch"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("comments output lacks %q:\n%s", want, out)
 		}
@@ -63,6 +67,9 @@ func TestCommentsReachTheAgentAndCloseOnSave(t *testing.T) {
 	save(t, filepath.Join(proj, "src"), "-m", "hold", "--change", "0:22-0:25 branch holds longer", "--resolves", "c2")
 	if _, err := os.Stat(filepath.Join(proj, ".v2/comments/c1.png")); !os.IsNotExist(err) {
 		t.Fatal("c1's drawing outlived the next save")
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".v2/comments/c1-attachment.jpg")); !os.IsNotExist(err) {
+		t.Fatal("c1's attachment outlived the next save")
 	}
 	if strings.Contains(read(t, filepath.Join(proj, ".v2/comments/comments.json")), `"c1"`) {
 		t.Fatal("c1 outlived the next save")
@@ -143,8 +150,8 @@ func TestDrawingPathStaysInComments(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "precious.txt")
 	must(t, os.WriteFile(outside, []byte("keep"), 0o644))
 	climb := strings.Repeat("../", 40) + strings.TrimPrefix(outside, "/")
-	put(t, proj, ".v2/comments/comments.json", `[{"id":"c1","version":"v1","at":1,"text":"open","drawing":"`+climb+`","created_at":"x"},`+
-		`{"id":"c2","version":"v1","at":1,"text":"done","drawing":"`+climb+`","created_at":"x","done_in":"v1"}]`)
+	put(t, proj, ".v2/comments/comments.json", `[{"id":"c1","version":"v1","at":1,"text":"open","drawing":"`+climb+`","attachment":"`+climb+`","created_at":"x"},`+
+		`{"id":"c2","version":"v1","at":1,"text":"done","drawing":"`+climb+`","attachment":"`+climb+`","created_at":"x","done_in":"v1"}]`)
 
 	if out, _ := v2(t, proj, nil, "comments"); strings.Contains(out, "precious") {
 		t.Fatalf("comments pointed the agent outside the project:\n%s", out)
@@ -173,7 +180,18 @@ func TestPageEditsComments(t *testing.T) {
 	save(t, proj, "-m", "first", "--change", "title card")
 	url := serveDiff(t, proj)
 
-	body, contentType := commentForm(t, map[string]string{"version": "v1", "at": "2", "text": "warmer colors"}, []byte("\x89PNG drawn"))
+	badBody, badType := commentFormWithAttachment(t, map[string]string{"version": "v1", "at": "2", "text": "bad image"}, nil, []byte("not an image"), "notes.txt")
+	badReq, err := http.NewRequest(http.MethodPost, url+"api/comments", badBody)
+	must(t, err)
+	badReq.Header.Set("Content-Type", badType)
+	badResp, err := http.DefaultClient.Do(badReq)
+	must(t, err)
+	must(t, badResp.Body.Close())
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid attachment status = %d, want %d", badResp.StatusCode, http.StatusBadRequest)
+	}
+
+	body, contentType := commentFormWithAttachment(t, map[string]string{"version": "v1", "at": "2", "text": "warmer colors"}, []byte("\x89PNG drawn"), []byte{0xff, 0xd8, 0xff, 0xe0, 0, 0, 0}, "screenshot.jpg")
 	resp, err := http.Post(url+"api/comments", contentType, body)
 	must(t, err)
 	must(t, resp.Body.Close())
@@ -182,6 +200,17 @@ func TestPageEditsComments(t *testing.T) {
 	}
 	if got := get(t, url+"comments/c1.png", "", 200); got != "\x89PNG drawn" {
 		t.Fatalf("drawing = %q", got)
+	}
+	if !strings.Contains(get(t, url+"api/comments", "", 200), `"attachment":"c1-attachment.jpg"`) {
+		t.Fatal("the page doesn't list the attached image")
+	}
+	if got := get(t, url+"comments/c1-attachment.jpg", "", 200); got != string([]byte{0xff, 0xd8, 0xff, 0xe0, 0, 0, 0}) {
+		t.Fatalf("attachment = %q", got)
+	}
+	resolved, err := filepath.EvalSymlinks(proj)
+	must(t, err)
+	if out, _ := v2(t, proj, nil, "comments"); !strings.Contains(out, "attachment: "+filepath.Join(resolved, ".v2/comments/c1-attachment.jpg")) {
+		t.Fatalf("comments output lacks the attachment path:\n%s", out)
 	}
 
 	edit := func(path string, want int) {
@@ -206,7 +235,7 @@ func TestPageEditsComments(t *testing.T) {
 	edit("c9/done", 404)
 	edit("c1/frobnicate", 404)
 	edit("c1/delete", 200)
-	if open() || exists(filepath.Join(proj, ".v2/comments/c1.png")) {
+	if open() || exists(filepath.Join(proj, ".v2/comments/c1.png")) || exists(filepath.Join(proj, ".v2/comments/c1-attachment.jpg")) {
 		t.Fatal("a deleted comment or its drawing is still there")
 	}
 }

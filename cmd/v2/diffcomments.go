@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -37,7 +38,7 @@ func (s *diffServer) listComments(w http.ResponseWriter, _ *http.Request) {
 	sendJSON(w, append([]comment{}, cs...))
 }
 
-// addComment takes a form: version, at, text, and optionally a drawing (PNG).
+// addComment takes a form: version, at, text, and optionally a drawing (PNG) and image attachment.
 func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil { //nolint:gosec // G120: the body is capped by MaxBytesReader just above
@@ -59,14 +60,53 @@ func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var attachment []byte
+	attachmentExt := ""
+	if f, _, err := r.FormFile("attachment"); err == nil {
+		attachment, attachmentExt, err = readAttachment(f)
+		_ = f.Close()
+		if err != nil {
+			fail(w, err, http.StatusBadRequest)
+			return
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, err := addComment(s.dir, comment{Version: r.FormValue("version"), At: at, Text: text}, drawing)
+	c, err := addComment(s.dir, comment{Version: r.FormValue("version"), At: at, Text: text}, drawing, attachment, attachmentExt)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
 	sendJSON(w, c)
+}
+
+const maxCommentAttachment = 10 << 20
+
+// readAttachment accepts the image formats browsers can preview reliably and gives each
+// upload a server-controlled extension. The multipart body is capped separately above.
+func readAttachment(r io.Reader) ([]byte, string, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxCommentAttachment+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(b) > maxCommentAttachment {
+		return nil, "", fmt.Errorf("image attachments must be %d MB or smaller", maxCommentAttachment>>20)
+	}
+	switch http.DetectContentType(b) {
+	case "image/png":
+		return b, ".png", nil
+	case "image/jpeg":
+		return b, ".jpg", nil
+	case "image/gif":
+		return b, ".gif", nil
+	case "image/webp":
+		return b, ".webp", nil
+	}
+	// net/http's content sniffer does not identify WebP on every Go version.
+	if len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP" {
+		return b, ".webp", nil
+	}
+	return nil, "", errors.New("image attachments must be PNG, JPEG, GIF or WebP files")
 }
 
 // editComment marks a comment done, reopens it or deletes it. Ticking done on the page marks it
@@ -91,6 +131,7 @@ func (s *diffServer) editComment(w http.ResponseWriter, r *http.Request) {
 		cs[i].DoneIn = ""
 	case "delete":
 		removeDrawing(s.dir, cs[i])
+		removeAttachment(s.dir, cs[i])
 		cs = slices.Delete(cs, i, i+1)
 	default:
 		http.NotFound(w, r)

@@ -14,13 +14,14 @@ import (
 
 // Comments are the user's comments on a version, left on the `v2 diff` page for the agent to act on.
 // They're temporary: kept in .v2/comments (never in git), marked done by the save that fixes them,
-// and deleted by the save after that.
+// and deleted by the save after that. Drawings and image attachments are stored beside the JSON.
 type comment struct {
 	ID        string  `json:"id"`
 	Version   string  `json:"version"`
 	At        float64 `json:"at"`
 	Text      string  `json:"text"`
 	Drawing   string  `json:"drawing,omitempty"` // the frame with the user's marks, a PNG in .v2/comments
+	Attachment string  `json:"attachment,omitempty"` // an image the user attached, in .v2/comments
 	CreatedAt string  `json:"created_at"`
 	DoneIn    string  `json:"done_in,omitempty"` // the version that fixed it, or "you" when ticked on the page
 }
@@ -37,6 +38,13 @@ func removeDrawing(dir string, c comment) {
 	}
 }
 
+// removeAttachment deletes c's attached image, if it has one.
+func removeAttachment(dir string, c comment) {
+	if c.Attachment != "" {
+		_ = os.Remove(filepath.Join(commentsDir(dir), c.Attachment))
+	}
+}
+
 func commentsDir(dir string) string {
 	return filepath.Join(dir, ".v2", "comments")
 }
@@ -49,6 +57,9 @@ func readComments(dir string) ([]comment, error) {
 	for i, c := range cs {
 		if c.Drawing != filepath.Base(c.Drawing) || strings.HasPrefix(c.Drawing, ".") {
 			cs[i].Drawing = ""
+		}
+		if c.Attachment != filepath.Base(c.Attachment) || strings.HasPrefix(c.Attachment, ".") {
+			cs[i].Attachment = ""
 		}
 	}
 	return cs, nil
@@ -80,8 +91,8 @@ func nextCommentID(cs []comment) string {
 	return "c" + strconv.Itoa(last+1)
 }
 
-// addComment stores the drawing, if any, as <id>.png.
-func addComment(dir string, c comment, drawing []byte) (comment, error) {
+// addComment stores the drawing and attached image, if any, in .v2/comments.
+func addComment(dir string, c comment, drawing []byte, attachment []byte, attachmentExt string) (comment, error) {
 	cs, err := readComments(dir)
 	if err != nil {
 		return c, err
@@ -93,6 +104,15 @@ func addComment(dir string, c comment, drawing []byte) (comment, error) {
 		}
 		c.Drawing = c.ID + ".png"
 		if err := walk.WriteFile(filepath.Join(commentsDir(dir), c.Drawing), drawing); err != nil {
+			return c, err
+		}
+	}
+	if attachment != nil {
+		if err := protectComments(dir); err != nil { // keep the folder protected before the image goes in it
+			return c, err
+		}
+		c.Attachment = c.ID + "-attachment" + attachmentExt
+		if err := walk.WriteFile(filepath.Join(commentsDir(dir), c.Attachment), attachment); err != nil {
 			return c, err
 		}
 	}
@@ -137,6 +157,7 @@ func settleComments(dir, version string, resolves []string) error {
 	for _, c := range cs {
 		if c.DoneIn != "" {
 			removeDrawing(dir, c)
+			removeAttachment(dir, c)
 			continue
 		}
 		if slices.Contains(resolves, c.ID) {
@@ -223,6 +244,9 @@ func runComments(dir string) error {
 		fmt.Printf("\n%s on %s at %s: %s\n", c.ID, c.Version, timecode(c.At), c.Text)
 		if c.Drawing != "" {
 			fmt.Printf("  drawing: %s (that frame, with what the user marked on it)\n", filepath.Join(commentsDir(dir), c.Drawing))
+		}
+		if c.Attachment != "" {
+			fmt.Printf("  attachment: %s (image attached to the comment)\n", filepath.Join(commentsDir(dir), c.Attachment))
 		}
 	}
 	// The label goes before the text, where free text can't push it out of sight.
