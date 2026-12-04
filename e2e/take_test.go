@@ -60,7 +60,7 @@ func TestTakeReviewsThenMerges(t *testing.T) {
 	put(t, added, "src/ending.txt", "my ending, shorter still")
 	save(t, added, "-m", "shorter still", "--prompt", "even shorter", "--change", "shorter still")
 	mustRun(t, added, env, "push")
-	if out, code := v2(t, owner, env, "take", "alice", "v2"); code != 1 || !strings.Contains(out, "nothing taken: Alice's newest version is v3, not v2. Review it again with `v2 take alice`") {
+	if out, code := v2(t, owner, env, "take", "alice", "v2"); code != 1 || !strings.Contains(out, "nothing taken: Alice's newest version is v3, not v2, and only someone's newest version can be taken. Review it again with `v2 take alice`") {
 		t.Fatalf("take of a version no longer the newest: exit %d: %s", code, out)
 	}
 	if git(t, owner, "tag", "--list") != before[1] || len(site.takes) != 0 {

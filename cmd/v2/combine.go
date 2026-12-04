@@ -23,8 +23,11 @@ import (
 const mainRefs = "refs/v2/main/"
 
 func catchupLine(dir string, l login, p siteProject, fork int) error {
-	if p.Line == nil || int(p.Line.Fork) != fork {
-		return errors.New("v2.video has no versions of yours on this video that started from this folder's (were you removed from it?), so there is nothing to catch up with")
+	if err := fromFork(&p, fork); err != nil {
+		return err
+	}
+	if err := settleOwn(dir); err != nil {
+		return err
 	}
 	if finished, err := resume(dir, p.Owner); finished || err != nil {
 		return err
@@ -37,6 +40,11 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 			return err
 		}
 		return fmt.Errorf("nothing changed: save first (`v2 save ...`), then run `v2 catchup` again. Unsaved:\n  %s", strings.Join(dirty, "\n  "))
+	}
+	// Their own versions on v2.video that this folder lacks, pushed from another of their folders, come
+	// in first, the way the owner's folder brings in the site's.
+	if done, err := catchupMine(dir, l, p); done || err != nil {
+		return err
 	}
 	for _, v := range p.Ahead {
 		if v.Commit == "" || !validSum.MatchString(v.Bundle) {
@@ -89,7 +97,60 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 		fmt.Printf("%s: recorded, nothing to render or save\n", strings.Join(recorded, "; "))
 		return nil
 	}
-	return combine(dir, strings.TrimSpace(start), tipRef, span(brought), p.Owner, recorded)
+	return combine(dir, strings.TrimSpace(start), tipRef, fmt.Sprintf("brought in %s from %s's versions", span(brought), p.Owner), p.Owner+"'s "+span(brought), p.Owner, recorded)
+}
+
+// fromFork checks that the site's line of this person starts where the folder's does, fork. Before their
+// first push the site offers a line from the owner's newest, so p is changed to start at fork, with the
+// owner's versions after it as the ones the folder lacks.
+func fromFork(p *siteProject, fork int) error {
+	if p.Line != nil && int(p.Line.Fork) > fork && p.LatestN == 0 {
+		p.Ahead = append(slices.DeleteFunc(slices.Clone(p.Versions), func(v siteVersion) bool { return int(v.N) <= fork }), p.Ahead...)
+		p.Versions = slices.DeleteFunc(p.Versions, func(v siteVersion) bool { return int(v.N) > fork })
+		p.Line.Fork = whole(fork)
+	}
+	if p.Line == nil || int(p.Line.Fork) != fork {
+		return errors.New("v2.video has no versions of yours on this video that started from this folder's (were you removed from it?), so there is nothing to catch up with")
+	}
+	return nil
+}
+
+// catchupMine brings in the versions of this folder's line on v2.video that it doesn't have, pushed
+// from another of the person's folders, and says whether there were any. Their own unpushed versions
+// here are combined with them as the owner's are with the site's (catchupOwn).
+func catchupMine(dir string, l login, p siteProject) (bool, error) {
+	plan, err := planClone(p)
+	if err != nil {
+		return false, err
+	}
+	here, err := newestHere(dir)
+	if err != nil {
+		return false, err
+	}
+	shared := sharedWith(dir, plan.own, here)
+	newer, err := newerVersions(plan.own, shared)
+	if err != nil || len(newer) == 0 {
+		return false, err
+	}
+	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	if err := c.fetchHistory(newer, catchupRefs); err != nil {
+		return true, err
+	}
+	media, err := c.gitMedia(newer, catchupRefs)
+	if err != nil {
+		return true, err
+	}
+	if err := c.fetch("media", media); err != nil {
+		return true, err
+	}
+	if here > shared {
+		return true, catchupOwn(dir, shared, here, newer, false)
+	}
+	if err := moveToSite(dir, newer, ownSpan(newer)); err != nil {
+		return true, err
+	}
+	fmt.Printf("brought in %s, pushed from another of your folders: this folder is on %s now\n", ownSpan(newer), newer[len(newer)-1].tag())
+	return true, nil
 }
 
 // fetchAhead fetches the owner's versions in ahead under mainRefs, and checks the merges among them as
@@ -137,10 +198,11 @@ func record(dir string, ahead []siteVersion) ([]string, []siteVersion, error) {
 	return recorded, nil, nil
 }
 
-// combine starts git's merge of the owner's version at tipRef, settles v2's records and the media, and
-// says what is left to do. names says which owner versions it brings, start is HEAD before any recorded
-// merge, so a refusal can undo them.
-func combine(dir, start, tipRef, names, owner string, recorded []string) error {
+// combine starts git's merge of the versions at tipRef, settles v2's records and the media, and says
+// what is left to do. said is what it brought in ("brought in V3 from alice's versions"), theirs names
+// those versions ("alice's V3"), owner the side they're from in git's marks; start is HEAD before any
+// recorded merge, so a refusal can undo them.
+func combine(dir, start, tipRef, said, theirs, owner string, recorded []string) error {
 	undo := func(err error) error {
 		if _, e := gitx.Run(dir, "reset", "-q", "--soft", start); e != nil {
 			return e
@@ -152,9 +214,8 @@ func combine(dir, start, tipRef, names, owner string, recorded []string) error {
 		return undo(err)
 	}
 	if len(both) > 0 {
-		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s's %s, and v2 can't yet combine two versions of a media file, so this folder can't bring in %s. Tell the user which file it is, and that v2 can't combine it yet", strings.Join(both, ", "), owner, names, names))
+		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't yet combine two versions of a media file, so this folder can't bring in %s. Tell the user which file it is, and that v2 can't combine it yet", strings.Join(both, ", "), theirs, theirs))
 	}
-	said := fmt.Sprintf("brought in %s from %s's versions", names, owner)
 	if len(recorded) > 0 {
 		said += " (and " + strings.Join(recorded, "; ") + ")"
 	}
@@ -473,7 +534,7 @@ func refuseUnfinished(dir, render string, assets map[string]asset) error {
 			return err
 		}
 		if now != "" && now == was[render].Sha256 {
-			return fmt.Errorf("nothing saved: %s is still a video from before `v2 catchup` combined the owner's changes with yours; render the video again, then save", render)
+			return fmt.Errorf("nothing saved: %s is still a video from before `v2 catchup` combined %s with yours; render the video again, then save", render, broughtIn(dir))
 		}
 	}
 	return nil
@@ -499,6 +560,18 @@ func underway(dir, owner string) error {
 	return fmt.Errorf("a catch-up is under way: once %s, run `v2 save` and `v2 push` to finish it. %s", strings.Join(left, ", and "), undoIt)
 }
 
+// broughtIn names what a catch-up under way brought in: the owner's changes, or, in a catch-up over the
+// folder's own unpushed work (catchupOwn), the newer versions on v2.video.
+func broughtIn(dir string) string {
+	switch {
+	case readOwn(dir) == nil:
+		return "the owner's changes"
+	case lineFork(dir) > 0:
+		return "your versions from another folder"
+	}
+	return "v2.video's newer versions"
+}
+
 // undoIt says how to go back to before a catch-up.
 const undoIt = "To go back to before it instead, run `v2 catchup --undo`"
 
@@ -509,7 +582,7 @@ func refuseCatchup(dir, done string) error {
 	case said != "" || (unmerged(dir) && !merging(dir)):
 		return fmt.Errorf("nothing %s: `v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it. %s", done, undoIt)
 	case merging(dir):
-		return fmt.Errorf("nothing %s: a catch-up is under way, and the owner's changes it brought in aren't saved yet. Finish it (run `v2 catchup` to see what's left), or run `v2 catchup --undo` to go back to before it", done)
+		return fmt.Errorf("nothing %s: a catch-up is under way, and %s it brought in aren't saved yet. Finish it (run `v2 catchup` to see what's left), or run `v2 catchup --undo` to go back to before it", done, broughtIn(dir))
 	}
 	return nil
 }
@@ -697,6 +770,15 @@ func ownMerge(dir, ref string) (int, error) {
 		return 0, nil
 	}
 	return info.From.N, nil
+}
+
+// ownSpan names someone's own versions in their folder, like "your version 2" or "your versions 2-3".
+func ownSpan(versions []siteVersion) string {
+	first, last := versions[0].N, versions[len(versions)-1].N
+	if first == last {
+		return fmt.Sprintf("your version %d", first)
+	}
+	return fmt.Sprintf("your versions %d-%d", first, last)
 }
 
 // span names versions like "V3" or "V3-V5".

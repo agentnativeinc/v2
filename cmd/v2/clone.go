@@ -190,7 +190,11 @@ func runClone(address, dir, from string) error {
 	}
 	dir = filepath.Clean(dir)
 	if _, err := os.Lstat(dir); err == nil {
-		return fmt.Errorf("%s already exists; pick another folder: v2 clone %s <folder>", dir, address)
+		again := address
+		if from != "" {
+			again += " --from " + from
+		}
+		return fmt.Errorf("%s already exists; pick another folder: v2 clone %s <folder>", dir, again)
 	}
 	part, err := filepath.Abs(dir + ".part")
 	if err != nil {

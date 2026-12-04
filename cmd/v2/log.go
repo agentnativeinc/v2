@@ -90,6 +90,9 @@ func printVersion(dir, name, rev, prev, by string) error {
 	}
 	savedAt := strings.Replace(strings.TrimSuffix(info.SavedAt, "Z"), "T", " ", 1) + " UTC"
 
+	if info.From != nil {
+		by += fmt.Sprintf("  (from %s's v%d)", info.From.By, info.From.N)
+	}
 	fmt.Printf("%s  %s  %s%s\n", name, savedAt, info.Message, by)
 	if len(info.Prompts) > 0 {
 		fmt.Printf("    prompts:  \"%s\"\n", strings.Join(info.Prompts, `" ; "`))

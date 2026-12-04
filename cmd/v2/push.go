@@ -134,6 +134,8 @@ func sayPushed(link string, pushed []float64, fork int) {
 	}
 	first, last := pushed[0], pushed[len(pushed)-1]
 	switch {
+	case fork == 0 && first == last:
+		fmt.Printf("pushed v%g: %s\n", first, link)
 	case fork == 0:
 		fmt.Printf("pushed v%g-v%g: %s\n", first, last, link)
 	case first == last:

@@ -139,7 +139,6 @@ func runCatchup(dir string) error {
 		return err
 	}
 	tip := newer[len(newer)-1]
-	tipRef := catchupRefs + tip.tag()
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
 	if err := c.fetchHistory(newer, catchupRefs); err != nil {
 		return err
@@ -157,22 +156,29 @@ func runCatchup(dir string) error {
 	if here > shared || len(dirty) > 0 {
 		return catchupOwn(dir, shared, here, newer, len(dirty) > 0)
 	}
-	if err := moveTo(dir, tipRef, "bring in "+span(newer)); err != nil {
+	if err := moveToSite(dir, newer, span(newer)); err != nil {
 		return err
 	}
-	// HEAD moves before the tags are made: a run stopped in between is finished by running it again.
-	if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
-		return err
-	}
-	if err := retag(dir, shared, here, newer); err != nil {
-		return err
-	}
-	whose := ""
-	if info, err := commitAt(dir, tip.tag()); err == nil && info.From != nil {
-		whose = fmt.Sprintf(" (%s's version, merged on v2.video)", info.From.By)
-	}
-	fmt.Printf("brought in %s%s: this folder is on %s now\n", span(newer), whose, tip.tag())
+	fmt.Printf("brought in %s%s: this folder is on %s now\n", span(newer), whoseMerges(dir, newer), tip.tag())
 	return nil
+}
+
+// whoseMerges names, of the versions catch-up brought in, each one merged from someone's own versions,
+// since they may not all be the same person's: " (V3 is Alice's version, merged on v2.video)".
+func whoseMerges(dir string, newer []siteVersion) string {
+	var merged []string
+	for _, v := range newer {
+		if info, err := commitAt(dir, v.tag()); err == nil && info.From != nil {
+			merged = append(merged, fmt.Sprintf("V%d is %s's version", v.N, info.From.By))
+			if len(newer) == 1 {
+				merged[0] = info.From.By + "'s version"
+			}
+		}
+	}
+	if len(merged) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(merged, ", ") + ", merged on v2.video)"
 }
 
 // fetchedAs names version n's commit during a catch-up of a folder whose newest version the site has
@@ -212,13 +218,16 @@ func newerVersions(site []siteVersion, shared int) ([]siteVersion, error) {
 	return newer, nil
 }
 
-// retag makes the folder's tags the site's: the versions saved here after shared and never pushed
-// lose theirs (their work is in HEAD), and the site's newer versions get theirs.
-func retag(dir string, shared, here int, newer []siteVersion) error {
-	for n := shared + 1; n <= here; n++ {
-		if _, err := gitx.Run(dir, "tag", "-d", tagOf(n)); err != nil {
-			return err
-		}
+// moveToSite moves a folder with no versions of its own since the site's to the site's newer versions,
+// fetched under catchupRefs, and tags them. The errors call them names.
+func moveToSite(dir string, newer []siteVersion, names string) error {
+	tip := newer[len(newer)-1]
+	if err := moveTo(dir, catchupRefs+tip.tag(), "bring in "+names); err != nil {
+		return err
+	}
+	// HEAD moves before the tags are made: a run stopped in between is finished by running it again.
+	if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
+		return err
 	}
 	for _, v := range newer {
 		if _, err := gitx.Run(dir, "tag", v.tag(), v.Commit); err != nil {
@@ -236,6 +245,13 @@ func retag(dir string, shared, here int, newer []siteVersion) error {
 // collaborator's catch-up does, and the next save is the version after the site's newest.
 func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) error {
 	tip := newer[len(newer)-1]
+	// In the folder of someone added to the video, the site's newer versions are their own, pushed from
+	// another of their folders.
+	names, said, theirs, side := span(newer), "brought in "+span(newer)+" from v2.video's versions", ownerSide+"'s "+span(newer), ownerSide
+	if lineFork(dir) > 0 {
+		names = ownSpan(newer)
+		said, theirs, side = "brought in "+names+", pushed from another of your folders", names+" pushed from another of your folders", "your other folder"
+	}
 	st, err := startOwn(dir, shared, here, newer, dirty)
 	if err != nil {
 		return err
@@ -265,7 +281,7 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 	}
 	if !mine {
 		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
-		if err := moveTo(dir, tip.Commit, "bring in "+span(newer)); err != nil {
+		if err := moveTo(dir, tip.Commit, "bring in "+names); err != nil {
 			return fail(err)
 		}
 		if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {
@@ -274,10 +290,10 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 		if err := st.retag(dir); err != nil {
 			return err
 		}
-		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", span(newer), tip.tag(), tip.tag())
+		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", names, tip.tag(), tip.tag())
 		return st.done(dir)
 	}
-	err = combine(dir, st.Start, tip.Commit, span(newer), ownerSide, nil)
+	err = combine(dir, st.Start, tip.Commit, said, theirs, side, nil)
 	if !merging(dir) && !holds(dir, "HEAD", tip.Commit) {
 		return fail(err)
 	}
@@ -512,12 +528,12 @@ func commitUnsaved(dir string) error {
 // carriedPrompts is the prompts of the owner's versions that a catch-up under way took the tags of
 // (saved here, never pushed), oldest first: the save that finishes it records them with its own.
 func carriedPrompts(dir string) ([]string, error) {
-	if !merging(dir) || lineFork(dir) > 0 {
+	if !merging(dir) || readOwn(dir) == nil {
 		return nil, nil
 	}
 	// The commits that saved a version and have no tag now; the unsaved work catch-up committed
-	// leaves commit.json alone.
-	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--", commitFile)
+	// leaves commit.json alone. The owner's versions in a collaborator's folder aren't tags.
+	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--glob="+mainRefs+"*", "--", commitFile)
 	if err != nil {
 		return nil, err
 	}
