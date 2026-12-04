@@ -296,8 +296,8 @@ func TestCatchupAsksAboutAFileOneSideDeleted(t *testing.T) {
 			t.Fatalf("keep of another file: exit %d: %s", code, out)
 		}
 
-		if ownerDeletes { // kept
-			if out := mustRun(t, added, env, "catchup", "--keep", "src/edit.txt"); !strings.Contains(out, "kept src/edit.txt; a catch-up is under way: once the video is rendered again") {
+		if ownerDeletes { // kept, named from the folder the command runs in
+			if out := mustRun(t, filepath.Join(added, "src"), env, "catchup", "--keep", "edit.txt"); !strings.Contains(out, "kept src/edit.txt; a catch-up is under way: once the video is rendered again") {
 				t.Fatalf("keep: %s", out)
 			}
 		} else { // dropped
@@ -354,29 +354,42 @@ func TestCatchupStoppedHalfwayIsFinishedOrUndone(t *testing.T) {
 		t.Fatalf("undo again: exit %d: %s", code, out)
 	}
 
-	stop := func() {
-		t.Helper()
-		put(t, added, ".git/v2-catchup", "brought in V3 from alice's versions")
-		_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
-		if !strings.Contains(read(t, filepath.Join(added, ".v2/commit.json")), "<<<<<<<") || exists(filepath.Join(added, "assets/generated/music.mp3")) {
-			t.Fatal("the stopped state isn't git's merge with v2's records and media not yet settled")
+	// Each state a stop leaves, the music half fetched in all of them: while v2 fetched the media, as git
+	// began merging (its files are marked, but it doesn't yet say it is merging), and after git merged.
+	tmp := filepath.Join(added, "assets/generated/music.mp3.restore.v2tmp")
+	stops := map[string]func(){
+		"fetching": func() {},
+		"git starting": func() {
+			_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
+			put(t, added, ".git/MERGE_HEAD", "")
+		},
+		"git merged": func() {
+			_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
+		},
+	}
+	for _, when := range []string{"fetching", "git starting", "git merged"} {
+		stop := func() {
+			put(t, added, ".git/v2-catchup", "refs/v2/main/v3\nbrought in V3 from alice's versions")
+			put(t, added, "assets/generated/music.mp3.restore.v2tmp", "half")
+			stops[when]()
 		}
-	}
-	stop()
-	stoppedSays := "`v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it"
-	for _, args := range [][]string{{"save", "-m", "x", "--prompt", "x", "--change", "x"}, {"restore", "v1"}} {
-		if out, code := v2(t, added, env, args...); code != 1 || !strings.Contains(out, stoppedSays) {
-			t.Fatalf("%s after a stop: exit %d: %s", args[0], code, out)
+		stop()
+		for _, args := range [][]string{{"save", "-m", "x", "--prompt", "x", "--change", "x"}, {"restore", "v1"}} {
+			if out, code := v2(t, added, env, args...); code != 1 || !strings.Contains(out, "`v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it") {
+				t.Fatalf("%s after a stop while %s: exit %d: %s", args[0], when, code, out)
+			}
 		}
-	}
-	backToV3("undo after a stop")
-
-	stop()
-	if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.") {
-		t.Fatalf("catchup after a stop: %s", out)
-	}
-	if exists(filepath.Join(added, ".git/v2-catchup")) || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(added, "src/intro.txt")) != "the owner's intro" {
-		t.Fatal("catchup didn't finish the stopped one")
+		backToV3("undo after a stop while " + when)
+		stop()
+		if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.") {
+			t.Fatalf("catchup after a stop while %s: %s", when, out)
+		}
+		if exists(filepath.Join(added, ".git/v2-catchup")) || exists(tmp) || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(added, "src/intro.txt")) != "the owner's intro" {
+			t.Fatalf("catchup didn't finish the one stopped while %s", when)
+		}
+		if when != "git merged" {
+			backToV3("undo after catchup finished one stopped while " + when)
+		}
 	}
 	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
 	if out := save(t, added, "-m", "both", "--change", "both"); !strings.Contains(out, "saved v4") {
