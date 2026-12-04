@@ -109,6 +109,9 @@ func runCatchup(dir string) error {
 	if err := c.fetchHistory(newer, catchupRefs); err != nil {
 		return err
 	}
+	if err := checkTakes(c, newer, fetchedAs(here)); err != nil {
+		return err
+	}
 	media, err := c.gitMedia(newer, catchupRefs)
 	if err != nil {
 		return err
@@ -137,6 +140,16 @@ func runCatchup(dir string) error {
 	}
 	fmt.Printf("brought in %s%s: this folder is on %s now\n", names, whose, tip.tag())
 	return nil
+}
+
+// fetchedAs names version n's commit during a catch-up of a folder whose newest is here.
+func fetchedAs(here int) func(n int) string {
+	return func(n int) string {
+		if n > here {
+			return catchupRefs + tagOf(n)
+		}
+		return tagOf(n)
+	}
 }
 
 // newerVersions returns the site's versions after here, the folder's newest. The site's version here

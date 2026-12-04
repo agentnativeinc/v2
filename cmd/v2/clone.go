@@ -187,7 +187,13 @@ func runClone(address, dir string) error {
 	}
 
 	c := &cloner{l: l, videoID: p.VideoID, dir: part, objects: objectsDir(part), skipped: map[string]bool{}, placed: map[string]string{}}
-	if err := c.rebuild(plan); err != nil {
+	// Only the owner and people added to the video can see whose versions the owner merged, so only
+	// their clones check those merges.
+	var merges []siteVersion
+	if p.Mine || p.Line != nil {
+		merges = slices.DeleteFunc(slices.Clone(plan.git), func(v siteVersion) bool { return p.Line != nil && v.N > p.Line.Fork })
+	}
+	if err := c.rebuild(plan, merges); err != nil {
 		return err
 	}
 	if err := c.remember(); err != nil {
