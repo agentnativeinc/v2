@@ -65,6 +65,9 @@ func runCatchup(dir string) error {
 	if videoID == "" {
 		return errors.New("this folder isn't on v2.video yet, so there is nothing to catch up with; `v2 push` puts it there")
 	}
+	if from := gitx.Config(dir, "v2.from"); from != "" {
+		return fmt.Errorf("nothing changed: this folder holds %s's versions to watch and read, and v2 catchup works only in your own folder of the video. For %s's newer versions, clone them again into a new folder with `v2 clone <video> --from %s`", from, from, from)
+	}
 	l, err := readLogin()
 	if err != nil {
 		return err

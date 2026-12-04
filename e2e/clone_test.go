@@ -851,3 +851,49 @@ func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
 		t.Fatalf("the release's restore isn't the added person's version 3:\n%s", log)
 	}
 }
+
+// v2 clone --from opens someone's own versions of the video in a folder of its own, numbered as theirs,
+// to watch and read. Push and catchup there are refused: only they add to their versions.
+func TestCloneFromOpensSomeonesVersions(t *testing.T) {
+	site, env, _, added := lineAndOwner(t)
+	for _, text := range []string{"mine", "mine, shorter"} {
+		put(t, added, "src/edit.txt", text)
+		save(t, added, "-m", text, "--change", text)
+	}
+	mustRun(t, added, env, "push")
+	site.owner = true
+
+	where := t.TempDir()
+	out := mustRun(t, where, env, "clone", "alice/demo", "--from", "alice")
+	dir := filepath.Join(where, "demo-alice")
+	if !strings.Contains(out, "these are alice's own versions, to watch, run and read: only alice adds to them") || site.cloneArgs["from"] != "alice" {
+		t.Fatalf("clone --from: %s", out)
+	}
+	if git(t, dir, "tag", "--list") != "v1\nv2\n" || git(t, dir, "rev-parse", "HEAD") != git(t, added, "rev-parse", "v2") || git(t, dir, "config", "v2.from") != "alice\n" {
+		t.Fatal("the folder isn't on alice's v2, with their versions as v1 and v2")
+	}
+	sameFiles(t, "the folder of alice's versions", snapshot(t, dir), snapshot(t, added))
+	if log := mustRun(t, dir, env, "log"); !strings.Contains(log, "mine, shorter  (alice's)") {
+		t.Fatalf("log:\n%s", log)
+	}
+	put(t, dir, "src/edit.txt", "not mine to add")
+	if out := save(t, dir, "-m", "try", "--change", "try"); strings.Contains(out, "run `v2 push` now") {
+		t.Fatalf("save says to push: %s", out)
+	}
+	pushes := len(site.pushes)
+	if out, code := v2(t, dir, env, "push"); code != 1 || !strings.Contains(out, "only alice adds to alice's versions; to build on it, wait for the owner to take it, then catch up") || len(site.pushes) != pushes {
+		t.Fatalf("push: exit %d: %s", code, out)
+	}
+	if out, code := v2(t, dir, env, "catchup"); code != 1 || !strings.Contains(out, "v2 catchup works only in your own folder") {
+		t.Fatalf("catchup: exit %d: %s", code, out)
+	}
+
+	if out, code := v2(t, where, env, "clone", "alice/demo", "--from", "bob"); code != 1 || !strings.Contains(out, "bob has no versions of this video.") {
+		t.Fatalf("clone --from bob: exit %d: %s", code, out)
+	}
+	// A site that doesn't know --from answers with the owner's versions: nothing is cloned.
+	site.oldClone = true
+	if out, code := v2(t, where, env, "clone", "alice/demo", filepath.Join(where, "old"), "--from", "alice"); code != 1 || !strings.Contains(out, "v2.video didn't send alice's versions of demo") || exists(filepath.Join(where, "old")) {
+		t.Fatalf("clone --from on an older site: exit %d: %s", code, out)
+	}
+}

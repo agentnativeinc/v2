@@ -180,7 +180,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 // tellToPush says to push when the project has a link. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.
 func tellToPush(dir string) {
-	if gitx.Config(dir, "v2.video") != "" {
+	if gitx.Config(dir, "v2.video") != "" && gitx.Config(dir, "v2.from") == "" {
 		fmt.Println("this project has a link on v2.video, which the user asked for earlier: run `v2 push` now so it shows this version, don't ask first")
 	}
 }

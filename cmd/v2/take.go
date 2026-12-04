@@ -26,7 +26,7 @@ func runTake(dir string, args []string) error {
 	case videoID == "":
 		return errors.New("this folder isn't on v2.video yet, so nobody has versions of it to take")
 	case lineFork(dir) > 0:
-		return errors.New("only the video's owner can take someone's versions, and this folder holds your own versions of it")
+		return errors.New("only the video's owner can take someone's versions, and this folder holds someone's own versions of it, not the owner's")
 	}
 	l, err := readLogin()
 	if err != nil {

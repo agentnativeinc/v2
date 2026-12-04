@@ -51,18 +51,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 				return runInit(".")
 			},
 		},
-		&cobra.Command{
-			Use:   "clone <address> [dir]",
-			Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
-			Args:  cobra.RangeArgs(1, 2),
-			RunE: func(_ *cobra.Command, args []string) error {
-				dir := ""
-				if len(args) == 2 {
-					dir = args[1]
-				}
-				return runClone(args[0], dir)
-			},
-		},
+		cloneCmd(),
 		importCmd(),
 		saveCmd(),
 		diffCmd(),
@@ -246,4 +235,22 @@ func diffCmd() *cobra.Command {
 	c.Flags().IntVar(&port, "port", 0, "port to serve on (default: any free one)")
 	c.Flags().BoolVar(&noOpen, "no-open", false, "print the address instead of opening the browser")
 	return c
+}
+
+func cloneCmd() *cobra.Command {
+	var from string
+	cmd := &cobra.Command{
+		Use:   "clone <address> [dir]",
+		Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			dir := ""
+			if len(args) == 2 {
+				dir = args[1]
+			}
+			return runClone(args[0], dir, from)
+		},
+	}
+	cmd.Flags().StringVar(&from, "from", "", "open this person's own versions of the video, to watch and read, in a folder of their own")
+	return cmd
 }

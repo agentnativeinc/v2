@@ -55,10 +55,13 @@ func lineFork(dir string) int {
 	return n
 }
 
-// whose says whose versions a folder's tags are: "" in the owner's or a lone folder, and "yours" in
-// the folder of someone added to the video.
+// whose says whose versions a folder's tags are: "" in the owner's or a lone folder, "yours" in the
+// folder of someone added to the video, and "<name>'s" in one opened with clone --from.
 func whose(dir string) string {
-	if lineFork(dir) > 0 {
+	switch from := gitx.Config(dir, "v2.from"); {
+	case from != "":
+		return from + "'s"
+	case lineFork(dir) > 0:
 		return "yours"
 	}
 	return ""

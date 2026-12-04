@@ -82,6 +82,7 @@ type fakeSite struct {
 	takes      []map[string]any             // the owner's merges of the line's versions on the site: {lineN, mainN, commit, version}
 	onLine     map[float64][]map[string]any // comments on the line's versions, by version
 	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
+	oldClone   bool                         // cli:clone doesn't know from, like a site from before it, and answers as it answers the owner
 }
 
 const partSize = 64 << 20
@@ -303,7 +304,16 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			return
 		}
 		line, isLine := f.project["line"].(map[string]any)
+		fork, _ := f.lineVersions()
 		switch {
+		case args["from"] != nil && f.oldClone:
+			reply(w, f.ownerView())
+		case args["from"] == "alice" && fork > 0:
+			view := f.lineView(fork)
+			view["readOnly"] = true
+			reply(w, view)
+		case args["from"] != nil:
+			refuse(w, fmt.Sprintf("%v has no versions of this video.", args["from"]))
 		case f.owner:
 			reply(w, f.ownerView())
 		case isLine && args["lines"] != true:

@@ -441,3 +441,9 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Every number the user sees is theirs:** save, log, push output, the review in `v2 take`, and `v2 take <name> vN`. Log lists their versions, then the owner's they hold as `V1`, `V2`, labelled the owner's.
 - **Push sends only their own versions, numbered from 1,** and the first one's bundle leaves out the owner's version it starts from. The site numbers a line's versions from 1 in every call.
 - **An older v2 in such a folder sees only the collaborator's own versions,** and restores them. It can't restore the owner's versions there; the owner's folder has them.
+
+## Opening someone's versions with `v2 clone --from` (2026-12-04)
+- **Trigger:** the owner or another collaborator wants to watch, run and read a collaborator's newest version on their own computer.
+- **`v2 clone <video> --from <name>` makes a separate folder** (`<slug>-<name>` by default) with that person's versions as v1, v2, ..., on their newest. `.git/config` says whose they are (`v2.from`).
+- **Only they add to their versions.** Push there is refused and says to wait for the owner to take them, then catch up in one's own folder. Catch-up there is refused too, and save there doesn't tell the agent to push. Nobody starts their own versions from another collaborator's; everyone starts from the owner's.
+- **The site must say the answer is someone's versions (`readOnly`).** A site that doesn't know `from` answers with the caller's own clone, and the folder would be wrong, so without the marker nothing is cloned.
