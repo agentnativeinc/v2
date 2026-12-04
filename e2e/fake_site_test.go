@@ -57,13 +57,14 @@ type fakeSite struct {
 	failAfter    int    // refuse blob downloads after this many blobs, like a dropping connection
 	corrupt      string // this sha256 is served with its bytes changed
 	calls        []string
-	refuse       bool     // reply to cli:push the way the site rejects a request: {"code", "message"}
-	limit        float64  // when set, cli:whoami says the account holds 0 bytes of this many
-	stray        string   // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
-	dropComplete string   // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
-	pollFaults   []string // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
-	pollError    string   // cli:whoami fails with this message
-	revoked      bool     // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
+	refuse       bool           // reply to cli:push the way the site rejects a request: {"code", "message"}
+	limit        float64        // when set, cli:whoami says the account holds 0 bytes of this many
+	stray        string         // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
+	dropComplete string         // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
+	drops        map[string]int // cut the connection on this many of a function's next calls, like a gateway timing out
+	pollFaults   []string       // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
+	pollError    string         // cli:whoami fails with this message
+	revoked      bool           // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
 	// For v2 update: what cli:latest says, and the release files (version/file -> bytes) behind /cli/.
 	latest     string
 	release    map[string][]byte
@@ -227,6 +228,11 @@ func drop(w http.ResponseWriter) {
 
 // call runs the site function fn.
 func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
+	if f.drops[fn] > 0 {
+		f.drops[fn]--
+		drop(w)
+		return
+	}
 	switch fn {
 	case "cli:latest":
 		reply(w, map[string]string{"latest": f.latest, "min": "v0.8.0"})

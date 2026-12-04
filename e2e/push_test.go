@@ -248,6 +248,36 @@ func TestPushResumesAfterAKilledPush(t *testing.T) {
 	}
 }
 
+// A push of a few hundred files makes hundreds of upload calls. One that gets no answer (a gateway
+// timing out) is tried again, like a part's PUT, when repeating it is safe, instead of ending the push.
+func TestPushRetriesAnUploadCallThatGetsNoAnswer(t *testing.T) {
+	site, env := cloneSite(t)
+	proj := t.TempDir()
+	newProject(t, proj)
+	big := writeRandom(t, filepath.Join(proj, "assets/generated/broll.mp4"), 8<<20)
+	save(t, proj, "-m", "b-roll", "--change", "added b-roll")
+	site.drops = map[string]int{"cli:r2Start": 1, "cli:r2Parts": 1}
+
+	out, code := v2(t, proj, env, "push")
+	if code != 0 || !site.blobs[sum(big)] {
+		t.Fatalf("push with two unanswered calls: exit %d, registered %v: %s", code, site.blobs[sum(big)], out)
+	}
+	if site.drops["cli:r2Start"] != 0 || site.drops["cli:r2Parts"] != 0 {
+		t.Fatalf("the calls weren't dropped: %v", site.drops)
+	}
+
+	// A site that keeps not answering still ends the push, saying to run it again.
+	big = writeRandom(t, filepath.Join(proj, "assets/generated/broll.mp4"), 8<<20)
+	save(t, proj, "-m", "new b-roll", "--change", "new b-roll")
+	site.drops = map[string]int{"cli:r2Parts": 3}
+	if out, code := v2(t, proj, env, "push"); code != 1 || !strings.Contains(out, "run `v2 push` again") {
+		t.Fatalf("push with every try unanswered: exit %d: %s", code, out)
+	}
+	if out, code := v2(t, proj, env, "push"); code != 0 || !site.blobs[sum(big)] {
+		t.Fatalf("push after it: exit %d, registered %v: %s", code, site.blobs[sum(big)], out)
+	}
+}
+
 // The site plays the original; a render taller than 1080p, or above 8 Mbit/s, also gets a 1080p copy.
 func TestPushMakesA1080pCopyOfABigRender(t *testing.T) {
 	site, env := cloneSite(t)

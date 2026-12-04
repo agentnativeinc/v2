@@ -155,7 +155,11 @@ func (u uploader) blob(sum string) error {
 	up := u.done.Files[sum]
 	if up == nil {
 		up = &partUpload{ETags: []string{}}
-		if err := u.l.call("action", "cli:r2Start", u.l.authed(map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up); err != nil {
+		// A start that got no answer leaves at most an upload nobody finishes, which storage drops after a week.
+		err := retryUnanswered(func() error {
+			return u.l.call("action", "cli:r2Start", u.l.authed(map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up)
+		})
+		if err != nil {
 			return err
 		}
 		u.done.Files[sum] = up
@@ -189,13 +193,18 @@ func (u uploader) blob(sum string) error {
 	return err
 }
 
-// part PUTs one part to a fresh signed URL, retrying a failed attempt, and returns its ETag.
+// part PUTs one part to a fresh signed URL, retrying a failed attempt, and returns its ETag. An
+// attempt also fails when the call for the URL gets no answer: asking again only signs a new URL.
 func (u uploader) part(sum, uploadID string, number int, part *io.SectionReader) (string, error) {
 	var lastErr error
 	for try := 1; try <= tries; try++ {
 		var signed struct{ URLs []string }
 		if err := u.l.call("action", "cli:r2Parts", u.l.authed(map[string]any{"sha256": sum, "uploadId": uploadID, "parts": []int{number}}), &signed); err != nil {
-			return "", err
+			if !errors.Is(err, errUnreachable) {
+				return "", err
+			}
+			lastErr = err
+			continue
 		}
 		if len(signed.URLs) != 1 {
 			return "", fmt.Errorf("v2.video sent %d upload links for one part", len(signed.URLs))
@@ -209,4 +218,16 @@ func (u uploader) part(sum, uploadID string, number int, part *io.SectionReader)
 		u.sent.Done = before
 	}
 	return "", fmt.Errorf("upload failed %d times (%w); run `v2 push` again to continue where it stopped", tries, lastErr)
+}
+
+// retryUnanswered runs call up to tries times while it gets no answer from the site. Only for calls
+// that are safe to repeat: a push makes hundreds of them, and one gateway timeout ended it.
+func retryUnanswered(call func() error) error {
+	var err error
+	for range tries {
+		if err = call(); !errors.Is(err, errUnreachable) {
+			return err
+		}
+	}
+	return err
 }
