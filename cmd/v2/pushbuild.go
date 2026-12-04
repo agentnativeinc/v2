@@ -69,6 +69,50 @@ type pushBuild struct {
 	blobs                     map[string]blobSource
 	noCopy                    map[string]bool     // why a 1080p copy wasn't made, once said
 	code                      map[string]pushFile // by git object, since most text files repeat across versions
+	stored                    map[int]string      // the versions v2.video already has, number -> commit (findStored)
+}
+
+// findStored notes the versions v2.video already has, so their media isn't needed again: the site keeps
+// a stored version as it is, and may have deleted the videos of someone's versions once the owner merged
+// them, which a folder cloned since never got. In a folder of someone added to the video they are the ones
+// cli:lines lists, and the answer is returned for addReady; in the owner's folder, every version up to the
+// site's newest when that is this folder's own. A site that doesn't answer cli:head has none noted, and
+// the push sends every version's media as before.
+func (b pushBuild) findStored(l login, videoID string, versions []string) ([]siteLine, error) {
+	if videoID == "" {
+		return nil, nil
+	}
+	if b.fork > 0 {
+		var lines []siteLine
+		if err := l.call("query", "cli:lines", l.authed(map[string]any{"videoId": videoID}), &lines); err != nil {
+			return nil, err
+		}
+		if line := b.mine(lines); line != nil {
+			for _, v := range line.Versions {
+				b.stored[int(v.N)] = v.Commit
+			}
+		}
+		return lines, nil
+	}
+	var head struct {
+		N      whole
+		Commit string
+	}
+	// An unanswered cli:head leaves Commit empty.
+	_ = l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head)
+	if head.Commit == "" || !sameCommit(b.dir, int(head.N), head.Commit) {
+		return nil, nil
+	}
+	for _, v := range versions {
+		if n, _ := strconv.Atoi(strings.TrimPrefix(v, "v")); n <= int(head.N) {
+			commit, err := gitx.Run(b.dir, "rev-parse", v+"^{commit}")
+			if err != nil {
+				return nil, err
+			}
+			b.stored[n] = strings.TrimSpace(commit)
+		}
+	}
+	return nil, nil
 }
 
 func (b pushBuild) addFile(sum, path string) error {
@@ -136,19 +180,25 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	if pv.Changes == nil {
 		pv.Changes = []change{}
 	}
+	// A version the site has needs none of its media: the site keeps it as it is.
+	stored := b.stored[n] == pv.Commit
 	for path, a := range assets {
+		pv.Files = append(pv.Files, pushFile{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
+		if stored {
+			continue
+		}
 		if !store.Has(b.objects, a.Sha256) {
 			return pushVersion{}, fmt.Errorf("%s: %s is missing from .v2/objects", v, path)
 		}
-		pv.Files = append(pv.Files, pushFile{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
 		if err := b.addFile(a.Sha256, store.Path(b.objects, a.Sha256)); err != nil {
 			return pushVersion{}, err
 		}
 	}
+	// Code still goes for every version: the site adds it to versions pushed before v2 sent code.
 	if err := b.addCode(v, entries, assets, &pv); err != nil {
 		return pushVersion{}, err
 	}
-	if r, ok := assets[info.Render]; ok {
+	if r, ok := assets[info.Render]; ok && !stored {
 		if err := b.addRender(r, &pv); err != nil {
 			return pushVersion{}, err
 		}

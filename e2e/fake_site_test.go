@@ -452,10 +452,15 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	for _, ver := range args["versions"].([]any) {
 		ver := ver.(map[string]any)
-		hashes := []any{ver["bundle"], ver["poster"], ver["preview"], ver["proof"]}
+		hashes := []any{}
 		if ready, ok := ver["ready"].(map[string]any); ok {
 			hashes = append(hashes, ready["bundle"], ready["proof"], ready["parentProof"])
 		}
+		// Like the site, a version it has stays as it is and needs none of its files again.
+		if f.has(args["line"] != nil, ver) {
+			ver = map[string]any{"n": ver["n"], "files": []any{}}
+		}
+		hashes = append(hashes, ver["bundle"], ver["poster"], ver["preview"], ver["proof"])
 		for _, file := range ver["files"].([]any) {
 			hashes = append(hashes, file.(map[string]any)["sha256"])
 		}
@@ -472,6 +477,21 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
+}
+
+// has says whether an earlier push, to the line or to the owner's versions as line says, sent ver.
+func (f *fakeSite) has(line bool, ver map[string]any) bool {
+	for _, push := range f.pushes {
+		if (push["line"] != nil) != line {
+			continue
+		}
+		for _, v := range push["versions"].([]any) {
+			if v := v.(map[string]any); v["n"] == ver["n"] && v["commit"] == ver["commit"] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lineVersions is the fork and the versions, numbered from 1, of the line that line pushes made, by
