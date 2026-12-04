@@ -51,14 +51,12 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 	if after := folderState(t, dir); after != before {
 		t.Fatalf("push changed the folder:\n%s\nwas:\n%s", after, before)
 	}
-	for _, n := range []float64{1, 2, 3} {
-		if readyOf(t, site, n) != nil {
-			t.Fatalf("V%g carries a merged version; only the newest of the added person's does", n)
-		}
+	if readyOf(t, site, 1) != nil {
+		t.Fatal("their v1 carries a merged version; only the newest of the added person's does")
 	}
-	ready := readyOf(t, site, 4)
+	ready := readyOf(t, site, 2)
 	if ready == nil || site.uploads[ready["bundle"].(string)] == nil {
-		t.Fatalf("V4 carries no merged version, or its bundle wasn't uploaded: %v", ready)
+		t.Fatalf("their v2 carries no merged version, or its bundle wasn't uploaded: %v", ready)
 	}
 
 	bundle := filepath.Join(t.TempDir(), "ready.bundle")
@@ -73,7 +71,7 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 	tree := func(dir, rev string) []string {
 		return slices.DeleteFunc(strings.Split(git(t, dir, "ls-tree", "-r", rev), "\n"), func(l string) bool { return strings.HasSuffix(l, "\t.v2/commit.json") })
 	}
-	if got, want := tree(owner, "v3"), tree(dir, "v4"); !slices.Equal(got, want) {
+	if got, want := tree(owner, "v3"), tree(dir, "v2"); !slices.Equal(got, want) {
 		t.Fatalf("the merged version's files differ from the added person's newest beyond .v2/commit.json:\n%v\nwant\n%v", got, want)
 	}
 	var info struct {
@@ -87,7 +85,7 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 		} `json:"from"`
 	}
 	must(t, json.Unmarshal([]byte(git(t, owner, "show", "v3:.v2/commit.json")), &info))
-	if info.Version != "v3" || info.Message != "my ending, shorter" || !slices.Equal(info.Prompts, []string{"end on the product shot", "cut two seconds"}) || len(info.Changes) != 1 || info.Changes[0]["text"] != "shorter ending" || info.From.By != "Alice" || info.From.N != 4 {
+	if info.Version != "v3" || info.Message != "my ending, shorter" || !slices.Equal(info.Prompts, []string{"end on the product shot", "cut two seconds"}) || len(info.Changes) != 1 || info.Changes[0]["text"] != "shorter ending" || info.From.By != "Alice" || info.From.N != 2 {
 		t.Fatalf("the merged version's commit.json: %+v", info)
 	}
 
@@ -101,7 +99,7 @@ func TestAddedPersonPushCarriesTheMergedVersion(t *testing.T) {
 	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "already up to date") {
 		t.Fatalf("second push: %s", out)
 	}
-	if again := readyOf(t, site, 4); again["commit"] != ready["commit"] || again["bundle"] != ready["bundle"] {
+	if again := readyOf(t, site, 2); again["commit"] != ready["commit"] || again["bundle"] != ready["bundle"] {
 		t.Fatalf("a second push built another merged version: %v, then %v", ready, again)
 	}
 }
@@ -119,8 +117,8 @@ func TestAddedPersonBuildsOnTheirMergedVersion(t *testing.T) {
 		save(t, dir, "-m", text, "--prompt", text, "--change", text)
 	}
 	mustRun(t, dir, env, "push")
-	first := readyOf(t, site, 4)
-	site.takes = []map[string]any{{"lineN": 4.0, "mainN": 3.0, "commit": first["commit"]}}
+	first := readyOf(t, site, 2)
+	site.takes = []map[string]any{{"lineN": 2.0, "mainN": 3.0, "commit": first["commit"]}}
 	fetch := func(ready map[string]any, tag string) {
 		t.Helper()
 		bundle := filepath.Join(t.TempDir(), "ready.bundle")
@@ -134,13 +132,13 @@ func TestAddedPersonBuildsOnTheirMergedVersion(t *testing.T) {
 	mustRun(t, dir, env, "push")
 	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
 		v := v.(map[string]any)
-		if want := map[float64]any{3: 2.0, 4: 2.0, 5: 3.0}[v["n"].(float64)]; v["base"] != want {
+		if want := map[float64]any{1: 2.0, 2: 2.0, 3: 3.0}[v["n"].(float64)]; v["base"] != want {
 			t.Fatalf("V%v holds the owner's V%v, want V%v", v["n"], v["base"], want)
 		}
 	}
-	next := readyOf(t, site, 5)
+	next := readyOf(t, site, 3)
 	if next == nil {
-		t.Fatal("V5 carries no merged version")
+		t.Fatal("their v3 carries no merged version")
 	}
 	fetch(next, "v4")
 	if parents := git(t, owner, "rev-list", "--parents", "-n1", "v4"); parents != next["commit"].(string)+" "+first["commit"].(string)+"\n" {
@@ -154,14 +152,14 @@ func TestAddedPersonBuildsOnTheirMergedVersion(t *testing.T) {
 		} `json:"from"`
 	}
 	must(t, json.Unmarshal([]byte(git(t, owner, "show", "v4:.v2/commit.json")), &info))
-	if info.Version != "v4" || !slices.Equal(info.Prompts, []string{"add a title"}) || info.From.N != 5 {
+	if info.Version != "v4" || !slices.Equal(info.Prompts, []string{"add a title"}) || info.From.N != 3 {
 		t.Fatalf("the second merge's commit.json: %+v", info)
 	}
 
 	// A first merge the site holds as another commit than this folder builds can't be built on.
 	site.takes[0]["commit"] = strings.Repeat("0", 40)
 	mustRun(t, dir, env, "push")
-	if readyOf(t, site, 5) != nil {
-		t.Fatal("V5 carries a merged version built on a first merge the site doesn't have")
+	if readyOf(t, site, 3) != nil {
+		t.Fatal("their v3 carries a merged version built on a first merge the site doesn't have")
 	}
 }

@@ -82,6 +82,8 @@ type fakeSite struct {
 	takes      []map[string]any             // the owner's merges of the line's versions on the site: {lineN, mainN, commit, version}
 	onLine     map[float64][]map[string]any // comments on the line's versions, by version
 	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
+	oldClone   bool                         // cli:clone doesn't know from, like a site from before it, and answers as it answers the owner
+	gone       map[string]bool              // blobs storage answers 404 for, like a render the site deleted after a merge
 }
 
 const partSize = 64 << 20
@@ -303,7 +305,16 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			return
 		}
 		line, isLine := f.project["line"].(map[string]any)
+		fork, _ := f.lineVersions()
 		switch {
+		case args["from"] != nil && f.oldClone:
+			reply(w, f.ownerView())
+		case args["from"] == "alice" && fork > 0:
+			view := f.lineView(fork)
+			view["readOnly"] = true
+			reply(w, view)
+		case args["from"] != nil:
+			refuse(w, fmt.Sprintf("%v has no versions of this video.", args["from"]))
 		case f.owner:
 			reply(w, f.ownerView())
 		case isLine && args["lines"] != true:
@@ -452,15 +463,15 @@ func (f *fakeSite) push(w http.ResponseWriter, args map[string]any) {
 		}
 	}
 	var pushed any = json.RawMessage(`[1.0, 2.0]`)
-	if line, ok := args["line"].(map[string]any); ok {
-		pushed = f.newOnLine(args["versions"].([]any), line["fork"].(float64))
+	if args["line"] != nil {
+		pushed = f.newOnLine(args["versions"].([]any))
 	}
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// lineVersions is the fork and the versions after it of the line that line pushes made, by number,
-// each as its last push sent it.
+// lineVersions is the fork and the versions, numbered from 1, of the line that line pushes made, by
+// number, each as its last push sent it.
 func (f *fakeSite) lineVersions() (float64, []any) {
 	var fork float64
 	byN := map[float64]any{}
@@ -471,9 +482,7 @@ func (f *fakeSite) lineVersions() (float64, []any) {
 		}
 		fork = line["fork"].(float64)
 		for _, v := range push["versions"].([]any) {
-			if n := v.(map[string]any)["n"].(float64); n > fork {
-				byN[n] = v
-			}
+			byN[v.(map[string]any)["n"].(float64)] = v
 		}
 	}
 	versions := make([]any, 0, len(byN))
@@ -527,13 +536,14 @@ func (f *fakeSite) ownerView() map[string]any {
 }
 
 // lineView is what cli:clone answers someone added to the video whose line starts after the owner's
-// fork: the owner's versions up to it, then their own, and the owner's after it as ahead.
+// fork: the owner's versions up to it, then their own numbered from 1, and the owner's after it as ahead.
 func (f *fakeSite) lineView(fork float64) map[string]any {
 	view := maps.Clone(f.project)
 	owner := f.ownerVersions()
 	_, line := f.lineVersions()
 	view["versions"] = append(owner[:int(fork):int(fork)], cloneShaped(line)...)
 	view["ahead"] = owner[int(fork):]
+	view["line"] = map[string]any{"fork": fork}
 	return view
 }
 
@@ -601,11 +611,14 @@ func lastOf(versions any) map[string]any {
 	return nil
 }
 
-// newOnLine is the numbers of a line push's versions after fork that no earlier push sent, as the site
+// newOnLine is the numbers of a line push's versions that no earlier line push sent, as the site
 // answers them.
-func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
+func (f *fakeSite) newOnLine(versions []any) []json.Number {
 	sent := map[string]bool{}
 	for _, push := range f.pushes {
+		if push["line"] == nil {
+			continue
+		}
 		for _, v := range push["versions"].([]any) {
 			sent[fmt.Sprint(v.(map[string]any)["n"], v.(map[string]any)["commit"])] = true
 		}
@@ -613,8 +626,8 @@ func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
 	pushed := []json.Number{}
 	for _, v := range versions {
 		v := v.(map[string]any)
-		if n := v["n"].(float64); n > fork && !sent[fmt.Sprint(n, v["commit"])] {
-			pushed = append(pushed, whole(int(n)))
+		if !sent[fmt.Sprint(v["n"], v["commit"])] {
+			pushed = append(pushed, whole(int(v["n"].(float64))))
 		}
 	}
 	return pushed
@@ -622,6 +635,10 @@ func (f *fakeSite) newOnLine(versions []any, fork float64) []json.Number {
 
 // download serves a stored blob, or the piece of it that cut picks; first is the request that starts it.
 func (f *fakeSite) download(w http.ResponseWriter, blob string, first bool, cut func([]byte) []byte) {
+	if f.gone[blob] {
+		http.Error(w, "NoSuchKey", http.StatusNotFound)
+		return
+	}
 	data, begun := f.stored[blob], f.downloads[blob] > 0
 	if first && !begun && f.failAfter > 0 && len(f.downloads) >= f.failAfter {
 		http.Error(w, "bad gateway", http.StatusBadGateway)

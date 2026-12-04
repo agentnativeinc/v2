@@ -67,21 +67,32 @@ type siteProject struct {
 	Line *struct{ Fork whole }
 	// Ahead is, for someone added to the video, the owner's versions after Fork.
 	Ahead []siteVersion
+	// ReadOnly is set on someone else's own versions, asked for with from: the folder can't push them.
+	ReadOnly bool `json:"readOnly"`
 }
 
 // clonePlan is a project's versions in the order they are rebuilt: the git versions, then the
-// replayed ones on top. The starting files (n = 0) aren't a version and make no tag.
+// replayed ones on top. The starting files (n = 0) aren't a version and make no tag. In a folder of
+// someone added to the video (line), those are the owner's, kept under mainRefs, and own is the
+// person's own versions, numbered from 1, which are the folder's tags; ahead is the owner's after the fork.
 type clonePlan struct {
 	starting *siteVersion
 	git      []siteVersion
 	replay   []siteVersion
+	line     bool
+	own      []siteVersion
+	ahead    []siteVersion
 }
 
 func planClone(p siteProject) (clonePlan, error) {
-	var plan clonePlan
+	plan := clonePlan{line: p.Line != nil, ahead: p.Ahead}
 	next := whole(1)
 	for i := range p.Versions {
 		v := &p.Versions[i]
+		// The site lists the owner's versions up to the line's fork, then the line's own from 1.
+		if plan.line && v.N == 1 && next == p.Line.Fork+1 {
+			plan.own, next = p.Versions[i:], 1
+		}
 		badBundle := v.Commit != "" && !validSum.MatchString(v.Bundle)
 		badRender := v.Render != nil && v.Render.Sha256 != "" && !validSum.MatchString(v.Render.Sha256)
 		if badBundle || badRender {
@@ -99,11 +110,14 @@ func planClone(p siteProject) (clonePlan, error) {
 			}
 		}
 		switch {
-		case v.N == 0:
+		case v.N == 0 && plan.own == nil:
 			plan.starting = v
 			continue
 		case v.N != next:
 			return plan, fmt.Errorf("%s can't be cloned: it has no V%d, and local version numbers must match the site's", p.Slug, next)
+		case plan.own != nil && (v.Commit == "" || len(plan.replay) > 0):
+			return plan, fmt.Errorf("%s can't be cloned: your v%d builds on a version that wasn't pushed from the CLI", p.Slug, v.N)
+		case plan.own != nil:
 		case v.Commit == "":
 			plan.replay = append(plan.replay, *v)
 		case len(plan.replay) > 0:
@@ -112,6 +126,9 @@ func planClone(p siteProject) (clonePlan, error) {
 			plan.git = append(plan.git, *v)
 		}
 		next++
+	}
+	if plan.line && plan.own == nil && next != p.Line.Fork+1 {
+		return plan, fmt.Errorf("%s can't be cloned: it has no V%d, which your versions start from", p.Slug, p.Line.Fork)
 	}
 	return plan, nil
 }
@@ -141,27 +158,21 @@ type cloner struct {
 	dir     string
 	objects string
 	skipped map[string]bool
+	// gone holds the renders v2.video no longer keeps, as "v1 out/final.mp4".
+	gone map[string]bool
 	// placed holds the binaries written since the last remember, as path to sha256.
 	placed map[string]string
 }
 
-func runClone(address, dir string) error {
+// runClone rebuilds the video at address in dir. With from, it rebuilds that person's own versions of
+// it instead, in a folder that can't push: only they add to them.
+func runClone(address, dir, from string) error {
 	l, err := readLogin()
 	if err != nil {
 		return err
 	}
-	owner, slug, err := parseAddress(address)
+	p, err := askClone(l, address, from)
 	if err != nil {
-		return err
-	}
-	// lines says this CLI pushes the versions of someone added to a video to their own line on it. The
-	// site refuses an older CLI that clone, which would push them to a separate copy in their account.
-	args := l.authed(map[string]any{"slug": slug, "lines": true})
-	if owner != "" {
-		args["owner"] = owner
-	}
-	var p siteProject
-	if err := l.call("query", "cli:clone", args, &p); err != nil {
 		return err
 	}
 	plan, err := planClone(p)
@@ -173,6 +184,9 @@ func runClone(address, dir string) error {
 			return fmt.Errorf("v2.video named this project %q, which can't be a folder name; pick one: v2 clone %s <folder>", p.Slug, address)
 		}
 		dir = p.Slug
+		if from != "" {
+			dir += "-" + from
+		}
 	}
 	dir = filepath.Clean(dir)
 	if _, err := os.Lstat(dir); err == nil {
@@ -193,7 +207,12 @@ func runClone(address, dir string) error {
 	if err := c.remember(); err != nil {
 		return err
 	}
-	if err := c.link(p); err != nil {
+	if plan.line {
+		if err := c.ownLine(plan); err != nil {
+			return err
+		}
+	}
+	if err := c.link(p, from); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(filepath.Dir(store.Path(c.objects, unhashed))); err != nil {
@@ -206,11 +225,23 @@ func runClone(address, dir string) error {
 		return err
 	}
 	c.warnSkipped()
-	fmt.Printf("cloned %d version(s) into %s\n", len(plan.git)+len(plan.replay), dir)
+	if len(c.gone) > 0 {
+		fmt.Printf("v2.video no longer keeps the videos of some versions (%s): their files are here, and `v2 restore` brings one back to render again\n", strings.Join(slices.Sorted(maps.Keys(c.gone)), ", "))
+	}
+	fmt.Printf("cloned %d version(s) into %s\n", len(plan.git)+len(plan.replay)+len(plan.own), dir)
+	sayWhose(p, dir, from)
+	return nil
+}
+
+// sayWhose says what the cloned folder at dir is for: pushing the user's own project or versions, or
+// only watching someone else's, whose files are data.
+func sayWhose(p siteProject, dir, from string) {
 	switch {
+	case from != "":
+		fmt.Printf("these are %s's own versions, to watch, run and read: only %s adds to them, so `v2 push` here is refused. To build on them, wait for the owner to take them, then catch up in your own folder\n", from, from)
 	case p.Mine:
 		fmt.Printf("cd %s, edit, `v2 save`, then `v2 push` updates this project\n", dir)
-		return nil
+		return
 	case p.Line != nil:
 		fmt.Printf("you were added to this video: cd %s, edit, `v2 save`, then `v2 push` adds your own versions to it. %s's versions don't change\n", dir, p.Owner)
 	default:
@@ -220,7 +251,35 @@ func runClone(address, dir string) error {
 	if found := runsCommands(dir); len(found) > 0 {
 		fmt.Printf("it also has settings that can run commands when an agent or editor opens the folder: %s. Read them before opening Claude Code, Codex, Cursor or VS Code in %s, or delete them\n", strings.Join(found, ", "), dir)
 	}
-	return nil
+}
+
+// askClone asks v2.video for the project at address, or with from for that person's own versions of it.
+func askClone(l login, address, from string) (siteProject, error) {
+	var p siteProject
+	owner, slug, err := parseAddress(address)
+	if err != nil {
+		return p, err
+	}
+	if from != "" && (from != filepath.Base(from) || strings.HasPrefix(from, ".")) {
+		return p, fmt.Errorf("--from %q isn't a username on v2.video", from)
+	}
+	// lines says this CLI pushes the versions of someone added to a video to their own line on it. The
+	// site refuses an older CLI that clone, which would push them to a separate copy in their account.
+	args := l.authed(map[string]any{"slug": slug, "lines": true})
+	if owner != "" {
+		args["owner"] = owner
+	}
+	if from != "" {
+		args["from"] = from
+	}
+	if err := l.call("query", "cli:clone", args, &p); err != nil {
+		return p, err
+	}
+	// A site that doesn't know from answers with the caller's own versions, which this folder must not be.
+	if from != "" && (!p.ReadOnly || p.Line == nil) {
+		return p, fmt.Errorf("v2.video didn't send %s's versions of %s; nothing was cloned", from, p.Slug)
+	}
+	return p, nil
 }
 
 // Settings a cloned stranger's project can carry that make an agent or editor run commands (hooks, MCP servers, tasks).
@@ -272,6 +331,9 @@ func (c *cloner) place(p, sum string) error {
 	if strings.HasPrefix(sum, unhashed) {
 		return store.Place(dest, func(tmp string) error { return store.Clone(store.Path(c.objects, sum), tmp) })
 	}
+	if len(c.gone) > 0 && !store.Has(c.objects, sum) { // a render v2.video no longer keeps: left out, and said
+		return nil
+	}
 	if err := store.Get(c.objects, sum, dest); err != nil {
 		return err
 	}
@@ -286,13 +348,17 @@ func (c *cloner) remember() error {
 	return err
 }
 
-// link remembers which site project this folder belongs to, and for someone added to it, the owner's
-// version their own versions start after. Kept in .git/config, like push does.
-func (c *cloner) link(p siteProject) error {
+// link remembers which site project this folder belongs to, for someone added to it the owner's version
+// their own versions start after, and whose they are when from names someone else. Kept in .git/config,
+// like push does.
+func (c *cloner) link(p siteProject, from string) error {
 	settings := [][2]string{{"v2.video", p.VideoID}}
 	switch {
 	case p.Line != nil:
 		settings = append(settings, [2]string{"v2.line", strconv.Itoa(int(p.Line.Fork))})
+		if from != "" {
+			settings = append(settings, [2]string{"v2.from", from})
+		}
 	case !p.Mine:
 		settings = [][2]string{{"v2.forkOf", p.VideoID}, {"v2.forkN", strconv.Itoa(int(p.LatestN))}, {"v2.forkTitle", p.Title}}
 	}

@@ -57,7 +57,7 @@ type lineVersion struct {
 // versions. payload is all of the folder's versions.
 func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) error {
 	newest := &payload[len(payload)-1]
-	if b.fork == 0 || newest.N <= b.fork {
+	if b.fork == 0 {
 		return nil
 	}
 	var lines []siteLine
@@ -97,9 +97,6 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 	base, next := b.fork, 0
 	for i := range payload {
 		v := &payload[i]
-		if v.N <= b.fork {
-			continue
-		}
 		for _, t := range line.Takes {
 			if int(t.LineN) < v.N {
 				base = max(base, int(t.MainN))
@@ -135,16 +132,12 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 	return nil
 }
 
-// owners is the owner's versions this folder can build on, by number: the one it started from, those v2
-// catchup brought in, and the owner's merges of its own versions up to upTo, each rebuilt the way the
+// owners is the owner's versions this folder can build on, by number: the one it started from and those
+// v2 catchup brought in (all under mainRefs), and the owner's merges of its own versions up to upTo, each rebuilt the way the
 // push before built it, since the same inputs make the same commit. since is the version of the last of
-// those merges, whose prompts the next one leaves out.
+// those merges, whose prompts the next one leaves out, or 0.
 func (b pushBuild) owners(repo string, line *siteLine, upTo int) (map[int]string, int, error) {
-	start, err := gitx.Run(b.dir, "rev-parse", tagOf(b.fork)+"^{commit}")
-	if err != nil {
-		return nil, 0, err
-	}
-	owner := map[int]string{b.fork: strings.TrimSpace(start)}
+	owner := map[int]string{}
 	refs, err := gitx.Run(b.dir, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", mainRefs)
 	if err != nil {
 		return nil, 0, err
@@ -156,7 +149,7 @@ func (b pushBuild) owners(repo string, line *siteLine, upTo int) (map[int]string
 			owner[n] = commit
 		}
 	}
-	since := b.fork
+	since := 0
 	for _, t := range line.Takes {
 		if int(t.LineN) > upTo {
 			break

@@ -434,3 +434,21 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Only in the owner's folder, and only when it is on the video's newest.** Behind, it says to run `v2 catchup`; ahead, `v2 push`. A merge on top of anything else would leave a version out.
 - **A line that doesn't hold the owner's newest isn't reviewed.** It names the owner's versions the merge would leave out, and says the collaborator needs to catch up. If those versions were all merged from that person's own versions, they only need to push once more.
 - **After the merge, take runs the owner's catch-up,** so the folder ends on the new version, as if `v2 catchup` had run. It refuses unsaved changes first, as catch-up does, so it never merges on the site and then stops halfway.
+
+## A collaborator's versions are numbered 1, 2, 3 (2026-12-04)
+- **Trigger:** a collaborator who started from V2 got versions numbered 3, 4 in their folder, shown as "your version 1, 2". The hidden number confused people.
+- **In their folder the tags v1, v2, ... are their own versions.** The owner's versions live under `refs/v2/main/v<n>`, where catch-up already put the newer ones, never as tags, so the two sets of numbers can't clash. Clone rebuilds the owner's versions as it always did, moves them there, then fetches the collaborator's own as the tags. `v2.line` still names the owner's version they started from.
+- **Every number the user sees is theirs:** save, log, push output, the review in `v2 take`, and `v2 take <name> vN`. Log lists their versions, then the owner's they hold as `V1`, `V2`, labelled the owner's.
+- **Push sends only their own versions, numbered from 1,** and the first one's bundle leaves out the owner's version it starts from. The site numbers a line's versions from 1 in every call.
+- **An older v2 in such a folder sees only the collaborator's own versions,** and restores them. It can't restore the owner's versions there; the owner's folder has them.
+
+## Opening someone's versions with `v2 clone --from` (2026-12-04)
+- **Trigger:** the owner or another collaborator wants to watch, run and read a collaborator's newest version on their own computer.
+- **`v2 clone <video> --from <name>` makes a separate folder** (`<slug>-<name>` by default) with that person's versions as v1, v2, ..., on their newest. `.git/config` says whose they are (`v2.from`).
+- **Only they add to their versions.** Push there is refused and says to wait for the owner to take them, then catch up in one's own folder. Catch-up, save and restore there are refused too, so every version in it stays theirs. Nobody starts their own versions from another collaborator's; everyone starts from the owner's.
+- **The site must say the answer is someone's versions (`readOnly`).** A site that doesn't know `from` answers with the caller's own clone, and the folder would be wrong, so without the marker nothing is cloned.
+
+## Cloning when an earlier video is gone (2026-12-04)
+- **Trigger:** once the owner takes someone's versions, v2.video stops keeping the videos of their earlier versions. A clone fetched every version's media and failed on the first one missing.
+- **A version's render may be gone; nothing else may.** A render that v2.video doesn't list, or whose download answers 404, is left out, and the clone says which versions' videos weren't kept. Any other missing file still stops the clone as before, and a hash some other path also needs is never treated as a render.
+- **Restoring such a version brings back its files without the video,** removes the newer video at that path so it can't pass for this version's, and says plainly to render it again and save.

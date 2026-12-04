@@ -41,6 +41,7 @@ type pushVersion struct {
 	Height   int        `json:"height,omitempty"`
 	FPS      float64    `json:"fps,omitempty"`
 	// Base is, for someone's own version of another's video, the newest of the owner's versions it holds.
+	// N is then their own number, from 1.
 	Base int `json:"base,omitempty"`
 	// Ready is, on the newest of someone's own versions, the owner's version a merge of it makes.
 	Ready *readyVersion `json:"ready,omitempty"`
@@ -53,7 +54,7 @@ type blobSource struct {
 	size int64
 }
 
-// pushBuild gathers what a push sends. fork is lineFork's: the versions after it are the pusher's own.
+// pushBuild gathers what a push sends. fork is lineFork's: when set, every version is the pusher's own.
 type pushBuild struct {
 	dir, objects, tmp, gitDir string
 	fork                      int
@@ -115,7 +116,7 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 		Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Readme: readme,
 		Changes: info.Changes, Assemble: info.Assemble, Render: info.Render, Files: []pushFile{},
 	}
-	if b.fork > 0 && n > b.fork {
+	if b.fork > 0 {
 		pv.Base = b.fork
 	}
 	if pv.Prompts == nil {

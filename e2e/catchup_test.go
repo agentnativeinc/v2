@@ -34,7 +34,7 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	put(t, added, "src/ending.txt", "my ending")
 	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=red:size=320x240")
 	save(t, added, "-m", "my ending", "--prompt", "end on the product shot", "--change", "0:01-0:02 new ending")
-	if out := mustRun(t, added, env, "push"); !strings.Contains(out, "this video has a newer version on v2.video (V3) that yours don't hold yet: run `v2 catchup`") || readyOf(t, site, 3) != nil {
+	if out := mustRun(t, added, env, "push"); !strings.Contains(out, "this video has a newer version on v2.video (V3) that yours don't hold yet: run `v2 catchup`") || readyOf(t, site, 1) != nil {
 		t.Fatalf("a push behind the owner sent a merge, or didn't say to catch up: %s", out)
 	}
 
@@ -58,12 +58,12 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	}
 
 	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
-	if out := save(t, added, "-m", "my ending on the new intro", "--change", "both"); !strings.Contains(out, "saved v4 (your version 2; ") {
+	if out := save(t, added, "-m", "my ending on the new intro", "--change", "both"); !strings.Contains(out, "saved v2 (yours; ") {
 		t.Fatalf("save after rendering: %s", out)
 	}
 	ownerV3 := strings.TrimSpace(git(t, owner, "rev-parse", "v3"))
-	if parents := strings.Fields(git(t, added, "rev-list", "--parents", "-n1", "v4")); len(parents) != 3 || parents[1] != strings.TrimSpace(mine) || parents[2] != ownerV3 {
-		t.Fatalf("v4's parents are %v; want the folder's v3 and the owner's V3, %s", parents[1:], ownerV3)
+	if parents := strings.Fields(git(t, added, "rev-list", "--parents", "-n1", "v2")); len(parents) != 3 || parents[1] != strings.TrimSpace(mine) || parents[2] != ownerV3 {
+		t.Fatalf("v2's parents are %v; want the folder's v1 and the owner's V3, %s", parents[1:], ownerV3)
 	}
 	if git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
 		t.Fatal("the folder isn't clean after the save")
@@ -72,13 +72,13 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	mustRun(t, added, env, "push")
 	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
 		v := v.(map[string]any)
-		if want := map[float64]any{3: 2.0, 4: 3.0}[v["n"].(float64)]; v["base"] != want {
+		if want := map[float64]any{1: 2.0, 2: 3.0}[v["n"].(float64)]; v["base"] != want {
 			t.Fatalf("V%v holds the owner's V%v, want V%v", v["n"], v["base"], want)
 		}
 	}
-	ready := readyOf(t, site, 4)
+	ready := readyOf(t, site, 2)
 	if ready == nil {
-		t.Fatal("V4 carries no merge")
+		t.Fatal("their v2 carries no merge")
 	}
 	merged := mergeOnSite(t, site)
 	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "brought in V4 (Alice's version, merged on v2.video): this folder is on v4 now") {
@@ -96,10 +96,10 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 		t.Fatalf("the merged V4's prompts: %q", info.Prompts)
 	}
 
-	// The owner's merge of the folder's own v4 comes back as a record, not a change.
+	// The owner's merge of the folder's own v2 comes back as a record, not a change.
 	site.owner = false
 	head := git(t, added, "rev-parse", "HEAD^{tree}")
-	if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "V4 is your v4, merged on v2.video: recorded, nothing to render or save") {
+	if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "V4 is your v2, merged on v2.video: recorded, nothing to render or save") {
 		t.Fatalf("catchup after the merge: %s", out)
 	}
 	if git(t, added, "rev-parse", "HEAD^{tree}") != head || git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
@@ -112,8 +112,8 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	releaseReadsCombined(t, added, music)
 }
 
-// releaseReadsCombined checks that a release binary reads a folder whose v4 combined the owner's V3,
-// which added music, with the folder's own v3.
+// releaseReadsCombined checks that a release binary reads a folder whose v2 combined the owner's V3,
+// which added music, with the folder's own v1.
 func releaseReadsCombined(t *testing.T, added string, music []byte) {
 	t.Helper()
 	old := os.Getenv("V2_OLD_BIN")
@@ -124,11 +124,11 @@ func releaseReadsCombined(t *testing.T, added string, music []byte) {
 	if out, code := runBin(t, old, added, gitIdentity, "log"); code != 0 || !strings.Contains(out, "my ending on the new intro") || !strings.Contains(out, "new intro") {
 		t.Fatalf("release log: exit %d: %s", code, out)
 	}
-	if out, code := runBin(t, old, added, gitIdentity, "restore", "v3"); code != 0 || exists(filepath.Join(added, "src/intro.txt")) || exists(filepath.Join(added, "assets/generated/music.mp3")) {
-		t.Fatalf("release restore of the folder's v3: exit %d: %s", code, out)
+	if out, code := runBin(t, old, added, gitIdentity, "restore", "v1"); code != 0 || exists(filepath.Join(added, "src/intro.txt")) || exists(filepath.Join(added, "assets/generated/music.mp3")) {
+		t.Fatalf("release restore of the folder's v1: exit %d: %s", code, out)
 	}
-	if out, code := runBin(t, old, added, gitIdentity, "restore", "v4"); code != 0 || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) {
-		t.Fatalf("release restore of the combined v4: exit %d: %s", code, out)
+	if out, code := runBin(t, old, added, gitIdentity, "restore", "v2"); code != 0 || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) {
+		t.Fatalf("release restore of the combined v2: exit %d: %s", code, out)
 	}
 }
 
@@ -144,13 +144,13 @@ func TestCatchupRecordsTheMergeThenBringsTheRest(t *testing.T) {
 
 	site.owner = false
 	out := mustRun(t, added, env, "catchup")
-	if !strings.Contains(out, "brought in V4 from alice's versions (and V3 is your v4, merged on v2.video): nothing to render or save") {
+	if !strings.Contains(out, "brought in V4 from alice's versions (and V3 is your v2, merged on v2.video): nothing to render or save") {
 		t.Fatalf("catchup: %s", out)
 	}
 	if git(t, added, "rev-parse", "HEAD^{tree}") != git(t, added, "rev-parse", "refs/v2/main/v4^{tree}") || git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
 		t.Fatal("the folder isn't the owner's V4")
 	}
-	if git(t, added, "tag", "--list") != "v1\nv2\nv3\nv4\n" {
+	if git(t, added, "tag", "--list") != "v1\nv2\n" {
 		t.Fatalf("catchup made a version: %s", git(t, added, "tag", "--list"))
 	}
 
@@ -159,12 +159,12 @@ func TestCatchupRecordsTheMergeThenBringsTheRest(t *testing.T) {
 	mustRun(t, added, env, "push")
 	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
 		v := v.(map[string]any)
-		if want := map[float64]any{3: 2.0, 4: 2.0, 5: 4.0}[v["n"].(float64)]; v["base"] != want {
+		if want := map[float64]any{1: 2.0, 2: 2.0, 3: 4.0}[v["n"].(float64)]; v["base"] != want {
 			t.Fatalf("V%v holds the owner's V%v, want V%v", v["n"], v["base"], want)
 		}
 	}
-	if readyOf(t, site, 5) == nil {
-		t.Fatal("V5 carries no merge")
+	if readyOf(t, site, 3) == nil {
+		t.Fatal("their v3 carries no merge")
 	}
 	mergeOnSite(t, site)
 	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "this folder is on v5 now") {
@@ -192,12 +192,12 @@ func TestCatchupMovesAFolderWithNoVersionsOfItsOwn(t *testing.T) {
 	}
 	sameFiles(t, "the folder after catchup", snapshot(t, added), snapshot(t, owner))
 	put(t, added, "src/ending.txt", "my ending")
-	if out := save(t, added, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved v3 (your version 1; ") {
+	if out := save(t, added, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved v1 (yours; ") {
 		t.Fatalf("save: %s", out)
 	}
 	mustRun(t, added, env, "push")
-	if readyOf(t, site, 3) == nil || site.pushes[len(site.pushes)-1]["versions"].([]any)[2].(map[string]any)["base"] != 3.0 {
-		t.Fatal("v3 doesn't hold the owner's V3, or carries no merge")
+	if readyOf(t, site, 1) == nil || site.pushes[len(site.pushes)-1]["versions"].([]any)[0].(map[string]any)["base"] != 3.0 {
+		t.Fatal("their v1 doesn't hold the owner's V3, or carries no merge")
 	}
 }
 
@@ -232,12 +232,12 @@ func TestCatchupStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 	}
 	put(t, added, "src/edit.txt", "the owner's line, then mine")
 	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=green:size=320x240")
-	if out := save(t, added, "-m", "both lines", "--change", "both lines"); !strings.Contains(out, "saved v4") {
+	if out := save(t, added, "-m", "both lines", "--change", "both lines"); !strings.Contains(out, "saved v2") {
 		t.Fatalf("save after fixing: %s", out)
 	}
 	mustRun(t, added, env, "push")
-	if readyOf(t, site, 4) == nil {
-		t.Fatal("V4 carries no merge")
+	if readyOf(t, site, 2) == nil {
+		t.Fatal("their v2 carries no merge")
 	}
 
 	// Media both sides changed: nothing in the folder changes.

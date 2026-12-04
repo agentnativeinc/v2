@@ -25,6 +25,9 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseFrom(dir, "pushed"); err != nil {
+		return err
+	}
 	if err := refuseBehind(dir, "pushed", "push"); err != nil {
 		return err
 	}
@@ -53,6 +56,9 @@ func runPush(dir string, folder *string) error {
 	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, fork: lineFork(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}}
 	var payload []pushVersion
 	prev := ""
+	if b.fork > 0 { // the first of someone's own versions builds on the owner's version they started from
+		prev = mainRefs + tagOf(b.fork)
+	}
 	// Rebuilds every version's bundle and poster on each push; skip versions the site has if pushes get slow.
 	for _, v := range versions {
 		pv, err := b.version(v, prev)
@@ -119,20 +125,21 @@ func runPush(dir string, folder *string) error {
 	return nil
 }
 
-// sayPushed names the versions the site took, counting a line's own from 1 after fork.
+// sayPushed names the versions the site took; in a folder of someone added to the video they are
+// that person's own.
 func sayPushed(link string, pushed []float64, fork int) {
 	if len(pushed) == 0 {
 		fmt.Printf("already up to date: %s\n", link)
 		return
 	}
-	first, last, own := pushed[0], pushed[len(pushed)-1], float64(fork)
+	first, last := pushed[0], pushed[len(pushed)-1]
 	switch {
 	case fork == 0:
 		fmt.Printf("pushed v%g-v%g: %s\n", first, last, link)
 	case first == last:
-		fmt.Printf("pushed your version %g: %s\n", first-own, link)
+		fmt.Printf("pushed your version %g: %s\n", first, link)
 	default:
-		fmt.Printf("pushed your versions %g-%g: %s\n", first-own, last-own, link)
+		fmt.Printf("pushed your versions %g-%g: %s\n", first, last, link)
 	}
 }
 

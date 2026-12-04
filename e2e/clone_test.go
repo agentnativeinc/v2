@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -725,6 +726,26 @@ func addedClone(t *testing.T, site *fakeSite, env []string, dir string) string {
 	return mustRun(t, filepath.Dir(dir), env, "clone", "alice/demo", dir)
 }
 
+// ownNumbers checks a folder of someone added to the video with two versions of their own: they are its
+// v1 and v2, the owner's V1 and V2 are kept apart under refs/v2/main, log names both, and restore
+// brings back their v1 (saved as v3).
+func ownNumbers(t *testing.T, env []string, dir string) {
+	t.Helper()
+	// Their versions are the folder's v1 and v2, and the owner's V1 and V2 never clash with them.
+	if tags, owners := git(t, dir, "tag", "--list"), git(t, dir, "for-each-ref", "--format=%(refname)", "refs/v2/main/"); tags != "v1\nv2\n" || owners != "refs/v2/main/v1\nrefs/v2/main/v2\n" {
+		t.Fatalf("tags %q, the owner's versions %q", tags, owners)
+	}
+	log := strings.Split(mustRun(t, dir, env, "log"), "\n")
+	for _, want := range [][2]string{{"v2  ", "my ending, shorter  (yours)"}, {"v1  ", "my ending  (yours)"}, {"V2  ", "with render  (the owner's)"}, {"V1  ", "first cut  (the owner's)"}} {
+		if !slices.ContainsFunc(log, func(line string) bool { return strings.HasPrefix(line, want[0]) && strings.HasSuffix(line, want[1]) }) {
+			t.Fatalf("log has no line %q...%q:\n%s", want[0], want[1], strings.Join(log, "\n"))
+		}
+	}
+	if out := mustRun(t, dir, env, "restore", "v1"); !strings.Contains(out, "restored v1 (saved as v3)") || read(t, filepath.Join(dir, "src/edit.txt")) != "mine" {
+		t.Fatalf("restore of their v1: %s", out)
+	}
+}
+
 // Someone added to a video clones it into a folder tied to their own line on it: their saves are their
 // own versions, and push sends them there, with the files counted against the owner's account.
 func TestAddedPersonPushesTheirOwnVersions(t *testing.T) {
@@ -746,31 +767,30 @@ func TestAddedPersonPushesTheirOwnVersions(t *testing.T) {
 		t.Fatal("the folder isn't tied to the video and the owner's V2, or is a fork")
 	}
 
+	if out := mustRun(t, dir, env, "log"); !strings.HasPrefix(out, "V2  ") || !strings.Contains(out, "with render  (the owner's)") {
+		t.Fatalf("log before any version of their own:\n%s", out)
+	}
 	put(t, dir, "src/edit.txt", "mine")
-	if out := save(t, dir, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved v3 (your version 1; ") {
+	if out := save(t, dir, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved v1 (yours; ") {
 		t.Fatalf("save: %s", out)
 	}
 	put(t, dir, "src/edit.txt", "mine, shorter")
 	save(t, dir, "-m", "my ending, shorter", "--change", "shorter ending")
-	log := mustRun(t, dir, env, "log")
-	for _, want := range []string{"my ending, shorter  (your version 2)", "my ending  (your version 1)", "with render  (the owner's)", "first cut  (the owner's)"} {
-		if !strings.Contains(log, want) {
-			t.Fatalf("log doesn't say %q:\n%s", want, log)
-		}
-	}
+	ownNumbers(t, env, dir)
 
 	site.limit = 1 // the added person's own account is full; the owner's room is the site's to check
 	clear(site.argsOf)
-	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "pushed your versions 1-2: https://site.test/v/demo") {
+	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "pushed your versions 1-3: https://site.test/v/demo") {
 		t.Fatalf("push: %s", out)
 	}
 	last := site.pushes[len(site.pushes)-1]
 	if last["videoId"] != "vid1" || last["forkOf"] != nil || last["line"].(map[string]any)["fork"] != 2.0 {
 		t.Fatalf("push: videoId %v forkOf %v line %v", last["videoId"], last["forkOf"], last["line"])
 	}
-	for _, v := range last["versions"].([]any) {
-		if v := v.(map[string]any); (v["n"].(float64) > 2) != (v["base"] == 2.0) {
-			t.Fatalf("V%v has base %v; only the added person's versions hold the owner's V2", v["n"], v["base"])
+	// Only their own versions go, numbered from 1, each holding the owner's V2.
+	for i, v := range last["versions"].([]any) {
+		if v := v.(map[string]any); v["n"] != float64(i+1) || v["base"] != 2.0 || len(last["versions"].([]any)) != 3 {
+			t.Fatalf("push sent V%v with base %v; want their own 1-3, each holding the owner's V2", v["n"], v["base"])
 		}
 	}
 	for _, fn := range storageCalls {
@@ -787,10 +807,10 @@ func TestAddedPersonPushesTheirOwnVersions(t *testing.T) {
 }
 
 // A new clone of a line with versions rebuilds the owner's and the line's own with the same commits,
-// and a release binary reads the folder and brings back the owner's version.
+// and a release binary reads the folder as their versions and brings back their first.
 func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
 	site, env := cloneSite(t)
-	owner, _, render := pushedProject(t, env)
+	_, _, render := pushedProject(t, env)
 	dir := filepath.Join(t.TempDir(), "demo")
 	addedClone(t, site, env, dir)
 	for _, text := range []string{"mine", "mine, shorter"} {
@@ -801,9 +821,13 @@ func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
 
 	again := filepath.Join(t.TempDir(), "again")
 	addedClone(t, site, env, again)
-	if got, want := git(t, again, "tag", "--list", "--format=%(refname:short) %(objectname)"), git(t, dir, "tag", "--list", "--format=%(refname:short) %(objectname)"); got != want || strings.Count(got, "\n") != 4 {
-		t.Fatalf("tags %s, want %s", got, want)
+	refs := func(dir string) string {
+		return git(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/", "refs/v2/main/")
 	}
+	if got, want := refs(again), refs(dir); got != want || strings.Count(got, "\n") != 4 || git(t, again, "rev-parse", "HEAD") != git(t, dir, "rev-parse", "v2") {
+		t.Fatalf("refs %s, want %s, on their v2", got, want)
+	}
+	sameFiles(t, "the new clone", snapshot(t, again), snapshot(t, dir))
 	put(t, again, "src/edit.txt", "mine, third")
 	save(t, again, "-m", "third", "--change", "third ending")
 	if out := mustRun(t, again, env, "push"); !strings.Contains(out, "pushed your version 3: ") {
@@ -814,16 +838,128 @@ func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
 	if old == "" {
 		return
 	}
-	if out, code := runBin(t, old, dir, gitIdentity, "log"); code != 0 || !strings.Contains(out, "mine, shorter") || !strings.Contains(out, "first cut") {
+	// A release sees the folder's own versions as its versions, and brings back the first one.
+	if out, code := runBin(t, old, dir, gitIdentity, "log"); code != 0 || !strings.Contains(out, "v2  ") || !strings.Contains(out, "mine, shorter") || strings.Contains(out, "first cut") {
 		t.Fatalf("release log: exit %d: %s", code, out)
 	}
-	if out, code := runBin(t, old, dir, gitIdentity, "restore", "v2"); code != 0 {
+	if out, code := runBin(t, old, dir, gitIdentity, "restore", "v1"); code != 0 {
 		t.Fatalf("release restore: exit %d: %s", code, out)
 	}
-	if read(t, filepath.Join(dir, "src/edit.txt")) != read(t, filepath.Join(owner, "src/edit.txt")) || read(t, filepath.Join(dir, "out/final.mp4")) != string(render) {
-		t.Fatal("the release's restore of the owner's V2 differs from the owner's folder")
+	if read(t, filepath.Join(dir, "src/edit.txt")) != "mine" || read(t, filepath.Join(dir, "out/final.mp4")) != string(render) {
+		t.Fatal("the release's restore of their v1 differs from it")
 	}
-	if log := mustRun(t, dir, env, "log"); !strings.Contains(log, "(your version 3)") {
+	if log := mustRun(t, dir, env, "log"); !strings.Contains(log, "restore v1  (yours)") {
 		t.Fatalf("the release's restore isn't the added person's version 3:\n%s", log)
+	}
+}
+
+// A new clone of a line whose version combined the owner's newer one keeps that owner's version with the
+// others, as catchup did: push from it is up to date, and the next version carries the merge.
+func TestAddedPersonClonesAgainAfterCatchingUp(t *testing.T) {
+	site, env, owner, added := lineAndOwner(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, env, "push")
+	put(t, added, "src/ending.txt", "my ending")
+	save(t, added, "-m", "my ending", "--change", "new ending")
+	mustRun(t, added, env, "catchup")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+	save(t, added, "-m", "both", "--change", "both")
+	mustRun(t, added, env, "push")
+
+	again := filepath.Join(t.TempDir(), "again")
+	addedClone(t, site, env, again)
+	if got, want := git(t, again, "for-each-ref", "refs/v2/main/"), git(t, added, "for-each-ref", "refs/v2/main/"); got != want {
+		t.Fatalf("the owner's versions in the new clone:\n%s\nwant\n%s", got, want)
+	}
+	if out := mustRun(t, again, env, "push"); !strings.Contains(out, "already up to date") || strings.Contains(out, "catchup") {
+		t.Fatalf("push from the new clone: %s", out)
+	}
+	put(t, again, "src/ending.txt", "my ending, again")
+	save(t, again, "-m", "again", "--change", "again")
+	if out := mustRun(t, again, env, "push"); strings.Contains(out, "catchup") || readyOf(t, site, 3) == nil {
+		t.Fatalf("their v3 from the new clone carries no merge: %s", out)
+	}
+}
+
+// v2 clone --from opens someone's own versions of the video in a folder of its own, numbered as theirs,
+// to watch and read. Push and catchup there are refused: only they add to their versions.
+func TestCloneFromOpensSomeonesVersions(t *testing.T) {
+	site, env, _, added := lineAndOwner(t)
+	for _, text := range []string{"mine", "mine, shorter"} {
+		put(t, added, "src/edit.txt", text)
+		save(t, added, "-m", text, "--change", text)
+	}
+	mustRun(t, added, env, "push")
+	site.owner = true
+
+	where := t.TempDir()
+	out := mustRun(t, where, env, "clone", "alice/demo", "--from", "alice")
+	dir := filepath.Join(where, "demo-alice")
+	if !strings.Contains(out, "these are alice's own versions, to watch, run and read: only alice adds to them") || site.cloneArgs["from"] != "alice" {
+		t.Fatalf("clone --from: %s", out)
+	}
+	if git(t, dir, "tag", "--list") != "v1\nv2\n" || git(t, dir, "rev-parse", "HEAD") != git(t, added, "rev-parse", "v2") || git(t, dir, "config", "v2.from") != "alice\n" {
+		t.Fatal("the folder isn't on alice's v2, with their versions as v1 and v2")
+	}
+	sameFiles(t, "the folder of alice's versions", snapshot(t, dir), snapshot(t, added))
+	if log := mustRun(t, dir, env, "log"); !strings.Contains(log, "mine, shorter  (alice's)") {
+		t.Fatalf("log:\n%s", log)
+	}
+	put(t, dir, "src/edit.txt", "not mine to add")
+	if out, code := v2(t, dir, env, "save", "-m", "try", "--prompt", "try", "--change", "try"); code != 1 || !strings.Contains(out, "nothing saved: this folder holds alice's versions, to watch, run and read. Only alice adds") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+		t.Fatalf("save: exit %d: %s", code, out)
+	}
+	put(t, dir, "src/edit.txt", read(t, filepath.Join(added, "src/edit.txt")))
+	if out, code := v2(t, dir, env, "restore", "v1"); code != 1 || !strings.Contains(out, "nothing restored: this folder holds alice's versions") {
+		t.Fatalf("restore: exit %d: %s", code, out)
+	}
+	pushes := len(site.pushes)
+	if out, code := v2(t, dir, env, "push"); code != 1 || !strings.Contains(out, "nothing pushed: this folder holds alice's versions, to watch, run and read. Only alice adds to alice's versions; to build on it, wait for the owner to take it, then catch up") || len(site.pushes) != pushes {
+		t.Fatalf("push: exit %d: %s", code, out)
+	}
+	if out, code := v2(t, dir, env, "catchup"); code != 1 || !strings.Contains(out, "v2 catchup works only in your own folder") {
+		t.Fatalf("catchup: exit %d: %s", code, out)
+	}
+
+	if out, code := v2(t, where, env, "clone", "alice/demo", "--from", "bob"); code != 1 || !strings.Contains(out, "bob has no versions of this video.") {
+		t.Fatalf("clone --from bob: exit %d: %s", code, out)
+	}
+	// A site that doesn't know --from answers with the owner's versions: nothing is cloned.
+	site.oldClone = true
+	if out, code := v2(t, where, env, "clone", "alice/demo", filepath.Join(where, "old"), "--from", "alice"); code != 1 || !strings.Contains(out, "v2.video didn't send alice's versions of demo") || exists(filepath.Join(where, "old")) {
+		t.Fatalf("clone --from on an older site: exit %d: %s", code, out)
+	}
+}
+
+// v2.video drops the video of someone's version once the owner merges it. Cloning their versions again
+// still works, with that video left out and said, and restoring that version brings back its files and
+// says to render it again.
+func TestCloneAgainWhenAnEarlierVideoIsGone(t *testing.T) {
+	site, env, _, added := lineAndOwner(t)
+	for i, color := range []string{"red", "blue"} {
+		put(t, added, "src/edit.txt", color)
+		ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c="+color+":size=320x240")
+		save(t, added, "-m", color, "--change", fmt.Sprint("version ", i+1))
+	}
+	mustRun(t, added, env, "push")
+	first := assetsAt(t, added, "v1")["out/final.mp4"].Sha256
+
+	for _, how := range []string{"404", "unlisted"} {
+		if how == "404" {
+			site.gone = map[string]bool{first: true}
+		} else {
+			delete(site.stored, first)
+		}
+		again := filepath.Join(t.TempDir(), "again")
+		out := addedClone(t, site, env, again)
+		if !strings.Contains(out, "v2.video no longer keeps the videos of some versions (v1 out/final.mp4)") {
+			t.Fatalf("%s: clone: %s", how, out)
+		}
+		sameFiles(t, how+": the new clone", snapshot(t, again), snapshot(t, added))
+		out = mustRun(t, again, env, "restore", "v1")
+		if !strings.Contains(out, "its video out/final.mp4 wasn't kept on v2.video, so it isn't back. Render the video again") || read(t, filepath.Join(again, "src/edit.txt")) != "red" || exists(filepath.Join(again, "out/final.mp4")) {
+			t.Fatalf("%s: restore of v1: %s", how, out)
+		}
 	}
 }
