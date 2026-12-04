@@ -267,3 +267,53 @@ func TestSaveDoesNotWaitForASilentSite(t *testing.T) {
 		t.Fatalf("save took %v and asked the site %d time(s)", took, len(site.argsOf["cli:head"]))
 	}
 }
+
+// The owner saved with a release v2, which never asks the site, after a merge on the site: the
+// folder's v3 isn't the site's V3. This v2 refuses the push before any file goes up, catchup puts that
+// v3 on top of the merged V3 (never "already up to date"), and the owner goes on from it.
+func TestOwnerCatchesUpUnderAReleaseSave(t *testing.T) {
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		t.Skip("V2_OLD_BIN isn't set")
+	}
+	site, env, owner, added, merged := mergedVideo(t)
+	put(t, owner, "src/intro.txt", "release intro")
+	if out, code := runBin(t, old, owner, env, "save", "-m", "release intro", "--prompt", "new intro", "--change", "0:00-0:04 release intro"); code != 0 || !strings.Contains(out, "saved v3") {
+		t.Fatalf("release save behind the site: exit %d: %s", code, out)
+	}
+	mine := strings.TrimSpace(git(t, owner, "rev-parse", "HEAD"))
+	if mine == merged {
+		t.Fatal("the release's v3 is the merged V3")
+	}
+
+	before, pushes, asked := folderState(t, owner), len(site.pushes), len(site.argsOf["cli:missingBlobs"])
+	if out, code := v2(t, owner, env, "push"); code != 1 || !strings.Contains(out, "this video has a newer version on v2.video (V3) that this folder doesn't have. Run `v2 catchup`") {
+		t.Fatalf("push with the release's v3: exit %d: %s", code, out)
+	}
+	if folderState(t, owner) != before || len(site.pushes) != pushes || len(site.argsOf["cli:missingBlobs"]) != asked {
+		t.Fatal("a refused push changed the folder or got as far as the files")
+	}
+
+	out := mustRun(t, owner, env, "catchup")
+	if strings.Contains(out, "already up to date") || !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3 here were saved and never pushed: their changes are in the files too, and the next save is v4") {
+		t.Fatalf("catchup with a v3 that isn't the site's: %s", out)
+	}
+	if git(t, owner, "tag", "--list") != "v1\nv2\nv3\n" || strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged || strings.TrimSpace(git(t, owner, "rev-parse", "HEAD")) != mine {
+		t.Fatal("after catchup the tags aren't the site's, or HEAD moved")
+	}
+	if read(t, filepath.Join(owner, "src/intro.txt")) != "release intro" || read(t, filepath.Join(owner, "src/edit.txt")) != "mine, shorter" || read(t, filepath.Join(owner, "assets/generated/outro.mp3")) != read(t, filepath.Join(added, "assets/generated/outro.mp3")) {
+		t.Fatal("the folder doesn't hold both sides' changes")
+	}
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := mustRun(t, owner, env, "save", "-m", "release intro on the new ending", "--prompt", "combine", "--change", "both"); !strings.Contains(out, "saved v4") {
+		t.Fatalf("save after rendering: %s", out)
+	}
+	if parents := strings.Fields(git(t, owner, "rev-list", "--parents", "-n1", "v4")); len(parents) != 3 || parents[1] != mine || parents[2] != merged {
+		t.Fatalf("v4's parents are %v; want the release's v3 %s and the merged V3 %s", parents[1:], mine, merged)
+	}
+	mustRun(t, owner, env, "push")
+	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "already up to date: v4 is the newest version on v2.video") {
+		t.Fatalf("catchup after the push: %s", out)
+	}
+	releaseClones(t, env, merged, map[string]string{"src/intro.txt": "release intro", "src/edit.txt": "mine, shorter"})
+}
