@@ -91,7 +91,9 @@ func (b pushBuild) findStored(l login, videoID string, versions []string) ([]sit
 		N      whole
 		Commit string
 	}
-	if err := l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil || head.Commit == "" || !sameCommit(b.dir, int(head.N), head.Commit) {
+	// An unanswered cli:head leaves Commit empty.
+	_ = l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head)
+	if head.Commit == "" || !sameCommit(b.dir, int(head.N), head.Commit) {
 		return nil, nil
 	}
 	for _, v := range versions {
