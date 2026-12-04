@@ -132,6 +132,9 @@ func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
 	if folderState(t, owner) != before || len(site.pushes) != pushes || len(site.argsOf["cli:missingBlobs"]) != asked {
 		t.Fatal("a refused push changed the folder or got as far as the files")
 	}
+	if out, code := v2(t, owner, env, "take", "alice"); code != 1 || !strings.Contains(out, "this video has a newer version on v2.video (V3) that this folder doesn't have. Run `v2 catchup` first") {
+		t.Fatalf("take with a v3 the site doesn't have: exit %d: %s", code, out)
+	}
 
 	out := mustRun(t, owner, env, "catchup")
 	if !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3-v4 here were saved and never pushed: their changes are in the files too, and the next save is v4") {

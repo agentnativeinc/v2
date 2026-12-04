@@ -32,7 +32,10 @@ func runTake(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	var head struct{ N whole }
+	var head struct {
+		N      whole
+		Commit string
+	}
 	if err := l.call("query", "cli:head", l.authed(map[string]any{"videoId": videoID}), &head); err != nil {
 		return err
 	}
@@ -40,10 +43,11 @@ func runTake(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	newest := int(head.N)
 	switch {
-	case int(head.N) > here:
+	case newest > here || (newest > 0 && head.Commit != "" && !sameCommit(dir, newest, head.Commit)):
 		return fmt.Errorf("nothing taken: this video has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 catchup` first", int(head.N))
-	case int(head.N) < here:
+	case newest < here:
 		return fmt.Errorf("nothing taken: this folder's %s isn't on v2.video yet. Run `v2 push` first", tagOf(here))
 	}
 	var lines []siteLine
@@ -251,7 +255,7 @@ func take(dir string, l login, videoID string, line siteLine, n int) error {
 		return err
 	}
 	if len(dirty) > 0 {
-		return fmt.Errorf("nothing taken: v2 catchup can't yet bring the taken version in over unsaved changes, and this folder has %d:\n  %s\nSave them and push first, or undo them, then review again with `v2 take %s`", len(dirty), strings.Join(dirty, "\n  "), line.User)
+		return fmt.Errorf("nothing taken: take brings the taken version in only when nothing is unsaved, and this folder has %d:\n  %s\nSave them and push first, or undo them, then review again with `v2 take %s`", len(dirty), strings.Join(dirty, "\n  "), line.User)
 	}
 	var out struct {
 		N       whole
