@@ -161,7 +161,7 @@ func pushCmd() *cobra.Command {
 }
 
 func saveCmd() *cobra.Command {
-	var message, model, assemble, render string
+	var message, model, assemble, render, savedAt string
 	var prompts, change, resolves []string
 	c := &cobra.Command{
 		Use:   "save",
@@ -172,7 +172,7 @@ func saveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = runSave(".", saveInput{message: message, prompts: prompts, model: model, changes: changes, assemble: assemble, render: render, resolves: resolves})
+			_, err = runSave(".", saveInput{message: message, prompts: prompts, model: model, changes: changes, assemble: assemble, render: render, resolves: resolves, madeAt: savedAt})
 			return err
 		},
 	}
@@ -183,6 +183,7 @@ func saveCmd() *cobra.Command {
 	c.Flags().StringVar(&assemble, "assemble", "", "command that rebuilds the final video (overrides .v2/config.json for this save)")
 	c.Flags().StringVar(&render, "render", "", "the rendered video for this version (overrides .v2/config.json for this save)")
 	c.Flags().StringArrayVar(&resolves, "resolves", nil, "a comment this version fixes, repeatable: --resolves c3")
+	c.Flags().StringVar(&savedAt, "saved-at", "", "when a version made before the project used v2 was made: 2026-11-29 or 2026-11-29T18:40:00Z (default: now)")
 	return c
 }
 

@@ -374,3 +374,9 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Folders are named, not picked by id.** `v2 folders move "<name>"` uses the folder with that name under the site's own rule (trimmed, ignoring case) and makes it when there is none, so "clients" lands in "Clients" instead of a near-duplicate. The agent instructions also say to run `v2 folders` first.
 - **`push --folder` pushes first, then files the video in a second call.** Push itself is unchanged, so older builds and the site's push code are untouched, and a failed filing never loses an upload.
 - **Names follow the site.** A list people manage on the site is a plural group named by the site's word (`v2 folders`); see CONTRIBUTING.md.
+
+## Older versions keep the date they were made (2026-12-04)
+- **Trigger:** a project that existed before v2 was brought in by saving its four earlier cuts, oldest first. Each one was dated the day it was brought in, so log and the site showed four versions made on one afternoon instead of over a week.
+- **`v2 save --saved-at <date or time>`** dates the version with that time instead of now. It takes `2026-11-29` (midnight UTC) or an RFC 3339 time, and stores it in UTC, the way clone already dates the versions it rebuilds.
+- **It refuses a time in the future and a time before the last version's,** so versions stay in the order they were made and their numbers still follow time. That also keeps it from being used to rewrite when ordinary work happened.
+- **Only `commit.json`'s `savedAt` changes.** The git commit keeps the real time, as clone's rebuilt versions do; log, diff and the site read `savedAt`.

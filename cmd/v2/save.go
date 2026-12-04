@@ -46,7 +46,42 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err := checkResolves(dir, in.resolves); err != nil {
 		return "", err
 	}
+	if in.madeAt != "" {
+		if in.savedAt, err = checkMadeAt(dir, in.madeAt, time.Now()); err != nil {
+			return "", err
+		}
+	}
 	return saveVersion(dir, in)
+}
+
+// checkMadeAt turns --saved-at into the time a version is dated with. Versions made before the
+// project used v2 are saved oldest first, so a date before the last version's, or in the future, is
+// a mistake.
+func checkMadeAt(dir, s string, now time.Time) (string, error) {
+	at, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		if at, err = time.Parse(time.DateOnly, s); err != nil {
+			return "", fmt.Errorf("--saved-at %q: give a date like 2026-11-29 or a time like 2026-11-29T18:40:00Z", s)
+		}
+	}
+	if at.After(now) {
+		return "", fmt.Errorf("--saved-at %s is in the future; it is for versions made before the project used v2", s)
+	}
+	versions, err := listVersions(dir)
+	if err != nil {
+		return "", err
+	}
+	if len(versions) > 0 {
+		last := versions[len(versions)-1]
+		info, err := commitAt(dir, last)
+		if err != nil {
+			return "", err
+		}
+		if before, err := time.Parse(time.RFC3339, info.SavedAt); err == nil && at.Before(before) {
+			return "", fmt.Errorf("--saved-at %s is before %s (saved %s): save old versions oldest first", s, last, info.SavedAt)
+		}
+	}
+	return at.UTC().Format(time.RFC3339), nil
 }
 
 type saveInput struct {
@@ -61,6 +96,9 @@ type saveInput struct {
 	// its tag, because tag numbers must equal the site's; what was uploaded isn't re-judged.
 	replay  bool
 	savedAt string
+	// madeAt is --saved-at as typed, for a version made before the project used v2; runSave checks it
+	// and dates the version with it.
+	madeAt string
 }
 
 func saveVersion(dir string, in saveInput) (string, error) {
