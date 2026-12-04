@@ -257,3 +257,57 @@ func TestCatchupStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 	}
 	sameFiles(t, "the folder after the refusal", snapshot(t, added2), files)
 }
+
+// When one side deleted a file and the other changed it, catchup says which side did which, and save
+// refuses until the file is decided: deleted to drop it, or kept with `v2 catchup --keep`.
+func TestCatchupAsksAboutAFileOneSideDeleted(t *testing.T) {
+	for _, ownerDeletes := range []bool{true, false} {
+		_, env, owner, added := lineAndOwner(t)
+		deleter, changer := owner, added
+		said := "alice's versions deleted src/edit.txt, and yours changed it"
+		if !ownerDeletes {
+			deleter, changer = added, owner
+			said = "your versions deleted src/edit.txt, and alice's changed it"
+		}
+		put(t, owner, "src/intro.txt", "the owner's intro")
+		must(t, os.Remove(filepath.Join(deleter, "src/edit.txt")))
+		put(t, changer, "src/edit.txt", "changed")
+		save(t, owner, "-m", "owner's", "--change", "owner's")
+		mustRun(t, owner, env, "push")
+		save(t, added, "-m", "mine", "--change", "mine")
+
+		out, code := v2(t, added, env, "catchup")
+		if code != 1 || !strings.Contains(out, "brought in V3 from alice's versions, but "+said+". Ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 catchup --keep <file>` to keep it as it is now") {
+			t.Fatalf("catchup: exit %d: %s", code, out)
+		}
+		if out, code := v2(t, added, env, "catchup"); code != 1 || !strings.Contains(out, "a catch-up is under way: once you decide about what's deleted ("+said) {
+			t.Fatalf("catchup again: exit %d: %s", code, out)
+		}
+		ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+		if out, code := v2(t, added, env, "save", "-m", "both", "--prompt", "combine", "--change", "both"); code != 1 || !strings.Contains(out, "nothing saved: "+strings.ReplaceAll(said, "alice's", "the owner's")+". Decide first") {
+			t.Fatalf("save before deciding: exit %d: %s", code, out)
+		}
+		if out, code := v2(t, added, env, "catchup", "--keep", "src/intro.txt"); code != 1 || !strings.Contains(out, "src/intro.txt isn't a file in this folder that one side deleted") {
+			t.Fatalf("keep of another file: exit %d: %s", code, out)
+		}
+
+		if ownerDeletes { // kept
+			if out := mustRun(t, added, env, "catchup", "--keep", "src/edit.txt"); !strings.Contains(out, "kept src/edit.txt; a catch-up is under way: once the video is rendered again") {
+				t.Fatalf("keep: %s", out)
+			}
+		} else { // dropped
+			must(t, os.Remove(filepath.Join(added, "src/edit.txt")))
+		}
+		save(t, added, "-m", "both", "--change", "both")
+		if got := strings.Contains(git(t, added, "ls-tree", "-r", "--name-only", "v4"), "src/edit.txt"); got != ownerDeletes {
+			t.Fatalf("v4 holds src/edit.txt: %v, want %v", got, ownerDeletes)
+		}
+		if git(t, added, "show", "v4:src/intro.txt") != "the owner's intro" {
+			t.Fatal("v4 lost the owner's intro")
+		}
+	}
+	_, env, _, added := lineAndOwner(t)
+	if out, code := v2(t, added, env, "catchup", "--keep", "src/edit.txt"); code != 1 || !strings.Contains(out, "no catch-up is under way") {
+		t.Fatalf("keep with no catch-up: exit %d: %s", code, out)
+	}
+}

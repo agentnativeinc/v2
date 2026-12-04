@@ -26,7 +26,7 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 		return errors.New("v2.video has no versions of yours on this video that started from this folder's (were you removed from it?), so there is nothing to catch up with")
 	}
 	if merging(dir) {
-		return underway(dir)
+		return underway(dir, p.Owner)
 	}
 	if dirty, err := unsaved(dir); err != nil || len(dirty) > 0 {
 		if err != nil {
@@ -202,8 +202,19 @@ func combine(dir, start, tipRef, names, owner string, recorded []string) error {
 	if info.Assemble != "" {
 		how += " (`" + info.Assemble + "`)"
 	}
-	if clash := conflicts(dir); len(clash) > 0 {
-		return fmt.Errorf("%s, but both sides changed the same lines of %s, and git marked them (<<<<<<< yours, >>>>>>> %s's). Fix them, keeping both changes where you can, then %s, then `v2 save` and `v2 push`", said, strings.Join(clash, ", "), owner, how)
+	marked, deleted := clashes(dir, owner)
+	var todo, fix []string
+	if len(marked) > 0 {
+		todo = append(todo, fmt.Sprintf("both sides changed the same lines of %s, and git marked them (<<<<<<< yours, >>>>>>> %s's)", strings.Join(marked, ", "), owner))
+		fix = append(fix, "fix them, keeping both changes where you can")
+	}
+	if len(deleted) > 0 {
+		todo = append(todo, sayDeleted(deleted))
+		fix = append(fix, keepOrDrop)
+	}
+	if len(todo) > 0 {
+		do := strings.Join(fix, ", and ")
+		return fmt.Errorf("%s, but %s. %s%s, then %s, then `v2 save` and `v2 push`", said, strings.Join(todo, "; and "), strings.ToUpper(do[:1]), do[1:], how)
 	}
 	fmt.Printf("%s. Your changes and theirs are both in the files now.\n%s, then `v2 save` and `v2 push`\n", said, how)
 	return nil
@@ -272,10 +283,14 @@ func refuseUnfinished(dir, render string, assets map[string]asset) error {
 	if !merging(dir) {
 		return nil
 	}
-	for _, p := range conflicts(dir) {
+	marked, deleted := clashes(dir, "the owner")
+	for _, p := range marked {
 		if b, _ := os.ReadFile(filepath.Join(dir, p)); bytes.HasPrefix(b, []byte("<<<<<<< ")) || bytes.Contains(b, []byte("\n<<<<<<< ")) {
 			return fmt.Errorf("nothing saved: %s still has the lines git marked (<<<<<<<, =======, >>>>>>>). Fix them, keeping both changes where you can, then save", p)
 		}
+	}
+	if len(deleted) > 0 {
+		return fmt.Errorf("nothing saved: %s. Decide first: %s, then save", sayDeleted(deleted), keepOrDrop)
 	}
 	base, err := gitx.Run(dir, "merge-base", "HEAD", "MERGE_HEAD")
 	if err != nil {
@@ -304,17 +319,96 @@ func merging(dir string) bool {
 }
 
 // underway says what is left of a catch-up that is under way.
-func underway(dir string) error {
-	if clash := conflicts(dir); len(clash) > 0 {
-		return fmt.Errorf("a catch-up is under way: once the lines git marked in %s are fixed and the video is rendered again, run `v2 save` and `v2 push` to finish it", strings.Join(clash, ", "))
+func underway(dir, owner string) error {
+	marked, deleted := clashes(dir, owner)
+	var left []string
+	if len(marked) > 0 {
+		left = append(left, "the lines git marked in "+strings.Join(marked, ", ")+" are fixed")
 	}
-	return errors.New("a catch-up is under way: once the video is rendered again, run `v2 save` and `v2 push` to finish it")
+	if len(deleted) > 0 {
+		left = append(left, "you decide about what's deleted ("+sayDeleted(deleted)+"; "+keepOrDrop+")")
+	}
+	left = append(left, "the video is rendered again")
+	return fmt.Errorf("a catch-up is under way: once %s, run `v2 save` and `v2 push` to finish it", strings.Join(left, ", and "))
 }
 
-// conflicts lists the files whose lines git couldn't combine.
-func conflicts(dir string) []string {
-	out, _ := gitx.Run(dir, "diff", "--name-only", "-z", "--diff-filter=U")
-	return gitx.SplitZ(out)
+// keepOrDrop says how to decide about a file one side deleted and the other changed.
+const keepOrDrop = "ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 catchup --keep <file>` to keep it as it is now"
+
+// clashes lists the files git couldn't combine. marked are those whose lines both sides changed;
+// deleted maps each file one side deleted and the other changed to which did which. A deleted file
+// that is gone from the folder is decided, and isn't listed.
+func clashes(dir, owner string) ([]string, map[string]string) {
+	out, _ := gitx.Run(dir, "ls-files", "-u", "-z")
+	var marked []string
+	deleted := map[string]string{}
+	sides := map[string]*[2]bool{} // stage 2 is ours, stage 3 theirs
+	var paths []string
+	for _, line := range gitx.SplitZ(out) {
+		meta, path, _ := strings.Cut(line, "\t")
+		if sides[path] == nil {
+			sides[path] = &[2]bool{}
+			paths = append(paths, path)
+		}
+		switch f := strings.Fields(meta); f[len(f)-1] {
+		case "2":
+			sides[path][0] = true
+		case "3":
+			sides[path][1] = true
+		}
+	}
+	for _, p := range paths {
+		ours, theirs := sides[p][0], sides[p][1]
+		switch {
+		case ours && theirs:
+			marked = append(marked, p)
+		case !ours && !theirs:
+		case !onDisk(filepath.Join(dir, p)):
+		case ours:
+			deleted[p] = fmt.Sprintf("%s's versions deleted %s, and yours changed it", owner, p)
+		default:
+			deleted[p] = fmt.Sprintf("your versions deleted %s, and %s's changed it", p, owner)
+		}
+	}
+	return marked, deleted
+}
+
+// sayDeleted lists what deleted says, in path order.
+func sayDeleted(deleted map[string]string) string {
+	lines := make([]string, 0, len(deleted))
+	for _, p := range slices.Sorted(maps.Keys(deleted)) {
+		lines = append(lines, deleted[p])
+	}
+	return strings.Join(lines, "; ")
+}
+
+func onDisk(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// keepFiles keeps files one side deleted and the other changed in a catch-up under way, as they are
+// in the folder now.
+func keepFiles(dir string, paths []string) error {
+	dir, err := findProject(dir)
+	if err != nil {
+		return err
+	}
+	if !merging(dir) {
+		return errors.New("nothing changed: no catch-up is under way, so there is nothing to keep")
+	}
+	_, deleted := clashes(dir, "the owner")
+	for i, p := range paths {
+		paths[i] = filepath.ToSlash(filepath.Clean(p))
+		if deleted[paths[i]] == "" {
+			return fmt.Errorf("nothing changed: %s isn't a file in this folder that one side deleted and the other changed", paths[i])
+		}
+	}
+	if _, err := gitx.Run(dir, append([]string{"add", "--"}, paths...)...); err != nil {
+		return err
+	}
+	fmt.Printf("kept %s; %s\n", strings.Join(paths, ", "), underway(dir, "the owner"))
+	return nil
 }
 
 // holds says whether rev's history has commit.
