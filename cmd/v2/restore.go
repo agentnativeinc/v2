@@ -67,6 +67,16 @@ func moveTo(dir, rev, what string) error {
 	if err != nil {
 		return err
 	}
+	// A render v2.video no longer keeps (it drops the videos of someone's versions the owner merged)
+	// comes back as files only: the old video at its path goes, and the user renders it again.
+	info, err := commitAt(dir, rev)
+	if err != nil {
+		return err
+	}
+	render, gone := target[info.Render]
+	if gone = gone && !store.Has(objectsDir(dir), render.Sha256); gone {
+		delete(target, info.Render)
+	}
 	// Media is fetched first, so nothing in the folder changes if an object is missing or corrupt.
 	fetched, err := fetchMedia(dir, what, current, target)
 	defer removeTemps(fetched)
@@ -112,6 +122,9 @@ func moveTo(dir, rev, what string) error {
 	}
 	if err := keepIgnored(dir, ignoredNow); err != nil {
 		return err
+	}
+	if gone {
+		fmt.Printf("%s: its video %s wasn't kept on v2.video, so it isn't back. Render the video again, then `v2 save`\n", what, info.Render)
 	}
 	return nil
 }

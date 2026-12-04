@@ -447,3 +447,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **`v2 clone <video> --from <name>` makes a separate folder** (`<slug>-<name>` by default) with that person's versions as v1, v2, ..., on their newest. `.git/config` says whose they are (`v2.from`).
 - **Only they add to their versions.** Push there is refused and says to wait for the owner to take them, then catch up in one's own folder. Catch-up there is refused too, and save there doesn't tell the agent to push. Nobody starts their own versions from another collaborator's; everyone starts from the owner's.
 - **The site must say the answer is someone's versions (`readOnly`).** A site that doesn't know `from` answers with the caller's own clone, and the folder would be wrong, so without the marker nothing is cloned.
+
+## Cloning when an earlier video is gone (2026-12-04)
+- **Trigger:** once the owner takes someone's versions, v2.video stops keeping the videos of their earlier versions. A clone fetched every version's media and failed on the first one missing.
+- **A version's render may be gone; nothing else may.** A render that v2.video doesn't list, or whose download answers 404, is left out, and the clone says which versions' videos weren't kept. Any other missing file still stops the clone as before, and a hash some other path also needs is never treated as a render.
+- **Restoring such a version brings back its files without the video,** removes the newer video at that path so it can't pass for this version's, and says plainly to render it again and save.

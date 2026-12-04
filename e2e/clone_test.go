@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -895,5 +896,37 @@ func TestCloneFromOpensSomeonesVersions(t *testing.T) {
 	site.oldClone = true
 	if out, code := v2(t, where, env, "clone", "alice/demo", filepath.Join(where, "old"), "--from", "alice"); code != 1 || !strings.Contains(out, "v2.video didn't send alice's versions of demo") || exists(filepath.Join(where, "old")) {
 		t.Fatalf("clone --from on an older site: exit %d: %s", code, out)
+	}
+}
+
+// v2.video drops the video of someone's version once the owner merges it. Cloning their versions again
+// still works, with that video left out and said, and restoring that version brings back its files and
+// says to render it again.
+func TestCloneAgainWhenAnEarlierVideoIsGone(t *testing.T) {
+	site, env, _, added := lineAndOwner(t)
+	for i, color := range []string{"red", "blue"} {
+		put(t, added, "src/edit.txt", color)
+		ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c="+color+":size=320x240")
+		save(t, added, "-m", color, "--change", fmt.Sprint("version ", i+1))
+	}
+	mustRun(t, added, env, "push")
+	first := assetsAt(t, added, "v1")["out/final.mp4"].Sha256
+
+	for _, how := range []string{"404", "unlisted"} {
+		if how == "404" {
+			site.gone = map[string]bool{first: true}
+		} else {
+			delete(site.stored, first)
+		}
+		again := filepath.Join(t.TempDir(), "again")
+		out := addedClone(t, site, env, again)
+		if !strings.Contains(out, "v2.video no longer keeps the videos of some versions (v1 out/final.mp4)") {
+			t.Fatalf("%s: clone: %s", how, out)
+		}
+		sameFiles(t, how+": the new clone", snapshot(t, again), snapshot(t, added))
+		out = mustRun(t, again, env, "restore", "v1")
+		if !strings.Contains(out, "its video out/final.mp4 wasn't kept on v2.video, so it isn't back. Render the video again") || read(t, filepath.Join(again, "src/edit.txt")) != "red" || exists(filepath.Join(again, "out/final.mp4")) {
+			t.Fatalf("%s: restore of v1: %s", how, out)
+		}
 	}
 }

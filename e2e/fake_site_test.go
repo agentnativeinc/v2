@@ -83,6 +83,7 @@ type fakeSite struct {
 	onLine     map[float64][]map[string]any // comments on the line's versions, by version
 	owner      bool                         // cli:clone answers as it answers the owner, from the pushes and merges so far
 	oldClone   bool                         // cli:clone doesn't know from, like a site from before it, and answers as it answers the owner
+	gone       map[string]bool              // blobs storage answers 404 for, like a render the site deleted after a merge
 }
 
 const partSize = 64 << 20
@@ -634,6 +635,10 @@ func (f *fakeSite) newOnLine(versions []any) []json.Number {
 
 // download serves a stored blob, or the piece of it that cut picks; first is the request that starts it.
 func (f *fakeSite) download(w http.ResponseWriter, blob string, first bool, cut func([]byte) []byte) {
+	if f.gone[blob] {
+		http.Error(w, "NoSuchKey", http.StatusNotFound)
+		return
+	}
 	data, begun := f.stored[blob], f.downloads[blob] > 0
 	if first && !begun && f.failAfter > 0 && len(f.downloads) >= f.failAfter {
 		http.Error(w, "bad gateway", http.StatusBadGateway)

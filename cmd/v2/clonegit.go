@@ -177,11 +177,15 @@ func (c *cloner) gitMedia(versions []siteVersion, into string) ([]need, error) {
 		if err != nil {
 			return nil, err
 		}
+		info, err := commitAt(c.dir, into+tag)
+		if err != nil {
+			return nil, err
+		}
 		for _, p := range slices.Sorted(maps.Keys(assets)) {
 			if !insideProject(p) {
 				return nil, fmt.Errorf("%s lists %s, which isn't a file inside the project; refusing to clone it", tag, p)
 			}
-			needs = append(needs, need{sum: assets[p].Sha256, path: tag + " " + p, must: true})
+			needs = append(needs, need{sum: assets[p].Sha256, path: tag + " " + p, must: true, render: p == info.Render})
 		}
 	}
 	return needs, nil

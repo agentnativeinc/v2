@@ -157,6 +157,8 @@ type cloner struct {
 	dir     string
 	objects string
 	skipped map[string]bool
+	// gone holds the renders v2.video no longer keeps, as "v1 out/final.mp4".
+	gone map[string]bool
 	// placed holds the binaries written since the last remember, as path to sha256.
 	placed map[string]string
 }
@@ -222,6 +224,9 @@ func runClone(address, dir, from string) error {
 		return err
 	}
 	c.warnSkipped()
+	if len(c.gone) > 0 {
+		fmt.Printf("v2.video no longer keeps the videos of some versions (%s): their files are here, and `v2 restore` brings one back to render again\n", strings.Join(slices.Sorted(maps.Keys(c.gone)), ", "))
+	}
 	fmt.Printf("cloned %d version(s) into %s\n", len(plan.git)+len(plan.replay)+len(plan.own), dir)
 	sayWhose(p, dir, from)
 	return nil
@@ -324,6 +329,9 @@ func (c *cloner) place(p, sum string) error {
 	dest := filepath.Join(c.dir, p)
 	if strings.HasPrefix(sum, unhashed) {
 		return store.Place(dest, func(tmp string) error { return store.Clone(store.Path(c.objects, sum), tmp) })
+	}
+	if len(c.gone) > 0 && !store.Has(c.objects, sum) { // a render v2.video no longer keeps: left out, and said
+		return nil
 	}
 	if err := store.Get(c.objects, sum, dest); err != nil {
 		return err
