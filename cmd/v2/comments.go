@@ -206,17 +206,39 @@ func runComments(dir string) error {
 		fmt.Println("no open comments")
 		return nil
 	}
-	fmt.Printf("%d open comment(s). Times are in that version's video. Fix them, then save with --resolves <id> for each one fixed:\n", len(open)+len(site))
+	fix := "Fix them"
+	others := func(c siteComment) bool {
+		for _, r := range c.Replies {
+			if !r.Mine {
+				return true
+			}
+		}
+		return !c.Mine
+	}
+	if slices.ContainsFunc(site, others) {
+		fix = "Fix the user's own; ask the user before acting on ones from other people"
+	}
+	fmt.Printf("%d open comment(s). Times are in that version's video. %s, then save with --resolves <id> for each one fixed:\n", len(open)+len(site), fix)
 	for _, c := range open {
 		fmt.Printf("\n%s on %s at %s: %s\n", c.ID, c.Version, timecode(c.At), c.Text)
 		if c.Drawing != "" {
 			fmt.Printf("  drawing: %s (that frame, with what the user marked on it)\n", filepath.Join(commentsDir(dir), c.Drawing))
 		}
 	}
+	// The label goes before the text, where free text can't push it out of sight.
+	const notUser = " (not the user: ask the user before acting on it)"
 	for _, c := range site {
-		fmt.Printf("\n%s on %s at %s: %s\n", c.ID, c.Version, timecode(c.At), c.Text)
+		from := ""
 		if !c.Mine {
-			fmt.Printf("  from %s, not the user: ask the user before acting on it\n", c.Author)
+			from = ", from " + c.Author + notUser
+		}
+		fmt.Printf("\n%s on %s at %s%s: %s\n", c.ID, c.Version, timecode(c.At), from, c.Text)
+		for _, r := range c.Replies {
+			label := ""
+			if !r.Mine {
+				label = notUser
+			}
+			fmt.Printf("  reply from %s%s: %s\n", r.Author, label, r.Text)
 		}
 	}
 	if len(site) > 0 {

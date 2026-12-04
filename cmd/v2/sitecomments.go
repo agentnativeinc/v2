@@ -18,6 +18,11 @@ type siteComment struct {
 	Author  string  `json:"author"`
 	Text    string  `json:"text"`
 	Mine    bool    `json:"mine"`
+	Replies []struct {
+		Author string `json:"author"`
+		Text   string `json:"text"`
+		Mine   bool   `json:"mine"`
+	} `json:"replies"`
 }
 
 var localCommentID = regexp.MustCompile(`^c\d+$`)

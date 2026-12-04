@@ -364,6 +364,18 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **`v2 login` prints the link once,** because login happens once per computer.
 - **No per-push or per-session line.** Every push would repeat it to people already there.
 
+## People on a project (2026-11-30)
+- **Owners add people to one project by email.** A collaborator has a v2.video account and watches every version. A client has none: they sign in with a code sent to their email and watch only versions the owner sent for review. There is no shared password and no "anyone with the link" setting; removing someone ends their access.
+- **Commands, not flags on push:** `v2 people`, `v2 people add <email> [--client]`, `v2 people remove <email>`, and `v2 review [vN]`. Each needs a pushed project, like `v2 publish`.
+- **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
+- **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
+- **On a private project, collaborators see prompts and files and can download; clients only watch.** Collaborators are teammates (changed 2026-12-03). Nobody added can push or copy it; pushing by others waits for a review flow.
+
+## Replies in `v2 comments` (2026-12-02)
+- **Replies print indented under their comment,** oldest first, so the agent reads the whole thread. They're context for the comment, not tasks of their own; a reply from someone other than the user follows the same ask-the-user-first rule.
+- **The not-the-user label comes before the text,** on the same line, for comments and replies alike. A label after free text can be pushed out of sight by that text.
+- **Roles are described by who people are, not by account.** A collaborator is a teammate; a client is someone outside the team who watches and gives feedback. The agent can't know who has an account.
+
 ## Checks for repeated mistakes (2026-12-02)
 - **Trigger:** the same mistakes came back after a person fixed them by hand, such as unit tests written against the e2e-only rule.
 - **Tests:** `depguard` refuses the `testing` package outside `e2e/`, and imports of v2's own packages inside it. golangci-lint already runs in `scripts/check.sh` and CI, so it needs no new script.
