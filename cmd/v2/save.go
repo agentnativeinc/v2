@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
+	"github.com/agentnativeinc/v2/internal/media"
 	"github.com/agentnativeinc/v2/internal/store"
 	"github.com/agentnativeinc/v2/internal/walk"
 )
@@ -134,6 +135,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	render = checkRender(render, assets, oldAssets, version)
 	if assemble == "" && render != "" && !in.replay {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
+	}
+	if render != "" && !in.replay {
+		warnEncoderThreads(filepath.Join(dir, render))
 	}
 	info := commitInfo{
 		Version:  version,
@@ -321,4 +325,20 @@ func checkSources(changes []change, files []walk.File) error {
 		}
 	}
 	return nil
+}
+
+// renderThreads is the encoder thread count every render should set. x264 and x265 pick theirs
+// from the computer's cores and write it into the video, so a render that leaves it to them
+// rebuilds into different bytes on a computer with another core count.
+const renderThreads = "16"
+
+// warnEncoderThreads warns when the render's encoder recorded a thread count other than renderThreads.
+func warnEncoderThreads(render string) {
+	for _, o := range media.EncoderOptions(render) {
+		key, n, _ := strings.Cut(o, "=")
+		if (key == "threads" || key == "frame-threads") && n != renderThreads {
+			fmt.Fprintf(os.Stderr, "warning: the render's encoder ran with %s, so another computer rebuilds it into different bytes; set the encoder to %s threads in the render command (ffmpeg: -threads %s)\n", o, renderThreads, renderThreads)
+			return
+		}
+	}
 }

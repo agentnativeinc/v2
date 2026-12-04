@@ -118,6 +118,17 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
 		&cobra.Command{
+			Use:   "assemble [vN]",
+			Short: "Rebuild a version's render (the latest if none is given) and check it's byte for byte the saved one",
+			Args:  cobra.MaximumNArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				if err := media.Need(); err != nil {
+					return err
+				}
+				return runAssemble(".", strings.Join(args, ""))
+			},
+		},
+		&cobra.Command{
 			Use:   "update",
 			Short: "Replace this v2 with the latest release, checked against v2.video's signature",
 			Args:  cobra.NoArgs,
