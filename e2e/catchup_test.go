@@ -41,7 +41,7 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 
 	tags, mine := git(t, added, "tag", "--list"), git(t, added, "rev-parse", "HEAD")
 	out := mustRun(t, added, env, "catchup")
-	if !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.\nrender the video again, then `v2 save` and `v2 push`") {
+	if !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.\nrender the video again the way this project renders, then `v2 save` and `v2 push`") {
 		t.Fatalf("catchup: %s", out)
 	}
 	if read(t, filepath.Join(added, "src/intro.txt")) != "the owner's intro" || read(t, filepath.Join(added, "src/ending.txt")) != "my ending" || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) {
