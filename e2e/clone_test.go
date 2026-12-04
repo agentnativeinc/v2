@@ -853,6 +853,35 @@ func TestAddedPersonClonesTheirVersionsAgain(t *testing.T) {
 	}
 }
 
+// A new clone of a line whose version combined the owner's newer one keeps that owner's version with the
+// others, as catchup did: push from it is up to date, and the next version carries the merge.
+func TestAddedPersonClonesAgainAfterCatchingUp(t *testing.T) {
+	site, env, owner, added := lineAndOwner(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, env, "push")
+	put(t, added, "src/ending.txt", "my ending")
+	save(t, added, "-m", "my ending", "--change", "new ending")
+	mustRun(t, added, env, "catchup")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+	save(t, added, "-m", "both", "--change", "both")
+	mustRun(t, added, env, "push")
+
+	again := filepath.Join(t.TempDir(), "again")
+	addedClone(t, site, env, again)
+	if got, want := git(t, again, "for-each-ref", "refs/v2/main/"), git(t, added, "for-each-ref", "refs/v2/main/"); got != want {
+		t.Fatalf("the owner's versions in the new clone:\n%s\nwant\n%s", got, want)
+	}
+	if out := mustRun(t, again, env, "push"); !strings.Contains(out, "already up to date") || strings.Contains(out, "catchup") {
+		t.Fatalf("push from the new clone: %s", out)
+	}
+	put(t, again, "src/ending.txt", "my ending, again")
+	save(t, again, "-m", "again", "--change", "again")
+	if out := mustRun(t, again, env, "push"); strings.Contains(out, "catchup") || readyOf(t, site, 3) == nil {
+		t.Fatalf("their v3 from the new clone carries no merge: %s", out)
+	}
+}
+
 // v2 clone --from opens someone's own versions of the video in a folder of its own, numbered as theirs,
 // to watch and read. Push and catchup there are refused: only they add to their versions.
 func TestCloneFromOpensSomeonesVersions(t *testing.T) {

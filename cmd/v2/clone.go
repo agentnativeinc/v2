@@ -74,17 +74,18 @@ type siteProject struct {
 // clonePlan is a project's versions in the order they are rebuilt: the git versions, then the
 // replayed ones on top. The starting files (n = 0) aren't a version and make no tag. In a folder of
 // someone added to the video (line), those are the owner's, kept under mainRefs, and own is the
-// person's own versions, numbered from 1, which are the folder's tags.
+// person's own versions, numbered from 1, which are the folder's tags; ahead is the owner's after the fork.
 type clonePlan struct {
 	starting *siteVersion
 	git      []siteVersion
 	replay   []siteVersion
 	line     bool
 	own      []siteVersion
+	ahead    []siteVersion
 }
 
 func planClone(p siteProject) (clonePlan, error) {
-	plan := clonePlan{line: p.Line != nil}
+	plan := clonePlan{line: p.Line != nil, ahead: p.Ahead}
 	next := whole(1)
 	for i := range p.Versions {
 		v := &p.Versions[i]
