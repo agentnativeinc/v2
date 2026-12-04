@@ -147,10 +147,14 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if assemble == "" && render != "" && !in.replay {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
+	carried, err := carriedPrompts(dir)
+	if err != nil {
+		return "", err
+	}
 	info := commitInfo{
 		Version:  version,
 		Message:  in.message,
-		Prompts:  in.prompts,
+		Prompts:  append(carried, in.prompts...),
 		Model:    in.model,
 		Changes:  in.changes,
 		Assemble: assemble,
