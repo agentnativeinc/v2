@@ -230,11 +230,11 @@ func runClone(address, dir string) error {
 }
 
 // Settings a cloned stranger's project can carry that make an agent or editor run commands (hooks, MCP servers, tasks).
-var commandSettings = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc"}
+var commandSettings = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc", ".gemini"}
 
 func runsCommands(dir string) []string {
 	var found []string
-	for _, name := range commandSettings {
+	for _, name := range append(commandSettings, ".github/copilot-instructions.md") {
 		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 			found = append(found, name)
 		}
