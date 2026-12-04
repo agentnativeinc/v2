@@ -69,6 +69,10 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	if git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
 		t.Fatal("the folder isn't clean after the save")
 	}
+	// The log shows what v4 changed since v3, though it has two parents: the owner's intro came in.
+	if log := mustRun(t, added, env, "log"); !strings.Contains(log, "    recipe:   A src/intro.txt\n    assets:   + assets/generated/music.mp3, M out/final.mp4\n") {
+		t.Fatalf("log after the catch-up: %s", log)
+	}
 
 	mustRun(t, added, env, "push")
 	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
