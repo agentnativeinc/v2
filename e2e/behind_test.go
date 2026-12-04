@@ -45,7 +45,7 @@ func TestOwnerSyncsWithAMergedVersion(t *testing.T) {
 		t.Fatal("a refusal changed the folder or pushed")
 	}
 
-	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3 (V3 is new-intro v2, merged on v2.video): this folder is on v3 now") {
+	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3 (V3 is new-intro v2, merged on v2.video): this folder is on V3 now") {
 		t.Fatalf("sync: %s", out)
 	}
 	if git(t, owner, "tag", "--list") != "v1\nv2\nv3\n" || strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged || git(t, owner, "rev-parse", "HEAD") != git(t, owner, "rev-parse", "v3") {
@@ -196,7 +196,7 @@ func TestOwnerSyncsUnderUnsavedWork(t *testing.T) {
 func TestOwnerSyncsOverANewRenderOnly(t *testing.T) {
 	_, env, owner, added, merged, _ := mergedVideo(t)
 	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=yellow:size=320x240")
-	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3: this folder is on v3 now. The video rendered here was of the edit before it, so v3's video replaces it") {
+	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3: this folder is on V3 now. The video rendered here was of the edit before it, so its video replaces it") {
 		t.Fatalf("sync: %s", out)
 	}
 	if strings.TrimSpace(git(t, owner, "rev-parse", "HEAD")) != merged || git(t, owner, "status", "--porcelain", "--untracked-files=all") != "" {

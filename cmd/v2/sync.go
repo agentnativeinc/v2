@@ -203,7 +203,7 @@ func syncMain(dir string, c *cloner) error {
 	if err := moveToSite(dir, "refs/tags/", newer, span(newer)); err != nil {
 		return err
 	}
-	fmt.Printf("brought in %s%s: this folder is on %s now\n", span(newer), whoseMerges(dir, newer), tip.tag())
+	fmt.Printf("brought in %s%s: this folder is on V%d now\n", span(newer), whoseMerges(dir, newer), int(tip.N))
 	return nil
 }
 
@@ -500,6 +500,9 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 		return fail(err)
 	}
 	tipName := versionName(currentBranch(dir), tip.tag())
+	if currentBranch(dir) == "main" {
+		tipName = fmt.Sprintf("V%d", int(tip.N))
+	}
 	if !mine {
 		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
 		if err := moveTo(dir, tip.Commit, "bring in "+names); err != nil {
@@ -511,7 +514,7 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 		if err := st.retag(dir); err != nil {
 			return err
 		}
-		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so %s's video replaces it\n", names, tipName, tip.tag())
+		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so its video replaces it\n", names, tipName)
 		return st.done(dir)
 	}
 	err = combine(dir, st.Start, tip.Commit, said, theirs, siteSide)

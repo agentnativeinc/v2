@@ -131,7 +131,7 @@ func TestMergeReviewsThenMerges(t *testing.T) {
 	if merges := site.argsOf["cli:merge"]; merges[len(merges)-1]["commit"] != readyOf(t, site, 3)["commit"] || merges[len(merges)-1]["branch"] != "new-intro" {
 		t.Fatalf("merge didn't send the reviewed commit: %v", merges[len(merges)-1])
 	}
-	if !strings.Contains(out, "brought in V3 (V3 is new-intro v3, merged on v2.video): this folder is on v3 now") || !strings.Contains(out, "V3 is new-intro v3 now, credited to Sam and Priya, with its prompts; this folder is on it, and new-intro is closed") {
+	if !strings.Contains(out, "brought in V3 (V3 is new-intro v3, merged on v2.video): this folder is on V3 now") || !strings.Contains(out, "V3 is new-intro v3 now, credited to Sam and Priya, with its prompts; this folder is on it, and new-intro is closed") {
 		t.Fatalf("merge: %s", out)
 	}
 	if site.merges[0]["version"].(map[string]any)["by"] != "Sam and Priya" {

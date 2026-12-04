@@ -77,7 +77,7 @@ func TestSyncBringsMainIntoABranch(t *testing.T) {
 		}
 	}
 	merged := mergeOnSite(t, site, "new-intro")
-	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V4 (V4 is new-intro v2, merged on v2.video): this folder is on v4 now") {
+	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V4 (V4 is new-intro v2, merged on v2.video): this folder is on V4 now") {
 		t.Fatalf("the owner's sync: %s", out)
 	}
 	if parents := strings.Fields(git(t, owner, "rev-list", "--parents", "-n1", "v4")); len(parents) != 2 || parents[0] != merged || parents[1] != ownerV3 {
@@ -481,7 +481,7 @@ func TestOwnerSyncNamesEachMergedVersion(t *testing.T) {
 	save(t, other, "-m", "outro", "--change", "outro")
 	mustRun(t, other, alice, "push")
 
-	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V3-V4 (V3 is new-intro v2, merged on v2.video): this folder is on v4 now") {
+	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V3-V4 (V3 is new-intro v2, merged on v2.video): this folder is on V4 now") {
 		t.Fatalf("sync: %s", out)
 	}
 	if log := mustRun(t, owner, alice, "log"); !strings.Contains(log, "my ending, shorter  (from new-intro v2)\n") {
