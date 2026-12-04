@@ -40,6 +40,9 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseFrom(dir, "saved"); err != nil {
+		return "", err
+	}
 	if in.message == "" || len(in.changes) == 0 {
 		return "", errors.New(`save needs -m "<one-line title>" and at least one --change "<when> <what changed>", e.g. --change "0:04-0:09 new b-roll"`)
 	}
@@ -177,10 +180,19 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	return version, nil
 }
 
+// refuseFrom refuses a command that would add a version in a folder of someone else's versions (clone
+// --from): only they add to them. done finishes its message ("saved").
+func refuseFrom(dir, done string) error {
+	if from := gitx.Config(dir, "v2.from"); from != "" {
+		return fmt.Errorf("nothing %s: this folder holds %s's versions, to watch, run and read. Only %s adds to %s's versions; to build on it, wait for the owner to take it, then catch up (`v2 catchup`) in your own folder of the video", done, from, from, from)
+	}
+	return nil
+}
+
 // tellToPush says to push when the project has a link. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.
 func tellToPush(dir string) {
-	if gitx.Config(dir, "v2.video") != "" && gitx.Config(dir, "v2.from") == "" {
+	if gitx.Config(dir, "v2.video") != "" {
 		fmt.Println("this project has a link on v2.video, which the user asked for earlier: run `v2 push` now so it shows this version, don't ask first")
 	}
 }

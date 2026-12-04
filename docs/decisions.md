@@ -445,7 +445,7 @@ Two outside reviewers, given only the code and docs, both said the core is right
 ## Opening someone's versions with `v2 clone --from` (2026-12-04)
 - **Trigger:** the owner or another collaborator wants to watch, run and read a collaborator's newest version on their own computer.
 - **`v2 clone <video> --from <name>` makes a separate folder** (`<slug>-<name>` by default) with that person's versions as v1, v2, ..., on their newest. `.git/config` says whose they are (`v2.from`).
-- **Only they add to their versions.** Push there is refused and says to wait for the owner to take them, then catch up in one's own folder. Catch-up there is refused too, and save there doesn't tell the agent to push. Nobody starts their own versions from another collaborator's; everyone starts from the owner's.
+- **Only they add to their versions.** Push there is refused and says to wait for the owner to take them, then catch up in one's own folder. Catch-up, save and restore there are refused too, so every version in it stays theirs. Nobody starts their own versions from another collaborator's; everyone starts from the owner's.
 - **The site must say the answer is someone's versions (`readOnly`).** A site that doesn't know `from` answers with the caller's own clone, and the folder would be wrong, so without the marker nothing is cloned.
 
 ## Cloning when an earlier video is gone (2026-12-04)

@@ -56,7 +56,8 @@ func lineFork(dir string) int {
 }
 
 // whose says whose versions a folder's tags are: "" in the owner's or a lone folder, "yours" in the
-// folder of someone added to the video, and "<name>'s" in one opened with clone --from.
+// folder of someone added to the video, and "<name>'s" in one opened with clone --from, where every
+// version is theirs: save is refused there.
 func whose(dir string) string {
 	switch from := gitx.Config(dir, "v2.from"); {
 	case from != "":

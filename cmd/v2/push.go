@@ -25,8 +25,8 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
-	if from := gitx.Config(dir, "v2.from"); from != "" {
-		return fmt.Errorf("nothing pushed: this folder holds %s's versions, and only %s adds to %s's versions; to build on it, wait for the owner to take it, then catch up (`v2 catchup`) in your own folder of the video", from, from, from)
+	if err := refuseFrom(dir, "pushed"); err != nil {
+		return err
 	}
 	if err := refuseBehind(dir, "pushed", "push"); err != nil {
 		return err

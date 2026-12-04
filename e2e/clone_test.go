@@ -907,11 +907,15 @@ func TestCloneFromOpensSomeonesVersions(t *testing.T) {
 		t.Fatalf("log:\n%s", log)
 	}
 	put(t, dir, "src/edit.txt", "not mine to add")
-	if out := save(t, dir, "-m", "try", "--change", "try"); strings.Contains(out, "run `v2 push` now") {
-		t.Fatalf("save says to push: %s", out)
+	if out, code := v2(t, dir, env, "save", "-m", "try", "--prompt", "try", "--change", "try"); code != 1 || !strings.Contains(out, "nothing saved: this folder holds alice's versions, to watch, run and read. Only alice adds") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+		t.Fatalf("save: exit %d: %s", code, out)
+	}
+	put(t, dir, "src/edit.txt", read(t, filepath.Join(added, "src/edit.txt")))
+	if out, code := v2(t, dir, env, "restore", "v1"); code != 1 || !strings.Contains(out, "nothing restored: this folder holds alice's versions") {
+		t.Fatalf("restore: exit %d: %s", code, out)
 	}
 	pushes := len(site.pushes)
-	if out, code := v2(t, dir, env, "push"); code != 1 || !strings.Contains(out, "only alice adds to alice's versions; to build on it, wait for the owner to take it, then catch up") || len(site.pushes) != pushes {
+	if out, code := v2(t, dir, env, "push"); code != 1 || !strings.Contains(out, "nothing pushed: this folder holds alice's versions, to watch, run and read. Only alice adds to alice's versions; to build on it, wait for the owner to take it, then catch up") || len(site.pushes) != pushes {
 		t.Fatalf("push: exit %d: %s", code, out)
 	}
 	if out, code := v2(t, dir, env, "catchup"); code != 1 || !strings.Contains(out, "v2 catchup works only in your own folder") {

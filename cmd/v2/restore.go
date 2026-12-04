@@ -28,6 +28,9 @@ func runRestore(dir, v string) error {
 	if !slices.Contains(versions, v) {
 		return fmt.Errorf("no version %s; run `v2 log` to see versions", v)
 	}
+	if err := refuseFrom(dir, "restored"); err != nil {
+		return err
+	}
 	if err := refuseUnsaved(dir, v); err != nil {
 		return err
 	}
