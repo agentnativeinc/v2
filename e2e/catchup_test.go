@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -67,6 +68,10 @@ func TestCatchupCombinesTheOwnersNewVersion(t *testing.T) {
 	}
 	if git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
 		t.Fatal("the folder isn't clean after the save")
+	}
+	// The log shows what v4 changed since v3, though it has two parents: the owner's intro came in.
+	if log := mustRun(t, added, env, "log"); !strings.Contains(log, "    recipe:   A src/intro.txt\n    assets:   + assets/generated/music.mp3, M out/final.mp4\n") {
+		t.Fatalf("log after the catch-up: %s", log)
 	}
 
 	mustRun(t, added, env, "push")
@@ -256,4 +261,144 @@ func TestCatchupStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 		t.Fatalf("the refusal changed the folder: %q, was %q", after, before)
 	}
 	sameFiles(t, "the folder after the refusal", snapshot(t, added2), files)
+}
+
+// When one side deleted a file and the other changed it, catchup says which side did which, and save
+// refuses until the file is decided: deleted to drop it, or kept with `v2 catchup --keep`.
+func TestCatchupAsksAboutAFileOneSideDeleted(t *testing.T) {
+	for _, ownerDeletes := range []bool{true, false} {
+		_, env, owner, added := lineAndOwner(t)
+		deleter, changer := owner, added
+		said := "alice's versions deleted src/edit.txt, and yours changed it"
+		if !ownerDeletes {
+			deleter, changer = added, owner
+			said = "your versions deleted src/edit.txt, and alice's changed it"
+		}
+		put(t, owner, "src/intro.txt", "the owner's intro")
+		must(t, os.Remove(filepath.Join(deleter, "src/edit.txt")))
+		put(t, changer, "src/edit.txt", "changed")
+		save(t, owner, "-m", "owner's", "--change", "owner's")
+		mustRun(t, owner, env, "push")
+		save(t, added, "-m", "mine", "--change", "mine")
+
+		out, code := v2(t, added, env, "catchup")
+		if code != 1 || !strings.Contains(out, "brought in V3 from alice's versions, but "+said+". Ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 catchup --keep <file>` to keep it as it is now") {
+			t.Fatalf("catchup: exit %d: %s", code, out)
+		}
+		if out, code := v2(t, added, env, "catchup"); code != 1 || !strings.Contains(out, "a catch-up is under way: once you decide about what's deleted ("+said) {
+			t.Fatalf("catchup again: exit %d: %s", code, out)
+		}
+		ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+		if out, code := v2(t, added, env, "save", "-m", "both", "--prompt", "combine", "--change", "both"); code != 1 || !strings.Contains(out, "nothing saved: "+strings.ReplaceAll(said, "alice's", "the owner's")+". Decide first") {
+			t.Fatalf("save before deciding: exit %d: %s", code, out)
+		}
+		if out, code := v2(t, added, env, "catchup", "--keep", "src/intro.txt"); code != 1 || !strings.Contains(out, "src/intro.txt isn't a file in this folder that one side deleted") {
+			t.Fatalf("keep of another file: exit %d: %s", code, out)
+		}
+
+		if ownerDeletes { // kept, named from the folder the command runs in
+			if out := mustRun(t, filepath.Join(added, "src"), env, "catchup", "--keep", "edit.txt"); !strings.Contains(out, "kept src/edit.txt; a catch-up is under way: once the video is rendered again") {
+				t.Fatalf("keep: %s", out)
+			}
+		} else { // dropped
+			must(t, os.Remove(filepath.Join(added, "src/edit.txt")))
+		}
+		save(t, added, "-m", "both", "--change", "both")
+		if got := strings.Contains(git(t, added, "ls-tree", "-r", "--name-only", "v2"), "src/edit.txt"); got != ownerDeletes {
+			t.Fatalf("v2 holds src/edit.txt: %v, want %v", got, ownerDeletes)
+		}
+		if git(t, added, "show", "v2:src/intro.txt") != "the owner's intro" {
+			t.Fatal("v2 lost the owner's intro")
+		}
+	}
+	_, env, _, added := lineAndOwner(t)
+	if out, code := v2(t, added, env, "catchup", "--keep", "src/edit.txt"); code != 1 || !strings.Contains(out, "no catch-up is under way") {
+		t.Fatalf("keep with no catch-up: exit %d: %s", code, out)
+	}
+}
+
+// A catch-up under way can be undone, and restore says so instead of calling the owner's changes
+// unsaved. One stopped after git started merging and before v2 settled its records and the media (here
+// put in that state by hand, as a Ctrl-C would leave it) is finished by running catchup again, or undone.
+func TestCatchupStoppedHalfwayIsFinishedOrUndone(t *testing.T) {
+	_, env, owner, added := lineAndOwner(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, env, "push")
+	put(t, added, "src/ending.txt", "my ending")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=red:size=320x240")
+	save(t, added, "-m", "my ending", "--change", "new ending")
+	files, head := snapshot(t, added), git(t, added, "rev-parse", "HEAD")
+	backToV1 := func(label string) {
+		t.Helper()
+		out := mustRun(t, added, env, "catchup", "--undo")
+		if !strings.Contains(out, "undid the catch-up: this folder is as it was at v1, before `v2 catchup`") {
+			t.Fatalf("%s: undo: %s", label, out)
+		}
+		sameFiles(t, label, snapshot(t, added), files)
+		if git(t, added, "rev-parse", "HEAD") != head || git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
+			t.Fatalf("%s: the folder isn't back on v1", label)
+		}
+	}
+
+	mustRun(t, added, env, "catchup")
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	for _, v := range []string{"v1"} {
+		if out, code := v2(t, added, env, "restore", v); code != 1 || !strings.Contains(out, "nothing restored: a catch-up is under way, and the owner's changes it brought in aren't saved yet. Finish it (run `v2 catchup` to see what's left), or run `v2 catchup --undo`") {
+			t.Fatalf("restore %s during the catch-up: exit %d: %s", v, code, out)
+		}
+	}
+	backToV1("undo after catchup")
+	if out, code := v2(t, added, env, "catchup", "--undo"); code != 1 || !strings.Contains(out, "no catch-up is under way, so there is nothing to undo") {
+		t.Fatalf("undo again: exit %d: %s", code, out)
+	}
+
+	// Each state a stop leaves, the music half fetched in all of them: while v2 fetched the media, as git
+	// began merging (its files are marked, but it doesn't yet say it is merging), and after git merged.
+	tmp := filepath.Join(added, "assets/generated/music.mp3.restore.v2tmp")
+	stops := map[string]func(){
+		"fetching": func() {},
+		"git starting": func() {
+			_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
+			put(t, added, ".git/MERGE_HEAD", "")
+		},
+		"git merged": func() {
+			_ = exec.Command("git", "-C", added, "merge", "-q", "--no-commit", "--no-ff", "refs/v2/main/v3").Run()
+		},
+	}
+	for _, when := range []string{"fetching", "git starting", "git merged"} {
+		stop := func() {
+			put(t, added, ".git/v2-catchup", "refs/v2/main/v3\nbrought in V3 from alice's versions")
+			put(t, added, "assets/generated/music.mp3.restore.v2tmp", "half")
+			stops[when]()
+		}
+		stop()
+		for _, args := range [][]string{{"save", "-m", "x", "--prompt", "x", "--change", "x"}, {"restore", "v1"}} {
+			if out, code := v2(t, added, env, args...); code != 1 || !strings.Contains(out, "`v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it") {
+				t.Fatalf("%s after a stop while %s: exit %d: %s", args[0], when, code, out)
+			}
+		}
+		backToV1("undo after a stop while " + when)
+		stop()
+		if out := mustRun(t, added, env, "catchup"); !strings.Contains(out, "brought in V3 from alice's versions. Your changes and theirs are both in the files now.") {
+			t.Fatalf("catchup after a stop while %s: %s", when, out)
+		}
+		if exists(filepath.Join(added, ".git/v2-catchup")) || exists(tmp) || read(t, filepath.Join(added, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(added, "src/intro.txt")) != "the owner's intro" {
+			t.Fatalf("catchup didn't finish the one stopped while %s", when)
+		}
+		if when != "git merged" {
+			backToV1("undo after catchup finished one stopped while " + when)
+		}
+	}
+	ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c=blue:size=320x240")
+	if out := save(t, added, "-m", "both", "--change", "both"); !strings.Contains(out, "saved v2") {
+		t.Fatalf("save: %s", out)
+	}
+	if !strings.Contains(git(t, added, "show", "v2:.v2/assets.json"), "assets/generated/music.mp3") || git(t, added, "show", "v2:src/ending.txt") != "my ending" {
+		t.Fatal("v2 doesn't hold both sides")
+	}
+	if git(t, added, "status", "--porcelain", "--untracked-files=all") != "" {
+		t.Fatal("the folder isn't clean after the save")
+	}
 }

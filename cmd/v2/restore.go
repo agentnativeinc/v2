@@ -31,6 +31,9 @@ func runRestore(dir, v string) error {
 	if err := refuseFrom(dir, "restored"); err != nil {
 		return err
 	}
+	if err := refuseCatchup(dir, "restored"); err != nil {
+		return err
+	}
 	if err := refuseUnsaved(dir, v); err != nil {
 		return err
 	}

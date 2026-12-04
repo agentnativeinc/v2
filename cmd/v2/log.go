@@ -74,7 +74,7 @@ func printVersion(dir, name, rev, prev, by string) error {
 	if err != nil {
 		return err
 	}
-	recipe, err := recipeChanges(dir, rev)
+	recipe, err := recipeChanges(dir, rev, prev)
 	if err != nil {
 		return err
 	}
@@ -109,9 +109,15 @@ func printVersion(dir, name, rev, prev, by string) error {
 	return nil
 }
 
-// recipeChanges lists text files changed by version v, e.g. "M src/Video.tsx", leaving out v2's own files.
-func recipeChanges(dir, v string) ([]string, error) {
-	out, err := gitx.Run(dir, "diff-tree", "--root", "--no-commit-id", "-r", "--name-status", v, "--", ".", ":(exclude).v2")
+// recipeChanges lists text files changed since version prev ("" for the first version) by version v,
+// e.g. "M src/Video.tsx", leaving out v2's own files. A version that combined a catch-up has two parents,
+// so it is compared with prev rather than with its parents.
+func recipeChanges(dir, v, prev string) ([]string, error) {
+	args := []string{"diff-tree", "--root", "--no-commit-id", "-r", "--name-status", v}
+	if prev != "" {
+		args = []string{"diff-tree", "-r", "--name-status", prev, v}
+	}
+	out, err := gitx.Run(dir, append(args, "--", ".", ":(exclude).v2")...)
 	if err != nil {
 		return nil, err
 	}

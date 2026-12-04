@@ -99,6 +99,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		fmt.Fprintf(os.Stderr, "warning: saved, but %d place(s) are outside the project layout:\n%s\nMove them when you can (and update any code that points at them)\n", len(notes), strings.Join(notes, "\n"))
 	}
 
+	if err := refuseStopped(dir); err != nil {
+		return "", err
+	}
 	oldAssets, err := readAssets(dir)
 	if err != nil {
 		return "", err

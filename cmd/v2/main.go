@@ -106,12 +106,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
-		&cobra.Command{
-			Use:   "catchup",
-			Short: "Bring in this video's newer versions from v2.video: one merged on the site, or the owner's into your own",
-			Args:  cobra.NoArgs,
-			RunE:  func(*cobra.Command, []string) error { return runCatchup(".") },
-		},
+		catchupCmd(),
 		&cobra.Command{
 			Use:   "take <name> [vN]",
 			Short: "Review someone's own versions of your video; with their vN, make it the video's next version",
@@ -130,6 +125,28 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
+}
+
+func catchupCmd() *cobra.Command {
+	var keep []string
+	var undo bool
+	c := &cobra.Command{
+		Use:   "catchup",
+		Short: "Bring in this video's newer versions from v2.video: one merged on the site, or the owner's into your own",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if undo {
+				return undoCatchup(".")
+			}
+			if len(keep) > 0 {
+				return keepFiles(".", keep)
+			}
+			return runCatchup(".")
+		},
+	}
+	c.Flags().StringArrayVar(&keep, "keep", nil, "in a catch-up under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a catch-up that is under way or was stopped")
+	return c
 }
 
 func peopleCmd() *cobra.Command {
