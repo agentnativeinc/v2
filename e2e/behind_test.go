@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -120,9 +121,9 @@ func TestOwnerCatchesUpWithAMergedVersion(t *testing.T) {
 func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
 	site, env, owner, added, merged := mergedVideo(t)
 	put(t, owner, "src/intro.txt", "offline intro")
-	save(t, owner, "-m", "offline intro", "--change", "0:00-0:04 offline intro") // signed out, as offline: no check
+	save(t, owner, "-m", "offline intro", "--prompt", "new intro", "--change", "0:00-0:04 offline intro") // signed out, as offline: no check
 	put(t, owner, "src/intro.txt", "offline intro, shorter")
-	save(t, owner, "-m", "shorter", "--change", "0:00-0:03 shorter")
+	save(t, owner, "-m", "shorter", "--prompt", "shorter", "--change", "0:00-0:03 shorter")
 	mine := strings.TrimSpace(git(t, owner, "rev-parse", "HEAD"))
 
 	before, pushes, asked := folderState(t, owner), len(site.pushes), len(site.argsOf["cli:missingBlobs"])
@@ -137,7 +138,7 @@ func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
 	}
 
 	out := mustRun(t, owner, env, "catchup")
-	if !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3-v4 here were saved and never pushed: their changes are in the files too, and the next save is v4") {
+	if !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3-v4 here were saved and never pushed: the changes and prompts are in the files too, and the next save is v4") {
 		t.Fatalf("catchup: %s", out)
 	}
 	if git(t, owner, "tag", "--list") != "v1\nv2\nv3\n" || strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged || strings.TrimSpace(git(t, owner, "rev-parse", "HEAD")) != mine {
@@ -155,6 +156,9 @@ func TestOwnerCatchesUpUnderVersionsNeverPushed(t *testing.T) {
 	}
 	if parents := strings.Fields(git(t, owner, "rev-list", "--parents", "-n1", "v4")); len(parents) != 3 || parents[1] != mine || parents[2] != merged {
 		t.Fatalf("v4's parents are %v; want the folder's work %s and the merged V3 %s", parents[1:], mine, merged)
+	}
+	if log := mustRun(t, owner, env, "log"); !strings.Contains(log, `"new intro" ; "shorter" ; "combine"`) {
+		t.Fatalf("v4 doesn't keep the prompts of the versions it combined:\n%s", log)
 	}
 	mustRun(t, owner, env, "push")
 	if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "already up to date: v4 is the newest version on v2.video") {
@@ -195,6 +199,9 @@ func TestOwnerCatchesUpUnderUnsavedWork(t *testing.T) {
 	}
 	if git(t, owner, "rev-parse", "v4^2") != merged+"\n" || git(t, owner, "status", "--porcelain", "--untracked-files=all") != "" {
 		t.Fatal("v4 isn't on the merged V3, or the folder isn't clean")
+	}
+	if prompts := commitAt(t, owner, "v4")["prompts"]; fmt.Sprint(prompts) != "[combine]" {
+		t.Fatalf("v4's prompts are %v; want only its own", prompts)
 	}
 	mustRun(t, owner, env, "push")
 }
@@ -295,7 +302,7 @@ func TestOwnerCatchesUpUnderAReleaseSave(t *testing.T) {
 	}
 
 	out := mustRun(t, owner, env, "catchup")
-	if strings.Contains(out, "already up to date") || !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3 here were saved and never pushed: their changes are in the files too, and the next save is v4") {
+	if strings.Contains(out, "already up to date") || !strings.Contains(out, "brought in V3 from v2.video's versions. Your changes and theirs are both in the files now.") || !strings.Contains(out, "v3 here was saved and never pushed: the changes and prompts are in the files too, and the next save is v4") {
 		t.Fatalf("catchup with a v3 that isn't the site's: %s", out)
 	}
 	if git(t, owner, "tag", "--list") != "v1\nv2\nv3\n" || strings.TrimSpace(git(t, owner, "rev-parse", "v3")) != merged || strings.TrimSpace(git(t, owner, "rev-parse", "HEAD")) != mine {

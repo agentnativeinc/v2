@@ -268,7 +268,11 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 		if here > shared+1 {
 			mine = tagOf(shared+1) + "-" + mine
 		}
-		fmt.Printf("%s here were saved and never pushed: their changes are in the files too, and the next save is %s\n", mine, tagOf(int(tip.N)+1))
+		was := "was"
+		if here > shared+1 {
+			was = "were"
+		}
+		fmt.Printf("%s here %s saved and never pushed: the changes and prompts are in the files too, and the next save is %s\n", mine, was, tagOf(int(tip.N)+1))
 	}
 	return err
 }
@@ -331,4 +335,27 @@ func commitUnsaved(dir, start string) (func() error, error) {
 		return fail(err)
 	}
 	return back, nil
+}
+
+// carriedPrompts is the prompts of the owner's versions that a catch-up under way took the tags of
+// (saved here, never pushed), oldest first: the save that finishes it records them with its own.
+func carriedPrompts(dir string) ([]string, error) {
+	if !merging(dir) || lineFork(dir) > 0 {
+		return nil, nil
+	}
+	// The commits that saved a version and have no tag now; the unsaved work catch-up committed
+	// leaves commit.json alone.
+	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--", commitFile)
+	if err != nil {
+		return nil, err
+	}
+	var prompts []string
+	for commit := range strings.FieldsSeq(out) {
+		info, err := commitAt(dir, commit)
+		if err != nil {
+			return nil, err
+		}
+		prompts = append(prompts, info.Prompts...)
+	}
+	return prompts, nil
 }
