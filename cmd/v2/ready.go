@@ -80,11 +80,8 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 		return err
 	}
 
-	repo := filepath.Join(b.tmp, "ready")
-	if _, err := gitx.Run(b.tmp, "init", "-q", repo); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(repo, ".git", "objects", "info", "alternates"), []byte(filepath.Join(b.gitDir, "objects")+"\n"), 0o644); err != nil {
+	repo, err := b.readyRepo()
+	if err != nil {
 		return err
 	}
 	owner, since, err := b.owners(repo, line, newest.N)
@@ -133,6 +130,15 @@ func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) erro
 	}
 	newest.Ready = &readyVersion{Commit: commit, Bundle: b.addData([]byte(bundle))}
 	return nil
+}
+
+// readyRepo makes the empty repository merge builds in, borrowing this folder's objects.
+func (b pushBuild) readyRepo() (string, error) {
+	repo := filepath.Join(b.tmp, "ready")
+	if _, err := gitx.Run(b.tmp, "init", "-q", repo); err != nil {
+		return "", err
+	}
+	return repo, os.WriteFile(filepath.Join(repo, ".git", "objects", "info", "alternates"), []byte(filepath.Join(b.gitDir, "objects")+"\n"), 0o644)
 }
 
 // owners is the owner's versions this folder can build on, by number: the one it started from, those v2
@@ -193,15 +199,15 @@ func (b pushBuild) mine(lines []siteLine) *siteLine {
 // change-log lines, and from. Like the site, it leaves out change maps, which compare each version with
 // the one before it. Its author and dates are upTo's, so every push builds the same commit. It is made
 // in repo, an empty repository that borrows this folder's objects, because its tag, v<n>, is one of
-// this folder's own here. It returns the commit, tagged there.
+// this folder's own here. It returns the commit, tagged there. The versions are read at b.refs+tag.
 func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by string) (string, error) {
-	merged, err := commitAt(b.dir, tagOf(upTo))
+	merged, err := commitAt(b.dir, b.refs+tagOf(upTo))
 	if err != nil {
 		return "", err
 	}
 	merged.Version, merged.Prompts, merged.Changes = tagOf(n), nil, nil
 	for i := since + 1; i <= upTo; i++ {
-		info, err := commitAt(b.dir, tagOf(i))
+		info, err := commitAt(b.dir, b.refs+tagOf(i))
 		if err != nil {
 			return "", err
 		}
@@ -235,7 +241,7 @@ func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, by 
 	if err != nil {
 		return "", err
 	}
-	from, err := gitx.Run(b.dir, "rev-parse", tagOf(upTo)+"^{commit}")
+	from, err := gitx.Run(b.dir, "rev-parse", b.refs+tagOf(upTo)+"^{commit}")
 	if err != nil {
 		return "", err
 	}

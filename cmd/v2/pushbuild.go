@@ -57,6 +57,7 @@ type blobSource struct {
 type pushBuild struct {
 	dir, objects, tmp, gitDir string
 	fork                      int
+	refs                      string // where merge reads this folder's versions: "" for its tags
 	blobs                     map[string]blobSource
 	noCopy                    map[string]bool     // why a 1080p copy wasn't made, once said
 	code                      map[string]pushFile // by git object, since most text files repeat across versions

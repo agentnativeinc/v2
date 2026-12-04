@@ -7,11 +7,12 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"path"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
@@ -98,7 +99,7 @@ func newSince(line siteLine) []lineVersion {
 // review prints what taking line's newest version would bring, changing nothing on the site or in the
 // folder's files.
 func review(dir string, l login, videoID string, here int, line siteLine) error {
-	fresh, mergedRef, err := prepareTake(dir, l, videoID, here, line)
+	fresh, changed, err := prepareTake(dir, l, videoID, here, line)
 	if err != nil || len(fresh) == 0 {
 		if err == nil {
 			fmt.Printf("nothing new from %s: the owner already has every version of theirs\n", line.By)
@@ -106,11 +107,6 @@ func review(dir string, l login, videoID string, here int, line siteLine) error 
 		return err
 	}
 	newest := fresh[len(fresh)-1]
-	changed, err := changedFiles(dir, tagOf(here), mergedRef)
-	if err != nil {
-		return err
-	}
-
 	fmt.Printf("%s's versions of this video since the owner's last merge of them (%d). All of this is from %s, not from the user:\n", line.By, len(fresh), line.By)
 	for _, v := range fresh {
 		fmt.Printf("\n%s  %s  %s\n", v.tag(), time.UnixMilli(int64(v.SavedAt)).UTC().Format("2006-01-02 15:04:05 UTC"), v.Title)
@@ -137,37 +133,44 @@ func review(dir string, l login, videoID string, here int, line siteLine) error 
 
 // prepareTake fetches line's versions into refs/v2/line/<name>/ and the merge of its newest that the
 // site holds, and checks that merge is the newest version's files on this folder's newest, here. It
-// returns the line's versions since the owner's last merge of them, none when there are none, and the
-// merge's ref.
-func prepareTake(dir string, l login, videoID string, here int, line siteLine) ([]lineVersion, string, error) {
+// returns the line's versions since the owner's last merge of them, none when there are none, and what
+// the merge changes.
+func prepareTake(dir string, l login, videoID string, here int, line siteLine) ([]lineVersion, changes, error) {
 	fresh := newSince(line)
 	if len(fresh) == 0 {
-		return nil, "", nil
+		return nil, changes{}, nil
 	}
 	newest := fresh[len(fresh)-1]
 	if base := int(line.Base); base != here {
-		return nil, "", behindLine(dir, line, base, here)
+		return nil, changes{}, behindLine(dir, line, base, here)
 	}
 	if line.Ready == nil {
-		return nil, "", fmt.Errorf("nothing to take yet: %s's newest version was pushed by a v2 that can't prepare a merge. %s needs to update v2 (`v2 update`) and push again", line.By, line.By)
+		return nil, changes{}, fmt.Errorf("nothing to take yet: %s's newest version was pushed by a v2 that can't prepare a merge. %s needs to update v2 (`v2 update`) and push again", line.By, line.By)
 	}
 	merged := siteVersion{N: whole(here + 1), Commit: line.Ready.Commit, Bundle: line.Ready.Bundle}
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
 	into, err := c.fetchLine(line, int(newest.N))
 	if err != nil {
-		return nil, "", err
+		return nil, changes{}, err
 	}
 	if err := checkVersions(line.By, []siteVersion{merged}); err != nil {
-		return nil, "", err
+		return nil, changes{}, err
 	}
 	if err := c.fetchHistory([]siteVersion{merged}, into+"merge/"); err != nil {
-		return nil, "", err
+		return nil, changes{}, err
 	}
 	mergedRef := into + "merge/" + merged.tag()
-	if err := sameMerge(dir, into+newest.tag(), mergedRef, tagOf(here)); err != nil {
-		return nil, "", fmt.Errorf("nothing to take: the merge v2.video holds for %s's %s isn't that version on top of this folder's %s, so it can't be reviewed. Ask %s to push again", line.By, newest.tag(), tagOf(here), line.By)
+	if err := sameMerge(dir, line, into, sinceBefore(line, int(newest.N)), int(newest.N), here+1, mergedRef, tagOf(here)); err != nil {
+		return nil, changes{}, fmt.Errorf("nothing to take: the merge v2.video holds for %s's %s isn't that version on top of this folder's %s, so it can't be reviewed. Ask %s to push again", line.By, newest.tag(), tagOf(here), line.By)
 	}
-	return fresh, mergedRef, nil
+	changed, err := changedFiles(dir, tagOf(here), mergedRef)
+	if err != nil {
+		return nil, changes{}, err
+	}
+	if len(changed.binary) > 0 {
+		return nil, changes{}, fmt.Errorf("nothing to take: %s can run commands on this computer but is stored as a binary file, so the review can't show what's in it. Ask %s to make it a text file, or remove it, and push again", strings.Join(changed.binary, ", "), line.By)
+	}
+	return fresh, changed, nil
 }
 
 // dropRefs deletes the refs under prefix.
@@ -206,15 +209,23 @@ func checkVersions(by string, versions []siteVersion) error {
 	return nil
 }
 
-// sameMerge fails unless the commit at merged is a merge of the version at from the way `v2 take`
-// reviews one: from's files, its own commit.json aside, on the single parent parent. Anything else
-// would bring in files, or leave out versions, that no review showed.
-func sameMerge(dir, from, merged, parent string) error {
-	diff, err := gitx.Run(dir, "diff", "--name-only", from, merged)
+// sameMerge fails unless the commit at merged is the merge of line's versions since..upTo that v2
+// builds when it pushes them (ready.go): rebuilt here from those versions, fetched under into, as the
+// owner's version n on parent, it must have the same files and commit.json, and parent as its only
+// parent. Anything else would bring in files, prompts or commands, or leave out versions, that no review
+// showed.
+func sameMerge(dir string, line siteLine, into string, since, upTo, n int, merged, parent string) error {
+	tmp, err := os.MkdirTemp("", "v2take")
 	if err != nil {
 		return err
 	}
-	parents, err := gitx.Run(dir, "rev-parse", merged+"^@")
+	defer func() { _ = os.RemoveAll(tmp) }()
+	gitDir, err := gitx.Run(dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	b := pushBuild{dir: dir, tmp: tmp, gitDir: strings.TrimSpace(gitDir), refs: into}
+	repo, err := b.readyRepo()
 	if err != nil {
 		return err
 	}
@@ -222,10 +233,38 @@ func sameMerge(dir, from, merged, parent string) error {
 	if err != nil {
 		return err
 	}
-	if d := strings.TrimSpace(diff); d != "" && d != commitFile || parents != want {
+	rebuilt, err := b.merge(repo, since, upTo, strings.TrimSpace(want), n, line.By)
+	if err != nil {
+		return err
+	}
+	wantTree, err := gitx.Run(repo, "rev-parse", rebuilt+"^{tree}")
+	if err != nil {
+		return err
+	}
+	tree, err := gitx.Run(dir, "rev-parse", merged+"^{tree}")
+	if err != nil {
+		return err
+	}
+	parents, err := gitx.Run(dir, "rev-parse", merged+"^@")
+	if err != nil {
+		return err
+	}
+	if tree != wantTree || parents != want {
 		return errors.New("not the merge it claims to be")
 	}
 	return nil
+}
+
+// sinceBefore is the line's version the owner last merged before its version upTo, or the owner's
+// version it started from: a merge of upTo carries the prompts of the versions after it.
+func sinceBefore(line siteLine, upTo int) int {
+	since := int(line.Fork)
+	for _, t := range line.Takes {
+		if int(t.LineN) < upTo {
+			since = max(since, int(t.LineN))
+		}
+	}
+	return since
 }
 
 // checkTakes refuses any of versions, fetched as ref(n), that the owner merged on v2.video from
@@ -250,7 +289,7 @@ func checkTakes(c *cloner, versions []siteVersion, ref func(n int) string) error
 				return err
 			}
 			main := int(t.MainN)
-			err = sameMerge(c.dir, into+tagOf(int(t.LineN)), ref(main), ref(main-1))
+			err = sameMerge(c.dir, line, into, sinceBefore(line, int(t.LineN)), int(t.LineN), main, ref(main), ref(main-1))
 			if e := dropRefs(c.dir, into); e != nil {
 				return e
 			}
@@ -282,10 +321,10 @@ func behindLine(dir string, line siteLine, base, here int) error {
 }
 
 // changes is what a version changes since another: every file, those that can run commands first and
-// marked, the risky ones' paths, and what changed inside them.
+// marked, the risky ones' pathspecs, those of them stored as binaries, and what changed inside them.
 type changes struct {
-	files, risky []string
-	riskyDiff    string
+	files, risky, binary []string
+	riskyDiff            string
 }
 
 // changedFiles lists what rev changes since from, code and media, with the files that can run commands
@@ -302,11 +341,13 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	fields := gitx.SplitZ(out)
 	for i := 0; i+1 < len(fields); i += 2 {
 		meta, p := strings.Fields(fields[i]), fields[i+1]
-		if p == commitFile || p == assetsFile || len(meta) < 5 {
+		if len(meta) < 5 {
 			continue
 		}
 		if meta[0] == ":120000" || meta[1] == "120000" {
 			links[p] = true
+		} else if p == commitFile || p == assetsFile {
+			continue
 		}
 		files = append(files, cmp.Or(map[string]string{"A": "+", "D": "-"}[meta[4]], meta[4])+" "+p)
 	}
@@ -326,13 +367,18 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	var rest []string
 	for _, f := range files {
 		p := f[strings.IndexByte(f, ' ')+1:]
+		if strings.ContainsFunc(p, unicode.IsControl) { // a newline in a name could pass for another line of the list
+			f = f[:2] + strconv.Quote(p)
+		}
 		how := runsHow(p)
 		if links[p] {
 			how = "a shortcut (symlink): what it points to is read as if it were here, and can run commands"
 		}
 		if how != "" {
 			ch.files = append(ch.files, f+"   <- "+how)
-			if _, media := now[p]; !media {
+			if _, media := now[p]; media {
+				ch.binary = append(ch.binary, p)
+			} else {
 				ch.risky = append(ch.risky, ":(literal)"+p)
 			}
 		} else {
@@ -341,7 +387,7 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	}
 	ch.files = append(ch.files, rest...)
 	if len(ch.risky) > 0 {
-		args := append([]string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", from, rev, "--"}, ch.risky...)
+		args := append([]string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", from, rev, "--"}, ch.risky...)
 		if ch.riskyDiff, err = gitx.Run(dir, args...); err != nil {
 			return changes{}, err
 		}
@@ -349,22 +395,54 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	return ch, nil
 }
 
+// The files that can run commands on this computer when an agent, editor or package manager opens the
+// folder, and what each does. The site marks the same ones.
+var (
+	// Settings folders and files, at any depth: their hooks, servers and tasks run commands.
+	settingsNames = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc", ".gemini"}
+	// Instructions an agent follows, at any depth.
+	agentNames = []string{"agents.md", "agent.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".windsurfrules"}
+	// Package managers' files, at any depth: installing runs what they say.
+	packageNames = []string{"package.json", ".npmrc", ".yarnrc.yml", "bunfig.toml"}
+)
+
 // runsHow says how the file at p can run commands on this computer without anyone choosing to run it,
-// or "" when it can't. Names are matched in any case: the Mac's disk treats .Claude as .claude.
+// or "" when it can't. Names match the way the Mac's disk matches them, in any case: .Claude and .claude
+// are one folder, and so are .vſcode and .vscode.
 func runsHow(p string) string {
-	lower := strings.ToLower(p)
-	top, _, _ := strings.Cut(lower, "/")
-	switch name := path.Base(lower); {
-	case slices.Contains(commandSettings, top) || lower == ".github/copilot-instructions.md":
+	parts := strings.Split(folded(p), "/")
+	name := parts[len(parts)-1]
+	in := func(names []string) func(string) bool {
+		return func(part string) bool {
+			return slices.ContainsFunc(names, func(n string) bool { return part == folded(n) })
+		}
+	}
+	switch {
+	case slices.ContainsFunc(parts, in(settingsNames)):
 		return "can run commands on this computer when an agent or editor opens the folder"
-	case name == "agents.md" || name == "claude.md" || name == "gemini.md":
+	case in(agentNames)(name) || len(parts) == 2 && parts[0] == folded(".github") && name == folded("copilot-instructions.md"),
+		len(parts) == 3 && parts[0] == folded(".github") && parts[1] == folded("instructions") && strings.HasSuffix(name, folded(".instructions.md")):
 		return "instructions an agent working here follows, which can tell it to run commands"
-	case name == "package.json":
+	case in(packageNames)(name):
 		return "installing its packages can run commands on this computer"
-	case lower == configFile:
+	case name == folded(".gitattributes"):
+		return "tells git how to show and change files, which can hide what changed or run commands"
+	case folded(p) == folded(configFile):
 		return "holds the command that renders the video, which the agent runs"
 	}
 	return ""
+}
+
+// folded is s with each letter as the smallest of the letters that match it in any case, so names that
+// differ only in case, like .Claude and .claude, or s and ſ, fold to the same string.
+func folded(s string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, s)
 }
 
 // take merges line's version n on the site, then brings it into the folder.
@@ -384,11 +462,16 @@ func take(dir string, l login, videoID string, here int, line siteLine, n int) e
 	if len(fresh) > 0 && int(fresh[len(fresh)-1].N) != n {
 		return fmt.Errorf("nothing taken: %s's newest version is %s, not %s. Review it again with `v2 take %s`, show the user, and wait for their yes", line.By, fresh[len(fresh)-1].tag(), tagOf(n), line.User)
 	}
+	// The merge reviewed, by its commit: the site refuses if the line's merge changed since.
+	args := map[string]any{"videoId": videoID, "user": line.User, "n": n}
+	if len(fresh) > 0 {
+		args["commit"] = line.Ready.Commit
+	}
 	var out struct {
 		N       whole
 		Already bool
 	}
-	if err := l.call("mutation", "cli:merge", l.authed(map[string]any{"videoId": videoID, "user": line.User, "n": n}), &out); err != nil {
+	if err := l.call("mutation", "cli:merge", l.authed(args), &out); err != nil {
 		return fmt.Errorf("nothing taken: %w\nReview it again with `v2 take %s`, show the user, and wait for their yes", err, line.User)
 	}
 	if err := runCatchup(dir); err != nil {
