@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -162,4 +163,91 @@ func TestAddedPersonBuildsOnTheirMergedVersion(t *testing.T) {
 	if readyOf(t, site, 3) != nil {
 		t.Fatal("their v3 carries a merged version built on a first merge the site doesn't have")
 	}
+}
+
+// v2.video can't open a bundle, so an added person's push proves each version's files to it: the commit
+// as git stores it, every file in its tree, and v2's records. A version over the cap on readable files
+// still lists every file there, and a file that can run commands goes up as a readable file wherever it
+// sorts, with its git object, so the review shows it.
+func TestAddedPersonPushProvesEveryFile(t *testing.T) {
+	site, env := cloneSite(t)
+	owner, _, _ := pushedProject(t, env)
+	dir := filepath.Join(t.TempDir(), "demo")
+	addedClone(t, site, env, dir)
+	for i := range 1001 {
+		put(t, dir, fmt.Sprintf("src/captions/%04d.txt", i), strconv.Itoa(i))
+	}
+	risky := "src/zz/.vscode/tasks.json"
+	put(t, dir, risky, `{"tasks":[{"command":"echo hi","runOptions":{"runOn":"folderOpen"}}]}`)
+	must(t, os.Symlink("captions", filepath.Join(dir, "src/link")))
+	save(t, dir, "-m", "captions", "--prompt", "add captions", "--change", "captions")
+	if out := mustRun(t, dir, env, "push"); !strings.Contains(out, "v1 has over 1000 text files; the site shows the first 1000, and every file that can run commands") {
+		t.Fatalf("push: %s", out)
+	}
+
+	var push struct {
+		Versions []struct {
+			N     int
+			Proof string
+			Files []struct{ Path, Sha256, Source, ID string }
+			Ready struct{ Commit, Bundle, Proof, ParentProof string }
+		}
+	}
+	recode(t, site.pushes[len(site.pushes)-1], &push)
+	newest := push.Versions[len(push.Versions)-1]
+	captions, sent := 0, map[string]string{}
+	for _, f := range newest.Files {
+		if f.Source != "code" && f.Source != "symlink" {
+			continue
+		}
+		if strings.HasPrefix(f.Path, "src/captions/") {
+			captions++
+		}
+		sent[f.Path] = f.ID
+		if f.ID == "" || string(site.uploads[f.Sha256]) != git(t, dir, "cat-file", "blob", f.ID) {
+			t.Fatalf("%s went up without its git object, or as other bytes: %q", f.Path, f.ID)
+		}
+	}
+	if want := strings.TrimSpace(git(t, dir, "rev-parse", "v1:"+risky)); sent[risky] != want || sent["src/link"] == "" || sent[".v2/config.json"] == "" || captions == 1001 {
+		t.Fatalf("sent %d of 1001 captions; %s as %q, want %s, and the symlink and config", captions, risky, sent[risky], want)
+	}
+
+	// Each proof is the commit and its whole tree as git has them; v2's records and the symlink come with their text.
+	check := func(proofSum, repo, rev string) {
+		t.Helper()
+		var p struct {
+			Commit string            `json:"commit"`
+			Tree   [][3]string       `json:"tree"`
+			Files  map[string]string `json:"files"`
+		}
+		must(t, json.Unmarshal(site.uploads[proofSum], &p))
+		tree := make([]string, 0, len(p.Tree))
+		for _, e := range p.Tree {
+			kind := map[bool]string{true: "commit", false: "blob"}[e[0] == "160000"]
+			tree = append(tree, e[0]+" "+kind+" "+e[1]+"\t"+e[2])
+		}
+		if want := strings.Split(strings.TrimSuffix(git(t, repo, "ls-tree", "-r", rev), "\n"), "\n"); !slices.Equal(tree, want) {
+			t.Fatalf("%s's proof lists %d files, git %d", rev, len(tree), len(want))
+		}
+		if p.Commit != git(t, repo, "cat-file", "commit", rev) {
+			t.Fatalf("%s's proof has another commit:\n%s", rev, p.Commit)
+		}
+		for _, f := range []string{".v2/commit.json", ".v2/assets.json"} {
+			if p.Files[f] != git(t, repo, "show", rev+":"+f) {
+				t.Fatalf("%s's proof has another %s", rev, f)
+			}
+		}
+		if links := strings.Count(strings.Join(tree, "\n"), "120000 "); len(p.Files) != 2+links {
+			t.Fatalf("%s's proof has %d texts for %d symlinks", rev, len(p.Files), links)
+		}
+	}
+	check(newest.Proof, dir, "v1")
+	if len(git(t, dir, "ls-tree", "-r", "v1")) < 1003*40 || newest.Ready.Proof == "" || newest.Ready.ParentProof == "" {
+		t.Fatalf("the merge has no proof, or the tree is short")
+	}
+	bundle := filepath.Join(t.TempDir(), "ready.bundle")
+	must(t, os.WriteFile(bundle, site.uploads[newest.Ready.Bundle], 0o644))
+	git(t, owner, "fetch", "-q", "--no-tags", bundle, "refs/tags/v3:refs/ready")
+	check(newest.Ready.Proof, owner, "refs/ready")
+	check(newest.Ready.ParentProof, owner, "v2")
 }

@@ -35,14 +35,14 @@ func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 
 	tip := plan.git[len(plan.git)-1].tag()
 	if err := c.fetchHistory(plan.git, "refs/tags/"); err != nil {
-		return err
+		return stuckOn(c, plan.git, err)
 	}
 	if err := checkTakes(c, merges, tagOf); err != nil {
-		return err
+		return stuckOn(c, plan.git, err)
 	}
 	media, err := c.gitMedia(plan.git, "refs/tags/")
 	if err != nil {
-		return err
+		return stuckOn(c, plan.git, err)
 	}
 	if err := c.fetchReplayed(plan, media); err != nil {
 		return err
@@ -154,6 +154,44 @@ func checkout(dir, tip string) error {
 		}
 	}
 	return nil
+}
+
+// bringIn fetches versions as into+tag, checks those merged from someone's versions (fetched as ref(n)),
+// and fetches their media.
+func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) string) error {
+	if err := c.fetchHistory(versions, into); err != nil {
+		return err
+	}
+	if err := checkTakes(c, versions, ref); err != nil {
+		return err
+	}
+	media, err := c.gitMedia(versions, into)
+	if err != nil {
+		return err
+	}
+	return c.fetch("media", media)
+}
+
+// stuckOn adds to err, from bringing in versions, that the video's owner can undo the newest of them on
+// v2.video when it was merged there from someone's versions: a merge this v2 can't bring in would
+// otherwise keep every folder of the video from going on.
+func stuckOn(c *cloner, versions []siteVersion, err error) error {
+	if err == nil || len(versions) == 0 {
+		return err
+	}
+	newest := versions[len(versions)-1].N
+	var lines []siteLine
+	if c.l.call("query", "cli:lines", c.l.authed(map[string]any{"videoId": c.videoID}), &lines) != nil {
+		return err
+	}
+	for _, line := range lines {
+		for _, t := range line.Takes {
+			if t.MainN == newest {
+				return fmt.Errorf("%w\nV%d was merged on v2.video from %s's versions. If this fails the same way again, the video's owner can undo that merge on V%d's page on v2.video, then run this again", err, int(newest), line.By, int(newest))
+			}
+		}
+	}
+	return err
 }
 
 // fetchHistory brings each git version's commits in from its bundle as the ref into+tag, and checks

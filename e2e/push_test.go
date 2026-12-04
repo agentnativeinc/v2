@@ -391,18 +391,22 @@ func TestPushListsAtMostAThousandCodeFiles(t *testing.T) {
 	}
 	var push struct {
 		Versions []struct {
-			Files []struct{ Source string }
+			Files []struct{ Path, Source string }
 		}
 	}
 	recode(t, site.pushes[0], &push)
-	n := 0
+	var n int
+	var runs []string
 	for _, f := range push.Versions[0].Files {
-		if f.Source == "code" {
+		switch {
+		case f.Path == "AGENTS.md" || f.Path == "CLAUDE.md" || f.Path == ".v2/config.json": // can run commands: always sent
+			runs = append(runs, f.Path)
+		case f.Source == "code":
 			n++
 		}
 	}
-	if n != 1000 {
-		t.Fatalf("listed %d code files", n)
+	if n != 1000 || len(runs) == 0 {
+		t.Fatalf("listed %d code files, and %v", n, runs)
 	}
 }
 

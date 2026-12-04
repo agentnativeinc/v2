@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -200,6 +202,61 @@ func TestTakeRefusesAMergeNobodyReviewed(t *testing.T) {
 		where := t.TempDir()
 		if out, code := v2(t, where, env, "clone", "alice/demo", filepath.Join(where, "again")); code != 1 || !strings.Contains(out, "it may hold files nobody reviewed") || exists(filepath.Join(where, "again")) {
 			t.Fatalf("%s, clone: exit %d: %s", how, code, out)
+		}
+	}
+}
+
+// A merge the owner's folder can't bring in, like one whose bundle git can't read, would leave every
+// folder of the video stuck: catchup refuses it, and save, push and take refuse until it's in. Catchup
+// says the owner can undo the merge on v2.video; once undone, the owner's folder goes on.
+func TestOwnerUndoesAMergeTheFolderCantBringIn(t *testing.T) {
+	for _, how := range []string{"extra", "junk"} {
+		site, env, owner, added := lineAndOwner(t)
+		put(t, added, "src/ending.txt", "my ending")
+		save(t, added, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+		mustRun(t, added, env, "push")
+		if how == "extra" {
+			forgeReady(t, site, added, how)
+		} else { // the header names the right commits, but the pack after it is junk
+			ready := readyOf(t, site, 1)
+			data := site.uploads[ready["bundle"].(string)]
+			at := bytes.Index(data, []byte("\n\n")) + 2
+			junk := append(slices.Clone(data[:at]), bytes.Repeat([]byte("junk"), len(data))...)
+			site.stored[sum(junk)], site.blobs[sum(junk)] = junk, true
+			ready["bundle"] = sum(junk)
+		}
+		mergeOnSite(t, site)
+		// Fetched refs aside, which a later catchup fetches again.
+		state := func() string {
+			return fmt.Sprint(git(t, owner, "tag", "--list"), git(t, owner, "rev-parse", "HEAD"), git(t, owner, "status", "--porcelain", "--untracked-files=all"), snapshot(t, owner))
+		}
+		before := state()
+		hint := "V3 was merged on v2.video from Alice's versions. If this fails the same way again, the video's owner can undo that merge on V3's page on v2.video, then run this again"
+		if out, code := v2(t, owner, env, "catchup"); code != 1 || !strings.Contains(out, hint) {
+			t.Fatalf("%s, catchup: exit %d: %s", how, code, out)
+		}
+		where := t.TempDir()
+		if out, code := v2(t, where, env, "clone", "alice/demo", filepath.Join(where, "again")); code != 1 || !strings.Contains(out, hint) {
+			t.Fatalf("%s, clone: exit %d: %s", how, code, out)
+		}
+		put(t, owner, "src/intro.txt", "owner keeps working")
+		if out, code := v2(t, owner, env, "save", "-m", "intro", "--prompt", "new intro", "--change", "intro"); code != 1 || !strings.Contains(out, "Run `v2 catchup`") {
+			t.Fatalf("%s, save while stuck: exit %d: %s", how, code, out)
+		}
+		must(t, os.Remove(filepath.Join(owner, "src/intro.txt")))
+		if state() != before {
+			t.Fatalf("%s: the refused catchup changed the folder", how)
+		}
+
+		site.undoMerge()
+		if out := mustRun(t, owner, env, "catchup"); !strings.Contains(out, "already up to date") {
+			t.Fatalf("%s, catchup after the undo: %s", how, out)
+		}
+		put(t, owner, "src/intro.txt", "owner keeps working")
+		save(t, owner, "-m", "intro", "--prompt", "new intro", "--change", "intro")
+		mustRun(t, owner, env, "push")
+		if newest := lastOf(site.pushes[len(site.pushes)-1]["versions"]); newest["n"] != 3.0 || newest["title"] != "intro" {
+			t.Fatalf("%s, push after the undo sent %v", how, newest)
 		}
 	}
 }
