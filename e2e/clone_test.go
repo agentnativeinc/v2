@@ -997,3 +997,82 @@ func TestCloneFromRefusesAForgedMerge(t *testing.T) {
 		t.Fatalf("the owner's catchup over a forged merge: exit %d: %s", code, out)
 	}
 }
+
+// asked says whether a cli:missingBlobs call after the first `from` of them asked about hash.
+func asked(site *fakeSite, from int, hash string) bool {
+	for _, args := range site.argsOf["cli:missingBlobs"][from:] {
+		if slices.Contains(args["hashes"].([]any), any(hash)) {
+			return true
+		}
+	}
+	return false
+}
+
+// goneAfterMerge is someone's two versions, pushed and merged by the owner as V3, after which v2.video
+// deleted v1's video. It returns the site, the env, their folder and that video's hash.
+func goneAfterMerge(t *testing.T) (*fakeSite, []string, string, string) {
+	t.Helper()
+	site, env, _, added := lineAndOwner(t)
+	for i, color := range []string{"red", "blue"} {
+		put(t, added, "src/edit.txt", color)
+		ffmpegRender(t, filepath.Join(added, "out/final.mp4"), "color=c="+color+":size=320x240")
+		save(t, added, "-m", color, "--change", fmt.Sprint("version ", i+1))
+	}
+	mustRun(t, added, env, "push")
+	first := assetsAt(t, added, "v1")["out/final.mp4"].Sha256
+	mergeOnSite(t, site)
+	site.owner = false
+	site.gone = map[string]bool{first: true}
+	delete(site.blobs, first)
+	delete(site.stored, first)
+	return site, env, added, first
+}
+
+// nextVersion catches dir up and saves its v3 with a new video in color, and returns that video's hash.
+func nextVersion(t *testing.T, env []string, dir, color string) string {
+	t.Helper()
+	mustRun(t, dir, env, "catchup")
+	put(t, dir, "src/edit.txt", color)
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c="+color+":size=320x240")
+	save(t, dir, "-m", color, "--change", color)
+	return assetsAt(t, dir, "v3")["out/final.mp4"].Sha256
+}
+
+// After a merge deletes the video of someone's earlier version, a folder cloned again on another
+// computer, which never got that video, pushes their next version without it: the site keeps the
+// versions it has as they are.
+func TestPushFromANewCloneAfterAnEarlierVideoIsGone(t *testing.T) {
+	site, env, _, first := goneAfterMerge(t)
+	again := filepath.Join(t.TempDir(), "again")
+	addedClone(t, site, env, again)
+	calls, starts := len(site.argsOf["cli:missingBlobs"]), site.starts[first]
+	render := nextVersion(t, env, again, "green")
+	if out := mustRun(t, again, env, "push"); !strings.Contains(out, "pushed your version 3") {
+		t.Fatalf("push: %s", out)
+	}
+	if asked(site, calls, first) || site.starts[first] > starts || !site.blobs[render] {
+		t.Fatalf("asked about v1's deleted video: %v, uploaded it %d more times, uploaded v3's: %v", asked(site, calls, first), site.starts[first]-starts, site.blobs[render])
+	}
+}
+
+// The folder that still has the deleted video never sends it back for the version it was deleted from.
+// Restoring that version and saving it makes a new version, whose video goes up again.
+func TestPushNeverSendsADeletedVideoBack(t *testing.T) {
+	site, env, added, first := goneAfterMerge(t)
+	calls, starts := len(site.argsOf["cli:missingBlobs"]), site.starts[first]
+	render := nextVersion(t, env, added, "green")
+	mustRun(t, added, env, "push")
+	if asked(site, calls, first) || site.starts[first] > starts || !site.blobs[render] {
+		t.Fatalf("asked about v1's deleted video: %v, uploaded it %d more times, uploaded v3's: %v", asked(site, calls, first), site.starts[first]-starts, site.blobs[render])
+	}
+
+	restore(t, added, "v1")
+	save(t, added, "-m", "red again", "--change", "back to red")
+	if got := assetsAt(t, added, "v4")["out/final.mp4"].Sha256; got != first {
+		t.Fatalf("v4's video is %s, not v1's %s", got, first)
+	}
+	mustRun(t, added, env, "push")
+	if site.starts[first] != starts+1 || !site.blobs[first] {
+		t.Fatalf("v4, a new version with v1's video, didn't upload it: %d more uploads", site.starts[first]-starts)
+	}
+}

@@ -59,15 +59,11 @@ type lineVersion struct {
 // (Base), and on the newest, unless the owner already merged it, the owner's next version a merge of it
 // makes (Ready). The site merges only a version that holds the owner's newest, so the merge builds on
 // the newest the folder holds: one v2 catchup brought in, or the owner's merge of one of its own
-// versions. payload is all of the folder's versions.
-func (b pushBuild) addReady(l login, videoID string, payload []pushVersion) error {
+// versions. payload is all of the folder's versions, and lines cli:lines' answer for the video.
+func (b pushBuild) addReady(l login, videoID string, lines []siteLine, payload []pushVersion) error {
 	newest := &payload[len(payload)-1]
 	if b.fork == 0 {
 		return nil
-	}
-	var lines []siteLine
-	if err := l.call("query", "cli:lines", l.authed(map[string]any{"videoId": videoID}), &lines); err != nil {
-		return err
 	}
 	line := b.mine(lines)
 	if line == nil { // the first push: the site makes the line under the name cli:whoami gives

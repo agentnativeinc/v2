@@ -719,3 +719,21 @@ func TestPublishAndUnpublish(t *testing.T) {
 		}
 	}
 }
+
+// The owner's versions the site already has need none of their media again: a folder without an old
+// version's file still pushes its next version.
+func TestPushNeedsNoMediaOfVersionsTheSiteHas(t *testing.T) {
+	site, env := cloneSite(t)
+	proj, clip, _ := pushedProject(t, env)
+	must(t, os.Remove(objectPath(proj, sum(clip))))
+	calls := len(site.argsOf["cli:missingBlobs"])
+	put(t, proj, "src/edit.txt", "third")
+	save(t, proj, "-m", "third", "--change", "third")
+	mustRun(t, proj, env, "push")
+	if asked(site, calls, sum(clip)) {
+		t.Fatal("the push asked the site about v1's clip, which it already has")
+	}
+	if last := lastOf(site.pushes[len(site.pushes)-1]["versions"]); last["n"] != 3.0 || last["poster"] == nil {
+		t.Fatalf("v3 went without its poster: %v", last)
+	}
+}

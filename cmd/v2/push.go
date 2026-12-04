@@ -53,13 +53,18 @@ func runPush(dir string, folder *string) error {
 	}
 	gitDir = strings.TrimSpace(gitDir)
 
-	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, fork: lineFork(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}}
+	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, fork: lineFork(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}, stored: map[int]string{}}
+	videoID := gitx.Config(dir, "v2.video")
+	lines, err := b.findStored(l, videoID, versions)
+	if err != nil {
+		return err
+	}
 	var payload []pushVersion
 	prev := ""
 	if b.fork > 0 { // the first of someone's own versions builds on the owner's version they started from
 		prev = mainRefs + tagOf(b.fork)
 	}
-	// Rebuilds every version's bundle and poster on each push; skip versions the site has if pushes get slow.
+	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
 	for _, v := range versions {
 		pv, err := b.version(v, prev)
 		if err != nil {
@@ -68,8 +73,7 @@ func runPush(dir string, folder *string) error {
 		payload = append(payload, pv)
 		prev = v
 	}
-	videoID := gitx.Config(dir, "v2.video")
-	if err := b.addReady(l, videoID, payload); err != nil {
+	if err := b.addReady(l, videoID, lines, payload); err != nil {
 		return err
 	}
 	forkOf := gitx.Config(dir, "v2.forkOf")
