@@ -26,7 +26,7 @@ func mergedVideo(t *testing.T) (*fakeSite, []string, string, string, string, []s
 	writeRandom(t, filepath.Join(added, "assets/generated/outro.mp3"), 1<<16)
 	save(t, added, "-m", "my ending, shorter", "--prompt", "cut two seconds", "--change", "shorter ending")
 	mustRun(t, added, sam, "push")
-	return site, env, owner, added, mergeOnSite(t, site), sam
+	return site, env, owner, added, mergeOnSite(t, site, "new-intro"), sam
 }
 
 // After the owner merges a collaborator's version on the site, the owner's folder is one version

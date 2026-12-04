@@ -106,7 +106,7 @@ func savedTime(savedAt string) string {
 }
 
 // recipeChanges lists text files changed since version prev ("" for the first version) by version v,
-// e.g. "M src/Video.tsx", leaving out v2's own files. A version that combined a catch-up has two parents,
+// e.g. "M src/Video.tsx", leaving out v2's own files. A version that finished a sync has two parents,
 // so it is compared with prev rather than with its parents.
 func recipeChanges(dir, v, prev string) ([]string, error) {
 	args := []string{"diff-tree", "--root", "--no-commit-id", "-r", "--name-status", v}

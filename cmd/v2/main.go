@@ -120,8 +120,14 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			RunE:  func(_ *cobra.Command, args []string) error { return runSwitch(".", args[0]) },
 		},
 		&cobra.Command{
+			Use:   "propose",
+			Short: "Ask the video's owner to merge the branch this folder is on into main",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return runPropose(".") },
+		},
+		&cobra.Command{
 			Use:   "merge <name>",
-			Short: "On main, review a branch made in this folder; run again after the user's yes to make it main's next version",
+			Short: "On main, review a branch; run again after the user's yes to make its newest version main's next one",
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runMerge(".", args[0]) },
 		},
@@ -171,7 +177,7 @@ func peopleCmd() *cobra.Command {
 	var client bool
 	add := &cobra.Command{
 		Use:   "add <email>...",
-		Short: "Add these emails to this project: collaborators watch, comment and push their own versions of it; clients (--client) only watch and comment",
+		Short: "Add these emails to this project: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}

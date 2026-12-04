@@ -50,11 +50,10 @@ func readyOf(t *testing.T, site *fakeSite, n float64) map[string]any {
 	return nil
 }
 
-// mergeOnSite proposes new-intro on the fake site and merges its newest version there, as the owner's
-// merge does, and returns the merged commit.
-func mergeOnSite(t *testing.T, site *fakeSite) string {
+// mergeOnSite proposes branch name on the fake site and merges its newest version there, as the
+// owner's merge does, and returns the merged commit.
+func mergeOnSite(t *testing.T, site *fakeSite, name string) string {
 	t.Helper()
-	const name = "new-intro"
 	site.mu.Lock()
 	defer site.mu.Unlock()
 	b := site.branch(name)
@@ -219,7 +218,7 @@ func TestCloneRefusesAForgedMerge(t *testing.T) {
 	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
 	mustRun(t, dir, sam, "push")
 	forgeReady(t, site, dir, "extra")
-	mergeOnSite(t, site)
+	mergeOnSite(t, site, "new-intro")
 
 	where := t.TempDir()
 	for _, env := range [][]string{alice, sam} {

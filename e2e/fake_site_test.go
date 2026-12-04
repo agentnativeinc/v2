@@ -801,6 +801,14 @@ func (f *fakeSite) merge(b *fakeBranch, commit string) (map[string]any, string) 
 	return map[string]any{"n": head + 1, "already": false, "url": fmt.Sprintf("/alice/demo/v%v", head+1)}, ""
 }
 
+// undoMerge does what the owner's Undo merge on the site does: main's newest version, merged from a
+// branch, is gone again, and the branch is open.
+func (f *fakeSite) undoMerge() {
+	last := f.merges[len(f.merges)-1]
+	f.merges = f.merges[:len(f.merges)-1]
+	f.branch(last["branch"].(string)).mergedAs = 0
+}
+
 // credit names people the way the site does: "Sam", "Sam and Priya", "Sam, Priya and Lee".
 func credit(names []string) string {
 	if len(names) < 2 {

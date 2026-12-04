@@ -76,7 +76,7 @@ func TestSyncBringsMainIntoABranch(t *testing.T) {
 			t.Fatalf("v%v holds main's V%v, want V%v", v["n"], v["base"], want)
 		}
 	}
-	merged := mergeOnSite(t, site)
+	merged := mergeOnSite(t, site, "new-intro")
 	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V4 (V4 is new-intro v2, merged on v2.video): this folder is on v4 now") {
 		t.Fatalf("the owner's sync: %s", out)
 	}
@@ -408,7 +408,7 @@ func TestSyncOnAClosedBranchKeepsYourWork(t *testing.T) {
 	mustRun(t, dir, sam, "push")
 	put(t, dir, "src/ending.txt", "one more")
 	save(t, dir, "-m", "one more", "--change", "one more")
-	mergeOnSite(t, site)
+	mergeOnSite(t, site, "new-intro")
 
 	closed := "new-intro was merged into main as V3, so it's closed. Run `v2 sync`"
 	refusedAs(t, dir, sam, []string{"push"}, closed)
@@ -452,7 +452,7 @@ func TestSyncOnAClosedBranchBehindIt(t *testing.T) {
 	put(t, other, "src/intro.txt", "priya's intro")
 	save(t, other, "-m", "priya's intro", "--change", "intro")
 	mustRun(t, other, priya, "push")
-	mergeOnSite(t, site)
+	mergeOnSite(t, site, "new-intro")
 
 	put(t, dir, "src/ending.txt", "sam's ending")
 	out := mustRun(t, dir, sam, "sync")

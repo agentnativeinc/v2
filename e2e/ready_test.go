@@ -101,7 +101,7 @@ func TestBranchBuildsOnTheMergedVersion(t *testing.T) {
 		save(t, dir, "-m", text, "--prompt", text, "--change", text)
 	}
 	mustRun(t, dir, env, "push")
-	first := mergeOnSite(t, site)
+	first := mergeOnSite(t, site, "new-intro")
 	mustRun(t, owner, alice, "sync")
 
 	mustRun(t, dir, env, "switch", "main")

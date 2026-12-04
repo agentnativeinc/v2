@@ -366,9 +366,9 @@ func switchToSite(dir, name string) error {
 	return moveOnto(dir, name)
 }
 
-// runMerge merges branch name, never pushed, into main from this folder. The first run prints the
-// review and remembers the version it would make; a run after the user's yes makes it main's next
-// version if the branch hasn't changed since. The branch is closed then.
+// runMerge merges branch name into main: on v2.video when the branch is there, or else in this folder.
+// The first run prints the review and remembers the version it would make; a run after the user's yes
+// makes it main's next version if the branch hasn't changed since. The branch is closed then.
 func runMerge(dir, name string) error {
 	dir, err := startBranches(dir)
 	if err != nil {
@@ -377,13 +377,14 @@ func runMerge(dir, name string) error {
 	if on := currentBranch(dir); on != "main" {
 		return fmt.Errorf("nothing merged: branches merge into main, and this folder is on %s. Run `v2 switch main`, then `v2 merge %s` again", on, name)
 	}
+	local := name != "main" && hasRef(dir, "refs/heads/"+name)
 	switch {
-	case name == "main" || !hasRef(dir, "refs/heads/"+name):
-		return fmt.Errorf("nothing merged: there is no branch %s; `v2 branch` lists them", name)
 	case branchConfig(dir, name, "merged") != "":
 		return fmt.Errorf("nothing merged: %s was merged as main's %s already. For more work, make a new branch from main: `v2 branch <name>`", name, branchConfig(dir, name, "merged"))
-	case branchConfig(dir, name, "video") != "":
-		return fmt.Errorf("nothing merged: %s is on v2.video, so it merges there", name)
+	case branchConfig(dir, name, "video") != "" || (!local && name != "main" && gitx.Config(dir, "v2.video") != ""):
+		return mergeOnSite(dir, name)
+	case !local:
+		return fmt.Errorf("nothing merged: there is no branch %s; `v2 branch` lists them", name)
 	}
 	if err := refuseSync(dir, "merged"); err != nil {
 		return err
