@@ -99,9 +99,6 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		fmt.Fprintf(os.Stderr, "warning: saved, but %d place(s) are outside the project layout:\n%s\nMove them when you can (and update any code that points at them)\n", len(notes), strings.Join(notes, "\n"))
 	}
 
-	if err := refuseStopped(dir); err != nil {
-		return "", err
-	}
 	oldAssets, err := readAssets(dir)
 	if err != nil {
 		return "", err
@@ -147,14 +144,14 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if assemble == "" && render != "" && !in.replay {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
-	carried, err := carriedPrompts(dir)
+	prompts, err := carriedPrompts(dir)
 	if err != nil {
 		return "", err
 	}
 	info := commitInfo{
 		Version:  version,
 		Message:  in.message,
-		Prompts:  append(carried, in.prompts...),
+		Prompts:  append(prompts, in.prompts...),
 		Model:    in.model,
 		Changes:  in.changes,
 		Assemble: assemble,

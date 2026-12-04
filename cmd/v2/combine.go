@@ -54,20 +54,7 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 	}
 	tip := p.Ahead[len(p.Ahead)-1]
 	c := &cloner{l: l, videoID: p.VideoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
-	had, err := gitx.Run(dir, "for-each-ref", "--format=%(refname)", mainRefs)
-	if err != nil {
-		return err
-	}
-	if err := c.fetchHistory(p.Ahead, mainRefs); err != nil {
-		return err
-	}
-	// Checked as the owner's catch-up checks them; one refused leaves no new version here.
-	if err := checkTakes(c, p.Ahead, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
-		for _, v := range p.Ahead {
-			if !slices.Contains(strings.Fields(had), mainRefs+v.tag()) {
-				_, _ = gitx.Run(dir, "update-ref", "-d", mainRefs+v.tag())
-			}
-		}
+	if err := c.fetchAhead(p.Ahead); err != nil {
 		return err
 	}
 	media, err := c.gitMedia([]siteVersion{tip}, mainRefs)
@@ -103,6 +90,27 @@ func catchupLine(dir string, l login, p siteProject, fork int) error {
 		return nil
 	}
 	return combine(dir, strings.TrimSpace(start), tipRef, span(brought), p.Owner, recorded)
+}
+
+// fetchAhead fetches the owner's versions in ahead under mainRefs, and checks the merges among them as
+// the owner's catch-up checks them. One refused leaves no new version here.
+func (c *cloner) fetchAhead(ahead []siteVersion) error {
+	had, err := gitx.Run(c.dir, "for-each-ref", "--format=%(refname)", mainRefs)
+	if err != nil {
+		return err
+	}
+	if err := c.fetchHistory(ahead, mainRefs); err != nil {
+		return err
+	}
+	if err := checkTakes(c, ahead, func(n int) string { return mainRefs + tagOf(n) }); err != nil {
+		for _, v := range ahead {
+			if !slices.Contains(strings.Fields(had), mainRefs+v.tag()) {
+				_, _ = gitx.Run(c.dir, "update-ref", "-d", mainRefs+v.tag())
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // record records, in order, the owner's versions in ahead that were merged from this folder's own
@@ -425,8 +433,6 @@ func changedSince(dir, base, rev, render string) (bool, error) {
 	return slices.ContainsFunc(assetChanges(was, now), func(line string) bool { return line[2:] != render }), nil
 }
 
-// refuseUnfinished refuses a save during a catch-up that isn't finished: a file still has the lines git
-// marked, or both sides' changes were combined and the render is still one side's old one.
 // refuseStopped refuses a save after a catch-up stopped before it settled v2's records and the media.
 func refuseStopped(dir string) error {
 	if _, said := stopped(dir); said != "" || (unmerged(dir) && !merging(dir)) {
@@ -435,7 +441,12 @@ func refuseStopped(dir string) error {
 	return nil
 }
 
+// refuseUnfinished refuses a save during a catch-up that isn't finished: one stopped, a file that still
+// has the lines git marked, or both sides' changes combined and the render still one side's old one.
 func refuseUnfinished(dir, render string, assets map[string]asset) error {
+	if err := refuseStopped(dir); err != nil {
+		return err
+	}
 	if !merging(dir) {
 		return nil
 	}

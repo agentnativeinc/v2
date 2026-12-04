@@ -310,9 +310,11 @@ func catchupOwn(dir string, shared, here int, newer []siteVersion, dirty bool) e
 // (Newer), and, when it committed unsaved work, the files save rewrites as they were, as git blobs ("" for
 // a file that wasn't there).
 type ownCatchup struct {
-	Start, Tip  string
-	Tags, Newer map[string]string
-	Kept        map[string]string `json:",omitempty"`
+	Start string            `json:"start"`
+	Tip   string            `json:"tip"`
+	Tags  map[string]string `json:"tags"`
+	Newer map[string]string `json:"newer"`
+	Kept  map[string]string `json:"kept,omitempty"`
 }
 
 // gitPath is the path of name in the folder's .git.
