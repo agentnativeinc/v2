@@ -45,6 +45,7 @@ type siteVersion struct {
 	Commit  string
 	Bundle  string
 	Title   string
+	By      string
 	Model   string
 	Prompts []string
 	SavedAt whole

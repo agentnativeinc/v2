@@ -106,7 +106,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
-		catchupCmd(),
+		syncCmd(),
 		&cobra.Command{
 			Use:   "branch [name]",
 			Short: "List the branches; with a name, make that branch from main and move this folder onto it",
@@ -139,25 +139,25 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 	}
 }
 
-func catchupCmd() *cobra.Command {
+func syncCmd() *cobra.Command {
 	var keep []string
 	var undo bool
 	c := &cobra.Command{
-		Use:   "catchup",
-		Short: "Bring in this video's newer versions from v2.video: one merged on the site, or the owner's into your own",
+		Use:   "sync",
+		Short: "Bring in what's newer on v2.video: main's newer versions, or on a branch its own and then main's",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			if undo {
-				return undoCatchup(".")
+				return undoSync(".")
 			}
 			if len(keep) > 0 {
 				return keepFiles(".", keep)
 			}
-			return runCatchup(".")
+			return runSync(".")
 		},
 	}
-	c.Flags().StringArrayVar(&keep, "keep", nil, "in a catch-up under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
-	c.Flags().BoolVar(&undo, "undo", false, "go back to before a catch-up that is under way or was stopped")
+	c.Flags().StringArrayVar(&keep, "keep", nil, "in a sync under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
 	return c
 }
 

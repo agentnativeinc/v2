@@ -667,7 +667,8 @@ func (f *fakeSite) branchView(b *fakeBranch) map[string]any {
 	view["base"] = newest["base"]
 	view["ready"] = newest["ready"]
 	versions := cloneShaped(b.versions)
-	for _, v := range versions {
+	for i, v := range versions {
+		v["by"] = b.byOf[i]
 		v["comments"] = b.comments[v["n"].(float64)]
 		if v["comments"] == nil {
 			v["comments"] = []any{}

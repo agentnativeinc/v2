@@ -50,10 +50,11 @@ func readyOf(t *testing.T, site *fakeSite, n float64) map[string]any {
 	return nil
 }
 
-// mergeOnSite proposes branch name on the fake site and merges its newest version there, as the
-// owner's merge does, and returns the merged commit.
-func mergeOnSite(t *testing.T, site *fakeSite, name string) string {
+// mergeOnSite proposes new-intro on the fake site and merges its newest version there, as the owner's
+// merge does, and returns the merged commit.
+func mergeOnSite(t *testing.T, site *fakeSite) string {
 	t.Helper()
+	const name = "new-intro"
 	site.mu.Lock()
 	defer site.mu.Unlock()
 	b := site.branch(name)
@@ -218,7 +219,7 @@ func TestCloneRefusesAForgedMerge(t *testing.T) {
 	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
 	mustRun(t, dir, sam, "push")
 	forgeReady(t, site, dir, "extra")
-	mergeOnSite(t, site, "new-intro")
+	mergeOnSite(t, site)
 
 	where := t.TempDir()
 	for _, env := range [][]string{alice, sam} {
@@ -226,8 +227,8 @@ func TestCloneRefusesAForgedMerge(t *testing.T) {
 			t.Fatalf("clone over a forged merge: exit %d: %s", code, out)
 		}
 	}
-	if out, code := v2(t, owner, alice, "catchup"); code != 1 || !strings.Contains(out, "it may hold files nobody reviewed") {
-		t.Fatalf("the owner's catchup over a forged merge: exit %d: %s", code, out)
+	if out, code := v2(t, owner, alice, "sync"); code != 1 || !strings.Contains(out, "it may hold files nobody reviewed") {
+		t.Fatalf("the owner's sync over a forged merge: exit %d: %s", code, out)
 	}
 }
 

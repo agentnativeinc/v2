@@ -101,8 +101,8 @@ func TestBranchBuildsOnTheMergedVersion(t *testing.T) {
 		save(t, dir, "-m", text, "--prompt", text, "--change", text)
 	}
 	mustRun(t, dir, env, "push")
-	first := mergeOnSite(t, site, "new-intro")
-	mustRun(t, owner, alice, "catchup")
+	first := mergeOnSite(t, site)
+	mustRun(t, owner, alice, "sync")
 
 	mustRun(t, dir, env, "switch", "main")
 	mustRun(t, dir, env, "branch", "titles")
@@ -112,7 +112,7 @@ func TestBranchBuildsOnTheMergedVersion(t *testing.T) {
 		t.Fatalf("a push behind main sent a merge, or didn't say to sync: %s", out)
 	}
 	mustRun(t, dir, env, "switch", "main")
-	mustRun(t, dir, env, "catchup")
+	mustRun(t, dir, env, "sync")
 	mustRun(t, dir, env, "branch", "titles-two")
 	put(t, dir, "src/titles.txt", "a title")
 	save(t, dir, "-m", "a title", "--prompt", "add a title", "--change", "a title")

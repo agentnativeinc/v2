@@ -1,0 +1,490 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// branchAndMain is sharedVideo with Sam's folder on a new branch, new-intro, made from main's V2.
+func branchAndMain(t *testing.T) (*fakeSite, []string, string, []string, string) {
+	t.Helper()
+	site, alice, owner, sam, dir := sharedVideo(t)
+	mustRun(t, dir, sam, "branch", "new-intro")
+	return site, alice, owner, sam, dir
+}
+
+// When main moves on, sync on a branch brings main's newest in: git combines the code, v2 its records
+// and the media, and the combined edit must be rendered again before it saves. The save finishes it,
+// the push's merge builds on main's newest, and the owner's sync after the merge lands on it. Sync on
+// the closed branch then moves the folder to main.
+func TestSyncBringsMainIntoABranch(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "testsrc2=size=320x240")
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner, "-m", "new intro", "--change", "0:00-0:04 new intro")
+	mustRun(t, owner, alice, "push")
+
+	put(t, dir, "src/ending.txt", "my ending")
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=red:size=320x240")
+	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "0:01-0:02 new ending")
+	if out := mustRun(t, dir, sam, "push"); !strings.Contains(out, "main has a newer version on v2.video (V3) that new-intro doesn't hold yet, so it can't be merged: run `v2 sync`") || readyOf(t, site, 1) != nil {
+		t.Fatalf("a push behind main sent a merge, or didn't say to sync: %s", out)
+	}
+
+	mine := git(t, dir, "rev-parse", "HEAD")
+	out := mustRun(t, dir, sam, "sync")
+	if !strings.Contains(out, "brought in main's V3. Your changes and theirs are both in the files now.\nrender the video again the way this project renders, then `v2 save` and `v2 push`") {
+		t.Fatalf("sync: %s", out)
+	}
+	if read(t, filepath.Join(dir, "src/intro.txt")) != "the owner's intro" || read(t, filepath.Join(dir, "src/ending.txt")) != "my ending" || read(t, filepath.Join(dir, "assets/generated/music.mp3")) != string(music) {
+		t.Fatal("the folder doesn't hold both sides' changes")
+	}
+	if git(t, dir, "rev-parse", "HEAD") != mine || git(t, dir, "tag", "--list") != "v1\nv2\nv3\n" || git(t, dir, "rev-parse", "main") != git(t, owner, "rev-parse", "v3") {
+		t.Fatal("sync made a version or moved HEAD, or main isn't the site's V3")
+	}
+	if out, code := v2(t, dir, sam, "sync"); code != 1 || !strings.Contains(out, "a sync is under way: once the video is rendered again, run `v2 save` and `v2 push` to finish it") {
+		t.Fatalf("sync again: exit %d: %s", code, out)
+	}
+	refused(t, dir, []string{"save", "-m", "both", "--prompt", "combine", "--change", "both"}, "nothing saved: out/final.mp4 is still a video from before `v2 sync` combined main's changes with yours")
+	refused(t, dir, []string{"switch", "main"}, "nothing switched: a sync is under way")
+
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
+	if out := save(t, dir, "-m", "my ending on the new intro", "--change", "both"); !strings.Contains(out, "saved new-intro v2 (") {
+		t.Fatalf("save after rendering: %s", out)
+	}
+	ownerV3 := strings.TrimSpace(git(t, owner, "rev-parse", "v3"))
+	if parents := strings.Fields(git(t, dir, "rev-list", "--parents", "-n1", "refs/v2/branch/new-intro/v2")); len(parents) != 3 || parents[1] != strings.TrimSpace(mine) || parents[2] != ownerV3 {
+		t.Fatalf("new-intro v2's parents are %v; want its v1 and main's V3, %s", parents[1:], ownerV3)
+	}
+	if git(t, dir, "status", "--porcelain", "--untracked-files=all") != "" {
+		t.Fatal("the folder isn't clean after the save")
+	}
+	if log := mustRun(t, dir, sam, "log"); !strings.Contains(log, "    recipe:   A src/intro.txt\n    assets:   + assets/generated/music.mp3, M out/final.mp4\n") {
+		t.Fatalf("log after the sync: %s", log)
+	}
+
+	mustRun(t, dir, sam, "push")
+	for _, v := range site.branchPushes[len(site.branchPushes)-1]["versions"].([]any) {
+		v := v.(map[string]any)
+		if want := map[float64]any{1: 2.0, 2: 3.0}[v["n"].(float64)]; v["base"] != want {
+			t.Fatalf("v%v holds main's V%v, want V%v", v["n"], v["base"], want)
+		}
+	}
+	merged := mergeOnSite(t, site)
+	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V4 (V4 is new-intro v2, merged on v2.video): this folder is on v4 now") {
+		t.Fatalf("the owner's sync: %s", out)
+	}
+	if parents := strings.Fields(git(t, owner, "rev-list", "--parents", "-n1", "v4")); len(parents) != 2 || parents[0] != merged || parents[1] != ownerV3 {
+		t.Fatalf("the merged V4's parents are %v; want only main's V3", parents[1:])
+	}
+	sameFiles(t, "the owner's folder after the merge", snapshot(t, owner), snapshot(t, dir))
+	var info struct {
+		Prompts []string `json:"prompts"`
+	}
+	must(t, json.Unmarshal([]byte(git(t, owner, "show", "v4:.v2/commit.json")), &info))
+	if !slices.Equal(info.Prompts, []string{"end on the product shot", "make it"}) {
+		t.Fatalf("the merged V4's prompts: %q", info.Prompts)
+	}
+
+	// Nothing of Sam's since: sync moves the closed branch's folder to main's newest.
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged as V4, so it's closed. For more work, make a new branch: `v2 branch <name>`\non main now (v4)") {
+		t.Fatalf("sync on the closed branch: %s", out)
+	}
+	if git(t, dir, "rev-parse", "HEAD") != git(t, owner, "rev-parse", "v4") || git(t, dir, "status", "--porcelain", "--untracked-files=all") != "" {
+		t.Fatal("the folder isn't on main's V4")
+	}
+	if out := mustRun(t, dir, sam, "branch"); strings.Contains(out, "new-intro") {
+		t.Fatalf("the closed branch is still listed: %s", out)
+	}
+	releaseReadsMain(t, dir, music)
+}
+
+// releaseReadsMain checks that a release binary reads main in a folder whose branch combined main's
+// V3, which added music, and was merged as V4.
+func releaseReadsMain(t *testing.T, dir string, music []byte) {
+	t.Helper()
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		return
+	}
+	if out, code := runBin(t, old, dir, gitIdentity, "log"); code != 0 || !strings.Contains(out, "my ending on the new intro") || !strings.Contains(out, "new intro") {
+		t.Fatalf("release log: exit %d: %s", code, out)
+	}
+	if out, code := runBin(t, old, dir, gitIdentity, "restore", "v2"); code != 0 || exists(filepath.Join(dir, "src/intro.txt")) || exists(filepath.Join(dir, "assets/generated/music.mp3")) {
+		t.Fatalf("release restore of main's V2: exit %d: %s", code, out)
+	}
+	if out, code := runBin(t, old, dir, gitIdentity, "restore", "v4"); code != 0 || read(t, filepath.Join(dir, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(dir, "src/ending.txt")) != "my ending" {
+		t.Fatalf("release restore of the merged V4: exit %d: %s", code, out)
+	}
+}
+
+// A branch with no versions yet starts again from main's newest, and its first version builds on it.
+func TestSyncMovesABranchWithNoVersions(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "new intro", "--change", "0:00-0:04 new intro")
+	mustRun(t, owner, alice, "push")
+
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "brought in main's V3: new-intro has no versions yet, so it starts from V3 now") {
+		t.Fatalf("sync: %s", out)
+	}
+	sameFiles(t, "the folder after sync", snapshot(t, dir), snapshot(t, owner))
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "already up to date: new-intro holds main's newest version, V3") {
+		t.Fatalf("sync again: %s", out)
+	}
+	put(t, dir, "src/ending.txt", "my ending")
+	if out := save(t, dir, "-m", "my ending", "--change", "new ending"); !strings.Contains(out, "saved new-intro v1 (") {
+		t.Fatalf("save: %s", out)
+	}
+	mustRun(t, dir, sam, "push")
+	last := site.branchPushes[len(site.branchPushes)-1]
+	if readyOf(t, site, 1) == nil || last["versions"].([]any)[0].(map[string]any)["base"] != 3.0 || last["branch"].(map[string]any)["fork"] != 3.0 {
+		t.Fatal("new-intro v1 doesn't start from or hold main's V3, or carries no merge")
+	}
+}
+
+// Sync stops, and names the files, where it can't combine: lines both sides changed are marked for the
+// agent to fix, and save refuses until they are; a media file both changed changes nothing at all.
+func TestSyncStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, owner, "src/edit.txt", "the owner's line")
+	save(t, owner, "-m", "owner's line", "--change", "new line")
+	mustRun(t, owner, alice, "push")
+	put(t, dir, "src/edit.txt", "my line")
+	save(t, dir, "-m", "my line", "--change", "new line")
+
+	put(t, dir, "src/edit.txt", "unsaved")
+	refusedAs(t, dir, sam, []string{"sync"}, "nothing changed: save first (`v2 save ...`), then run `v2 sync` again. Unsaved:\n  M src/edit.txt")
+	put(t, dir, "src/edit.txt", "my line")
+
+	out, code := v2(t, dir, sam, "sync")
+	if code != 1 || !strings.Contains(out, "brought in main's V3, but both sides changed the same lines of src/edit.txt, and git marked them (<<<<<<< yours, >>>>>>> main's). Fix them") {
+		t.Fatalf("sync over a clash: exit %d: %s", code, out)
+	}
+	if !strings.Contains(read(t, filepath.Join(dir, "src/edit.txt")), "<<<<<<<") {
+		t.Fatal("src/edit.txt isn't marked")
+	}
+	if out, code := v2(t, dir, sam, "sync"); code != 1 || !strings.Contains(out, "a sync is under way: once the lines git marked in src/edit.txt are fixed") {
+		t.Fatalf("sync again: exit %d: %s", code, out)
+	}
+	refused(t, dir, []string{"save", "-m", "both", "--prompt", "combine", "--change", "both"}, "nothing saved: src/edit.txt still has the lines git marked")
+	put(t, dir, "src/edit.txt", "the owner's line, then mine")
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := save(t, dir, "-m", "both lines", "--change", "both lines"); !strings.Contains(out, "saved new-intro v2") {
+		t.Fatalf("save after fixing: %s", out)
+	}
+	mustRun(t, dir, sam, "push")
+	if readyOf(t, site, 2) == nil {
+		t.Fatal("new-intro v2 carries no merge")
+	}
+
+	// Media both sides changed: nothing in the folder changes.
+	_, alice2, owner2, sam2, dir2 := branchAndMain(t)
+	writeRandom(t, filepath.Join(owner2, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner2, "-m", "owner's music", "--change", "music")
+	mustRun(t, owner2, alice2, "push")
+	writeRandom(t, filepath.Join(dir2, "assets/generated/music.mp3"), 1<<16)
+	save(t, dir2, "-m", "my music", "--change", "music")
+	before := func() string {
+		return git(t, dir2, "rev-parse", "HEAD") + git(t, dir2, "for-each-ref", "refs/v2/") + git(t, dir2, "status", "--porcelain", "--untracked-files=all")
+	}
+	was, files := before(), snapshot(t, dir2)
+	if out, code := v2(t, dir2, sam2, "sync"); code != 1 || !strings.Contains(out, "nothing changed: assets/generated/music.mp3 changed both in your versions and in main's V3") {
+		t.Fatalf("sync over media both changed: exit %d: %s", code, out)
+	}
+	// Main's V3 came in as main's version; the branch and its files are as they were.
+	if before() != was {
+		t.Fatal("the refusal changed the branch")
+	}
+	sameFiles(t, "the folder after the refusal", snapshot(t, dir2), files)
+}
+
+// When one side deleted a file and the other changed it, sync says which side did which, and save
+// refuses until the file is decided: deleted to drop it, or kept with `v2 sync --keep`.
+func TestSyncAsksAboutAFileOneSideDeleted(t *testing.T) {
+	for _, mainDeletes := range []bool{true, false} {
+		_, alice, owner, sam, dir := branchAndMain(t)
+		deleter, changer := owner, dir
+		said := "main's versions deleted src/edit.txt, and yours changed it"
+		if !mainDeletes {
+			deleter, changer = dir, owner
+			said = "your versions deleted src/edit.txt, and main's changed it"
+		}
+		put(t, owner, "src/intro.txt", "the owner's intro")
+		must(t, os.Remove(filepath.Join(deleter, "src/edit.txt")))
+		put(t, changer, "src/edit.txt", "changed")
+		save(t, owner, "-m", "owner's", "--change", "owner's")
+		mustRun(t, owner, alice, "push")
+		save(t, dir, "-m", "mine", "--change", "mine")
+
+		out, code := v2(t, dir, sam, "sync")
+		if code != 1 || !strings.Contains(out, "brought in main's V3, but "+said+". Ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 sync --keep <file>` to keep it as it is now") {
+			t.Fatalf("sync: exit %d: %s", code, out)
+		}
+		if out, code := v2(t, dir, sam, "sync"); code != 1 || !strings.Contains(out, "a sync is under way: once you decide about what's deleted ("+said) {
+			t.Fatalf("sync again: exit %d: %s", code, out)
+		}
+		ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
+		refused(t, dir, []string{"save", "-m", "both", "--prompt", "combine", "--change", "both"}, "nothing saved: "+said+". Decide first")
+		if out, code := v2(t, dir, sam, "sync", "--keep", "src/intro.txt"); code != 1 || !strings.Contains(out, "src/intro.txt isn't a file in this folder that one side deleted") {
+			t.Fatalf("keep of another file: exit %d: %s", code, out)
+		}
+		if mainDeletes { // kept, named from the folder the command runs in
+			if out := mustRun(t, filepath.Join(dir, "src"), sam, "sync", "--keep", "edit.txt"); !strings.Contains(out, "kept src/edit.txt; a sync is under way: once the video is rendered again") {
+				t.Fatalf("keep: %s", out)
+			}
+		} else { // dropped
+			must(t, os.Remove(filepath.Join(dir, "src/edit.txt")))
+		}
+		save(t, dir, "-m", "both", "--change", "both")
+		v2ref := "refs/v2/branch/new-intro/v2"
+		if got := strings.Contains(git(t, dir, "ls-tree", "-r", "--name-only", v2ref), "src/edit.txt"); got != mainDeletes {
+			t.Fatalf("new-intro v2 holds src/edit.txt: %v, want %v", got, mainDeletes)
+		}
+		if git(t, dir, "show", v2ref+":src/intro.txt") != "the owner's intro" {
+			t.Fatal("new-intro v2 lost the owner's intro")
+		}
+	}
+	_, _, _, sam, dir := branchAndMain(t)
+	if out, code := v2(t, dir, sam, "sync", "--keep", "src/edit.txt"); code != 1 || !strings.Contains(out, "no sync is under way") {
+		t.Fatalf("keep with no sync: exit %d: %s", code, out)
+	}
+}
+
+// A sync under way can be undone, and restore says so instead of calling main's changes unsaved. One
+// stopped after git started merging and before v2 settled its records and the media (here put in that
+// state by hand, as a Ctrl-C would leave it) is finished by running sync again, or undone.
+func TestSyncStoppedHalfwayIsFinishedOrUndone(t *testing.T) {
+	_, alice, owner, sam, dir := branchAndMain(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, alice, "push")
+	put(t, dir, "src/ending.txt", "my ending")
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=red:size=320x240")
+	save(t, dir, "-m", "my ending", "--change", "new ending")
+	files, head := snapshot(t, dir), git(t, dir, "rev-parse", "HEAD")
+	backToV1 := func(label string) {
+		t.Helper()
+		out := mustRun(t, dir, sam, "sync", "--undo")
+		if !strings.Contains(out, "undid the sync: this folder is as it was at new-intro v1, before `v2 sync`") {
+			t.Fatalf("%s: undo: %s", label, out)
+		}
+		sameFiles(t, label, snapshot(t, dir), files)
+		if git(t, dir, "rev-parse", "HEAD") != head || git(t, dir, "status", "--porcelain", "--untracked-files=all") != "" {
+			t.Fatalf("%s: the folder isn't back on new-intro v1", label)
+		}
+	}
+
+	mustRun(t, dir, sam, "sync")
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	refused(t, dir, []string{"restore", "v1"}, "nothing restored: a sync is under way, and main's changes it brought in aren't saved yet. Finish it (run `v2 sync` to see what's left), or run `v2 sync --undo`")
+	backToV1("undo after sync")
+	if out, code := v2(t, dir, sam, "sync", "--undo"); code != 1 || !strings.Contains(out, "no sync is under way, so there is nothing to undo") {
+		t.Fatalf("undo again: exit %d: %s", code, out)
+	}
+
+	// Each state a stop leaves, the music half fetched in all of them: while v2 fetched the media, as git
+	// began merging (its files are marked, but it doesn't yet say it is merging), and after git merged.
+	tmp := filepath.Join(dir, "assets/generated/music.mp3.restore.v2tmp")
+	stops := map[string]func(){
+		"fetching": func() {},
+		"git starting": func() {
+			_ = exec.Command("git", "-C", dir, "merge", "-q", "--no-commit", "--no-ff", "refs/tags/v3").Run()
+			put(t, dir, ".git/MERGE_HEAD", "")
+		},
+		"git merged": func() {
+			_ = exec.Command("git", "-C", dir, "merge", "-q", "--no-commit", "--no-ff", "refs/tags/v3").Run()
+		},
+	}
+	for _, when := range []string{"fetching", "git starting", "git merged"} {
+		stop := func() {
+			put(t, dir, ".git/v2-sync", "refs/tags/v3\nbrought in main's V3")
+			put(t, dir, "assets/generated/music.mp3.restore.v2tmp", "half")
+			stops[when]()
+		}
+		stop()
+		for _, args := range [][]string{{"save", "-m", "x", "--prompt", "x", "--change", "x"}, {"restore", "v1"}} {
+			refused(t, dir, args, "`v2 sync` was stopped before it finished; run `v2 sync` again to finish it")
+		}
+		backToV1("undo after a stop while " + when)
+		stop()
+		if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "brought in main's V3. Your changes and theirs are both in the files now.") {
+			t.Fatalf("sync after a stop while %s: %s", when, out)
+		}
+		if exists(filepath.Join(dir, ".git/v2-sync")) || exists(tmp) || read(t, filepath.Join(dir, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(dir, "src/intro.txt")) != "the owner's intro" {
+			t.Fatalf("sync didn't finish the one stopped while %s", when)
+		}
+		if when != "git merged" {
+			backToV1("undo after sync finished one stopped while " + when)
+		}
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
+	if out := save(t, dir, "-m", "both", "--change", "both"); !strings.Contains(out, "saved new-intro v2") {
+		t.Fatalf("save: %s", out)
+	}
+	v2ref := "refs/v2/branch/new-intro/v2"
+	if !strings.Contains(git(t, dir, "show", v2ref+":.v2/assets.json"), "assets/generated/music.mp3") || git(t, dir, "show", v2ref+":src/ending.txt") != "my ending" {
+		t.Fatal("new-intro v2 doesn't hold both sides")
+	}
+	if git(t, dir, "status", "--porcelain", "--untracked-files=all") != "" {
+		t.Fatal("the folder isn't clean after the save")
+	}
+}
+
+// Two people push one branch. Sam saved his own v2 while Priya pushed hers: his push is refused, and sync
+// brings her v2 in and combines it with his, the way the owner's sync combines main's; his next save
+// is v3 and carries the prompt of the v2 saved here. Priya's folder then moves to v3.
+func TestSyncBringsInNewerVersionsOfTheBranch(t *testing.T) {
+	site, _, _, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+	priya := person(t, site, "Priya")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), priya, "clone", "alice/demo", other)
+	mustRun(t, other, priya, "switch", "new-intro")
+	put(t, other, "src/intro.txt", "priya's intro")
+	save(t, other, "-m", "priya's intro", "--prompt", "a new intro", "--change", "0:00-0:02 intro")
+	mustRun(t, other, priya, "push")
+
+	put(t, dir, "src/ending.txt", "sam's ending")
+	save(t, dir, "-m", "sam's ending", "--prompt", "end on the logo", "--change", "0:03-0:04 ending")
+	refusedAs(t, dir, sam, []string{"push"}, "new-intro has a newer version on v2.video (v2, Priya) that this folder doesn't have. Run `v2 sync`")
+	out := mustRun(t, dir, sam, "sync")
+	if !strings.Contains(out, "brought in new-intro v2 from v2.video. Your changes and theirs are both in the files now.") || !strings.Contains(out, "new-intro v2 here was saved and never pushed: the changes and prompts are in the files too, and the next save is v3") {
+		t.Fatalf("sync: %s", out)
+	}
+	if read(t, filepath.Join(dir, "src/intro.txt")) != "priya's intro" || read(t, filepath.Join(dir, "src/ending.txt")) != "sam's ending" {
+		t.Fatal("the folder doesn't hold both people's changes")
+	}
+	if git(t, dir, "rev-parse", "refs/v2/branch/new-intro/v2") != git(t, other, "rev-parse", "refs/v2/branch/new-intro/v2") {
+		t.Fatal("this folder's new-intro v2 isn't Priya's")
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := save(t, dir, "-m", "both", "--change", "both"); !strings.Contains(out, "saved new-intro v3") {
+		t.Fatalf("save: %s", out)
+	}
+	var info struct {
+		Prompts []string `json:"prompts"`
+	}
+	must(t, json.Unmarshal([]byte(git(t, dir, "show", "refs/v2/branch/new-intro/v3:.v2/commit.json")), &info))
+	if !slices.Equal(info.Prompts, []string{"end on the logo", "make it"}) {
+		t.Fatalf("new-intro v3's prompts: %q", info.Prompts)
+	}
+	mustRun(t, dir, sam, "push")
+	if out := mustRun(t, other, priya, "sync"); !strings.Contains(out, "brought in new-intro v3, by Sam: this folder is on new-intro v3 now") {
+		t.Fatalf("Priya's sync: %s", out)
+	}
+	sameFiles(t, "Priya's folder after sync", snapshot(t, other), snapshot(t, dir))
+	if out := mustRun(t, other, priya, "sync"); !strings.Contains(out, "already up to date: new-intro holds main's newest version, V2") {
+		t.Fatalf("Priya's second sync: %s", out)
+	}
+
+	// Both changed the same line: git marks it, and save waits for it.
+	put(t, other, "src/edit.txt", "priya's edit")
+	save(t, other, "-m", "priya's edit", "--change", "edit")
+	mustRun(t, other, priya, "push")
+	put(t, dir, "src/edit.txt", "sam's other edit")
+	if out, code := v2(t, dir, sam, "sync"); code != 1 || !strings.Contains(out, "both sides changed the same lines of src/edit.txt, and git marked them (<<<<<<< yours, >>>>>>> v2.video's)") {
+		t.Fatalf("sync over a clash: exit %d: %s", code, out)
+	}
+	refused(t, dir, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "nothing saved: src/edit.txt still has the lines git marked")
+}
+
+// Sam saved one more version just as the owner merged his branch: the branch is closed, so push and
+// save are refused, and sync moves the folder to main's merged version with that work still in the
+// files, for a new branch. A folder behind the branch's newest brings it in first.
+func TestSyncOnAClosedBranchKeepsYourWork(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+	put(t, dir, "src/ending.txt", "one more")
+	save(t, dir, "-m", "one more", "--change", "one more")
+	mergeOnSite(t, site)
+
+	closed := "new-intro was merged into main as V3, so it's closed. Run `v2 sync`"
+	refusedAs(t, dir, sam, []string{"push"}, closed)
+	put(t, dir, "src/intro.txt", "unsaved intro")
+	refusedAs(t, dir, sam, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, closed)
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged as V3, so it's closed: this folder is on main's v3 now, with your work since in the files, unsaved. Make a new branch for it: `v2 branch <name>`") {
+		t.Fatalf("sync on the closed branch: %s", out)
+	}
+	mustRun(t, owner, alice, "sync")
+	if git(t, dir, "rev-parse", "HEAD") != git(t, owner, "rev-parse", "v3") || git(t, dir, "rev-parse", "--abbrev-ref", "HEAD") != "main\n" {
+		t.Fatal("the folder isn't on main's V3")
+	}
+	if read(t, filepath.Join(dir, "src/ending.txt")) != "one more" || read(t, filepath.Join(dir, "src/intro.txt")) != "unsaved intro" || read(t, filepath.Join(dir, "src/edit.txt")) != "sam's edit" {
+		t.Fatal("the work since the merged version isn't in the files")
+	}
+	if out := mustRun(t, dir, sam, "branch"); strings.Contains(out, "new-intro") {
+		t.Fatalf("the closed branch is still listed: %s", out)
+	}
+	mustRun(t, dir, sam, "branch", "more")
+	save(t, dir, "-m", "more", "--change", "more")
+	mustRun(t, dir, sam, "push")
+	if last := site.branchPushes[len(site.branchPushes)-1]; last["branch"].(map[string]any)["fork"] != 3.0 || readyOf(t, site, 1) == nil {
+		t.Fatal("the new branch doesn't start from the merged V3, or carries no merge")
+	}
+	if git(t, dir, "show", "refs/v2/branch/more/v1:src/ending.txt") != "one more" {
+		t.Fatal("more v1 doesn't hold the work saved on the closed branch")
+	}
+}
+
+// A closed branch's folder that is behind it, with work of its own, brings the branch's newest in first;
+// that save is allowed though the branch is closed, and the next sync moves the folder to main.
+func TestSyncOnAClosedBranchBehindIt(t *testing.T) {
+	site, _, _, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+	priya := person(t, site, "Priya")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), priya, "clone", "alice/demo", other)
+	mustRun(t, other, priya, "switch", "new-intro")
+	put(t, other, "src/intro.txt", "priya's intro")
+	save(t, other, "-m", "priya's intro", "--change", "intro")
+	mustRun(t, other, priya, "push")
+	mergeOnSite(t, site)
+
+	put(t, dir, "src/ending.txt", "sam's ending")
+	out := mustRun(t, dir, sam, "sync")
+	if !strings.Contains(out, "brought in new-intro v2 from v2.video. Your changes and theirs are both in the files now.") || !strings.Contains(out, "new-intro was merged as V3, so once this is saved, `v2 sync` again moves this folder to main with your work") {
+		t.Fatalf("sync: %s", out)
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := mustRun(t, dir, sam, "save", "-m", "both", "--prompt", "both", "--change", "both"); !strings.Contains(out, "saved new-intro v3") {
+		t.Fatalf("save during the sync on a closed branch: %s", out)
+	}
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's v3 now, with your work since in the files, unsaved") {
+		t.Fatalf("second sync: %s", out)
+	}
+	if read(t, filepath.Join(dir, "src/ending.txt")) != "sam's ending" || read(t, filepath.Join(dir, "src/intro.txt")) != "priya's intro" || git(t, dir, "rev-parse", "--abbrev-ref", "HEAD") != "main\n" {
+		t.Fatal("the folder isn't on main with both people's work")
+	}
+}
+
+// The owner's folder brings in V3, merged from new-intro, and V4, the owner's own from another folder:
+// sync names only V3 as the branch's, and log says which version V3 came from.
+func TestOwnerSyncNamesEachMergedVersion(t *testing.T) {
+	_, alice, owner, _, _, _ := mergedVideo(t)
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), alice, "clone", "alice/demo", other)
+	put(t, other, "src/outro.txt", "the owner's outro")
+	save(t, other, "-m", "outro", "--change", "outro")
+	mustRun(t, other, alice, "push")
+
+	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V3-V4 (V3 is new-intro v2, merged on v2.video): this folder is on v4 now") {
+		t.Fatalf("sync: %s", out)
+	}
+	if log := mustRun(t, owner, alice, "log"); !strings.Contains(log, "my ending, shorter  (from new-intro v2)\n") {
+		t.Fatalf("log doesn't say which version V3 came from:\n%s", log)
+	}
+}

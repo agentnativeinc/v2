@@ -180,7 +180,7 @@ func runBranch(dir string, args []string) error {
 			return fmt.Errorf("nothing made: there is a branch called %s on v2.video already, by %s; `v2 switch %s` works on it, or give yours another name", name, b.By, name)
 		}
 	}
-	if err := refuseCatchup(dir, "made"); err != nil {
+	if err := refuseSync(dir, "made"); err != nil {
 		return err
 	}
 	here, err := newestOn(dir, "refs/tags/")
@@ -281,7 +281,7 @@ func runSwitch(dir, name string) error {
 	case name != "main" && branchConfig(dir, name, "merged") != "":
 		return fmt.Errorf("nothing switched: %s was merged as main's %s, so it's closed. For more work, make a new branch from main: `v2 branch <name>`", name, branchConfig(dir, name, "merged"))
 	}
-	if err := refuseCatchup(dir, "switched"); err != nil {
+	if err := refuseSync(dir, "switched"); err != nil {
 		return err
 	}
 	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
@@ -329,7 +329,7 @@ func switchToSite(dir, name string) error {
 	case !hasRef(dir, "refs/tags/"+tagOf(fork)):
 		return fmt.Errorf("nothing switched: %s starts from main's V%d, which this folder doesn't have yet. Run `v2 sync` on main to bring it in, then switch again", name, fork)
 	}
-	if err := refuseCatchup(dir, "switched"); err != nil {
+	if err := refuseSync(dir, "switched"); err != nil {
 		return err
 	}
 	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
@@ -385,7 +385,7 @@ func runMerge(dir, name string) error {
 	case branchConfig(dir, name, "video") != "":
 		return fmt.Errorf("nothing merged: %s is on v2.video, so it merges there", name)
 	}
-	if err := refuseCatchup(dir, "merged"); err != nil {
+	if err := refuseSync(dir, "merged"); err != nil {
 		return err
 	}
 	refs := branchRefs + name + "/"

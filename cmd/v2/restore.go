@@ -32,7 +32,7 @@ func runRestore(dir, v string) error {
 	if err := refuseMain(dir, "restored"); err != nil {
 		return err
 	}
-	if err := refuseCatchup(dir, "restored"); err != nil {
+	if err := refuseSync(dir, "restored"); err != nil {
 		return err
 	}
 	if err := refuseUnsaved(dir, "restore "+v); err != nil {

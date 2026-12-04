@@ -1,6 +1,6 @@
 package main
 
-// Combining two sides' versions in a catch-up: git combines the code; v2 settles its own records and
+// Combining two sides' versions in a sync: git combines the code; v2 settles its own records and
 // the media.
 
 import (
@@ -21,7 +21,7 @@ import (
 // combine starts git's merge of the versions at tipRef, settles v2's records and the media, and says
 // what is left to do. said is what it brought in ("brought in V3 from v2.video's versions"), theirs
 // names those versions ("v2.video's V3"), owner the side they're from in git's marks; start is HEAD
-// before the catch-up, so a refusal can undo what it did.
+// before the sync, so a refusal can undo what it did.
 func combine(dir, start, tipRef, said, theirs, owner string) error {
 	undo := func(err error) error {
 		if _, e := gitx.Run(dir, "reset", "-q", "--soft", start); e != nil {
@@ -46,7 +46,7 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 		return undo(err)
 	}
 	// Media is fetched first, so nothing in the folder changes if an object is missing or corrupt.
-	fetched, err := fetchMedia(dir, "catch up", sides[1], settled)
+	fetched, err := fetchMedia(dir, "sync", sides[1], settled)
 	defer removeTemps(fetched)
 	if err != nil {
 		_ = os.Remove(mark)
@@ -82,14 +82,14 @@ func mediaSides(dir, theirs string) ([3]map[string]asset, map[string]asset, []st
 	return sides, settled, both, nil
 }
 
-// halfway is the file that says a catch-up's git merge started and v2's records and media aren't
-// settled yet. It holds the owner's version being brought in, then what the catch-up says it brought
-// in. A run stopped before it is removed is finished by `v2 catchup`.
+// halfway is the file that says a sync's git merge started and v2's records and media aren't
+// settled yet. It holds the owner's version being brought in, then what the sync says it brought
+// in. A run stopped before it is removed is finished by `v2 sync`.
 func halfway(dir string) (string, error) {
-	return gitPath(dir, "v2-catchup")
+	return gitPath(dir, "v2-sync")
 }
 
-// stopped says which owner's version a catch-up stopped halfway was bringing in, and what it said it
+// stopped says which version a sync stopped halfway was bringing in, and what it said it
 // brought in, or "" when none was stopped. Git may not have got as far as saying it is merging.
 func stopped(dir string) (string, string) {
 	mark, err := halfway(dir)
@@ -101,8 +101,8 @@ func stopped(dir string) (string, string) {
 	return tip, said
 }
 
-// resume finishes a catch-up that was stopped after git started merging, and says it did. One stopped
-// while git was starting its merge is undone, so the catch-up starts again.
+// resume finishes a sync that was stopped after git started merging, and says it did. One stopped
+// while git was starting its merge is undone, so the sync starts again.
 func resume(dir, owner string) (bool, error) {
 	tip, said := stopped(dir)
 	switch {
@@ -121,8 +121,8 @@ func unmerged(dir string) bool {
 	return out != ""
 }
 
-// abandon puts the folder back on HEAD after a catch-up stopped before git said it was merging, so v2
-// had placed no media yet, only maybe fetched some into temporary files. The folder had nothing unsaved when the catch-up started, so every change
+// abandon puts the folder back on HEAD after a sync stopped before git said it was merging, so v2
+// had placed no media yet, only maybe fetched some into temporary files. The folder had nothing unsaved when the sync started, so every change
 // in it came from the merge: files go back to HEAD's, and files only the owner's version at tip has go.
 func abandon(dir, tip string) error {
 	added, err := gitx.Run(dir, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", tip)
@@ -150,7 +150,7 @@ func abandon(dir, tip string) error {
 	return undoOwn(dir)
 }
 
-// dropTemps removes the temporary files a stopped catch-up left while fetching media for these paths.
+// dropTemps removes the temporary files a stopped sync left while fetching media for these paths.
 func dropTemps(dir string, media ...map[string]asset) {
 	for _, m := range media {
 		for p := range m {
@@ -161,8 +161,8 @@ func dropTemps(dir string, media ...map[string]asset) {
 	}
 }
 
-// settle settles v2's records and the media of the catch-up git is merging, and says what is left to do.
-// Run again, it does the same: a catch-up stopped before it was done is finished this way. fetched is
+// settle settles v2's records and the media of the sync git is merging, and says what is left to do.
+// Run again, it does the same: a sync stopped before it was done is finished this way. fetched is
 // the media already fetched into temporary files, or nil to fetch it.
 func settle(dir, owner, said string, fetched map[string]string) error {
 	sides, settled, _, err := mediaSides(dir, "MERGE_HEAD")
@@ -171,7 +171,7 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	}
 	if fetched == nil {
 		dropTemps(dir, sides[0], sides[1], sides[2], settled)
-		fetched, err = fetchMedia(dir, "finish the catch-up", sides[1], settled)
+		fetched, err = fetchMedia(dir, "finish the sync", sides[1], settled)
 		defer removeTemps(fetched)
 		if err != nil {
 			return err
@@ -206,7 +206,7 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	placed := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("catch up stopped halfway at %s: %w; run `v2 catchup` again to finish it", path, err)
+			return fmt.Errorf("sync stopped halfway at %s: %w; run `v2 sync` again to finish it", path, err)
 		}
 		placed[path] = settled[path].Sha256
 	}
@@ -309,15 +309,15 @@ func changedSince(dir, base, rev, render string) (bool, error) {
 	return slices.ContainsFunc(assetChanges(was, now), func(line string) bool { return line[2:] != render }), nil
 }
 
-// refuseStopped refuses a save after a catch-up stopped before it settled v2's records and the media.
+// refuseStopped refuses a save after a sync stopped before it settled v2's records and the media.
 func refuseStopped(dir string) error {
 	if _, said := stopped(dir); said != "" || (unmerged(dir) && !merging(dir)) {
-		return refuseCatchup(dir, "saved")
+		return refuseSync(dir, "saved")
 	}
 	return nil
 }
 
-// refuseUnfinished refuses a save during a catch-up that isn't finished: one stopped, a file that still
+// refuseUnfinished refuses a save during a sync that isn't finished: one stopped, a file that still
 // has the lines git marked, or both sides' changes combined and the render still one side's old one.
 func refuseUnfinished(dir, render string, assets map[string]asset) error {
 	if err := refuseStopped(dir); err != nil {
@@ -326,7 +326,7 @@ func refuseUnfinished(dir, render string, assets map[string]asset) error {
 	if !merging(dir) {
 		return nil
 	}
-	marked, deleted := clashes(dir, "the owner")
+	marked, deleted := clashes(dir, sideOf(dir))
 	for _, p := range marked {
 		if b, _ := os.ReadFile(filepath.Join(dir, p)); bytes.HasPrefix(b, []byte("<<<<<<< ")) || bytes.Contains(b, []byte("\n<<<<<<< ")) {
 			return fmt.Errorf("nothing saved: %s still has the lines git marked (<<<<<<<, =======, >>>>>>>). Fix them, keeping both changes where you can, then save", p)
@@ -349,19 +349,19 @@ func refuseUnfinished(dir, render string, assets map[string]asset) error {
 			return err
 		}
 		if now != "" && now == was[render].Sha256 {
-			return fmt.Errorf("nothing saved: %s is still a video from before `v2 catchup` combined %s with yours; render the video again, then save", render, broughtIn(dir))
+			return fmt.Errorf("nothing saved: %s is still a video from before `v2 sync` combined %s with yours; render the video again, then save", render, broughtIn(dir))
 		}
 	}
 	return nil
 }
 
-// merging says whether a catch-up is under way: git is merging, and the next save finishes it.
+// merging says whether a sync is under way: git is merging, and the next save finishes it.
 func merging(dir string) bool {
 	_, err := gitx.Run(dir, "rev-parse", "-q", "--verify", "MERGE_HEAD")
 	return err == nil
 }
 
-// underway says what is left of a catch-up that is under way.
+// underway says what is left of a sync that is under way.
 func underway(dir, owner string) error {
 	marked, deleted := clashes(dir, owner)
 	var left []string
@@ -372,36 +372,36 @@ func underway(dir, owner string) error {
 		left = append(left, "you decide about what's deleted ("+sayDeleted(deleted)+"; "+keepOrDrop+")")
 	}
 	left = append(left, "the video is rendered again")
-	return fmt.Errorf("a catch-up is under way: once %s, run `v2 save` and `v2 push` to finish it. %s", strings.Join(left, ", and "), undoIt)
+	return fmt.Errorf("a sync is under way: once %s, run `v2 save` and `v2 push` to finish it. %s", strings.Join(left, ", and "), undoIt)
 }
 
-// broughtIn names what a catch-up under way brought in: the owner's changes, or, in a catch-up over the
-// folder's own unpushed work (catchupOwn), the newer versions on v2.video.
+// broughtIn names what a sync under way brought in: main's changes into a branch, or, in a sync over
+// the folder's own unpushed work (combineOwn), the newer versions on v2.video.
 func broughtIn(dir string) string {
 	if readOwn(dir) == nil {
-		return "the owner's changes"
+		return "main's changes"
 	}
 	return "v2.video's newer versions"
 }
 
-// undoIt says how to go back to before a catch-up.
-const undoIt = "To go back to before it instead, run `v2 catchup --undo`"
+// undoIt says how to go back to before a sync.
+const undoIt = "To go back to before it instead, run `v2 sync --undo`"
 
-// refuseCatchup refuses a command that would lose a catch-up under way. done says what isn't done.
-func refuseCatchup(dir, done string) error {
+// refuseSync refuses a command that would lose a sync under way. done says what isn't done.
+func refuseSync(dir, done string) error {
 	_, said := stopped(dir)
 	switch {
 	case said != "" || (unmerged(dir) && !merging(dir)):
-		return fmt.Errorf("nothing %s: `v2 catchup` was stopped before it finished; run `v2 catchup` again to finish it. %s", done, undoIt)
+		return fmt.Errorf("nothing %s: `v2 sync` was stopped before it finished; run `v2 sync` again to finish it. %s", done, undoIt)
 	case merging(dir):
-		return fmt.Errorf("nothing %s: a catch-up is under way, and %s it brought in aren't saved yet. Finish it (run `v2 catchup` to see what's left), or run `v2 catchup --undo` to go back to before it", done, broughtIn(dir))
+		return fmt.Errorf("nothing %s: a sync is under way, and %s it brought in aren't saved yet. Finish it (run `v2 sync` to see what's left), or run `v2 sync --undo` to go back to before it", done, broughtIn(dir))
 	}
 	return nil
 }
 
-// undoCatchup takes the folder back to its newest version, as it was before a catch-up that is under
+// undoSync takes the folder back to its newest version, as it was before a sync that is under
 // way or was stopped: git's merge is undone, and every media file either side names is put back.
-func undoCatchup(dir string) error {
+func undoSync(dir string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
@@ -409,7 +409,7 @@ func undoCatchup(dir string) error {
 	if !merging(dir) {
 		tip, said := stopped(dir)
 		if said == "" {
-			return errors.New("nothing changed: no catch-up is under way, so there is nothing to undo")
+			return errors.New("nothing changed: no sync is under way, so there is nothing to undo")
 		}
 		if err := abandon(dir, tip); err != nil {
 			return err
@@ -429,7 +429,7 @@ func undoCatchup(dir string) error {
 		}
 	}
 	dropTemps(dir, sides[0], sides[1], sides[2], settled)
-	fetched, err := fetchMedia(dir, "undo the catch-up", current, ours)
+	fetched, err := fetchMedia(dir, "undo the sync", current, ours)
 	defer removeTemps(fetched)
 	if err != nil {
 		return err
@@ -460,16 +460,16 @@ func undoCatchup(dir string) error {
 }
 
 func undone(dir string) error {
-	here, err := newestHere(dir)
+	here, err := newestOn(dir, versionRefs(dir))
 	if err != nil {
 		return err
 	}
-	fmt.Printf("undid the catch-up: this folder is as it was at v%d, before `v2 catchup`\n", here)
+	fmt.Printf("undid the sync: this folder is as it was at %s, before `v2 sync`\n", versionName(currentBranch(dir), tagOf(here)))
 	return nil
 }
 
 // keepOrDrop says how to decide about a file one side deleted and the other changed.
-const keepOrDrop = "ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 catchup --keep <file>` to keep it as it is now"
+const keepOrDrop = "ask the user whether to keep each file one side deleted, then delete the file to drop it, or run `v2 sync --keep <file>` to keep it as it is now"
 
 // clashes lists the files git couldn't combine. marked are those whose lines both sides changed;
 // deleted maps each file one side deleted and the other changed to which did which. A deleted file
@@ -523,7 +523,7 @@ func onDisk(path string) bool {
 	return err == nil
 }
 
-// keepFiles keeps files one side deleted and the other changed in a catch-up under way, as they are
+// keepFiles keeps files one side deleted and the other changed in a sync under way, as they are
 // in the folder now.
 func keepFiles(dir string, paths []string) error {
 	root, err := findProject(dir)
@@ -531,12 +531,12 @@ func keepFiles(dir string, paths []string) error {
 		return err
 	}
 	if !merging(root) {
-		if err := refuseCatchup(root, "kept"); err != nil {
+		if err := refuseSync(root, "kept"); err != nil {
 			return err
 		}
-		return errors.New("nothing changed: no catch-up is under way, so there is nothing to keep")
+		return errors.New("nothing changed: no sync is under way, so there is nothing to keep")
 	}
-	_, deleted := clashes(root, "the owner")
+	_, deleted := clashes(root, sideOf(root))
 	for i, p := range paths {
 		// A path is from the folder the command runs in, like any other.
 		abs, err := filepath.Abs(filepath.Join(dir, p))
@@ -553,7 +553,7 @@ func keepFiles(dir string, paths []string) error {
 	if _, err := gitx.Run(root, append([]string{"add", "--"}, paths...)...); err != nil {
 		return err
 	}
-	fmt.Printf("kept %s; %s\n", strings.Join(paths, ", "), underway(root, "the owner"))
+	fmt.Printf("kept %s; %s\n", strings.Join(paths, ", "), underway(root, sideOf(root)))
 	return nil
 }
 
