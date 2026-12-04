@@ -355,10 +355,8 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 		fmt.Printf("%s: nothing to render or save\n", said)
 		return nil
 	}
-	how := "render the video again"
-	if info.Assemble != "" {
-		how += " (`" + info.Assemble + "`)"
-	}
+	// The command isn't printed: the newest version's commit.json may be a collaborator's, merged in.
+	how := "render the video again the way this project renders"
 	marked, deleted := clashes(dir, owner)
 	var todo, fix []string
 	if len(marked) > 0 {

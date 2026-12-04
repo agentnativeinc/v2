@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
+	"golang.org/x/text/unicode/norm"
 )
 
 func runTake(dir string, args []string) error {
@@ -131,6 +133,12 @@ func review(dir string, l login, videoID string, here int, line siteLine) error 
 	fmt.Printf("\nfiles it changes, compared with this folder's %s:\n", tagOf(here))
 	for _, f := range changed.files {
 		fmt.Printf("  %s\n", f)
+	}
+	if changed.assemble != "" {
+		fmt.Printf("\nthe command that renders the video changes, and the agent runs it:\n  %s\n", changed.assemble)
+	}
+	if changed.locks != "" {
+		fmt.Printf("\npackages the lockfiles change (installing fetches these and runs their install scripts):\n%s", changed.locks)
 	}
 	if len(changed.risky) > 0 {
 		fmt.Printf("\nwhat changes inside the files that can run commands:\n%s", changed.riskyDiff)
@@ -335,7 +343,25 @@ func behindLine(dir string, line siteLine, base, here int) error {
 // marked, the risky ones' pathspecs, those of them stored as binaries, and what changed inside them.
 type changes struct {
 	files, risky, binary []string
-	riskyDiff            string
+	riskyDiff, locks     string
+	// assemble is the render command's change, "" when it doesn't change.
+	assemble string
+}
+
+// addRisky notes the file at p that can run commands: refused when it's stored as a binary, summed up
+// when it's a lockfile, and otherwise diffed.
+func (ch *changes) addRisky(dir, from, rev, p string, media, link bool) {
+	if media {
+		ch.binary = append(ch.binary, p)
+		return
+	}
+	if slices.Contains(lockNames, folded(path.Base(p))) && !link {
+		if summary, ok := lockSummary(dir, from, rev, p); ok {
+			ch.locks += p + ":\n" + summary
+			return
+		}
+	}
+	ch.risky = append(ch.risky, ":(literal)"+p)
 }
 
 // changedFiles lists what rev changes since from, code and media, with the files that can run commands
@@ -371,6 +397,9 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		return changes{}, err
 	}
 	files = append(files, assetChanges(was, now)...)
+	if ch.assemble, err = assembleChange(dir, from, rev); err != nil {
+		return changes{}, err
+	}
 	if len(files) == 0 {
 		ch.files = []string{"(none)"}
 		return ch, nil
@@ -387,11 +416,8 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		}
 		if how != "" {
 			ch.files = append(ch.files, f+"   <- "+how)
-			if _, media := now[p]; media {
-				ch.binary = append(ch.binary, p)
-			} else {
-				ch.risky = append(ch.risky, ":(literal)"+p)
-			}
+			_, media := now[p]
+			ch.addRisky(dir, from, rev, p, media, links[p])
 		} else {
 			rest = append(rest, f)
 		}
@@ -406,54 +432,74 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	return ch, nil
 }
 
+// assembleChange says how rev's commit.json changes the command that renders the video since from, as
+// "old" -> "new", or "" when it doesn't. A collaborator's save can set it with --assemble, and a merge
+// keeps it, so the review shows it like a file that can run commands.
+func assembleChange(dir, from, rev string) (string, error) {
+	was, err := commitAt(dir, from)
+	if err != nil {
+		return "", err
+	}
+	now, err := commitAt(dir, rev)
+	if err != nil || was.Assemble == now.Assemble {
+		return "", err
+	}
+	return fmt.Sprintf("%q -> %q", was.Assemble, now.Assemble), nil
+}
+
 // The files that can run commands on this computer when an agent, editor or package manager opens the
-// folder, and what each does. The site marks the same ones.
+// folder, and what each does. The site marks the same ones, with the same test cases.
 var (
-	// Settings folders and files, at any depth: their hooks, servers and tasks run commands.
-	settingsNames = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc", ".gemini"}
+	// Settings folders and files, at any depth: their hooks, servers, tasks and containers run commands.
+	settingsNames = []string{".claude", ".mcp.json", ".codex", ".cursor", ".vscode", ".zed", ".idea", ".envrc", ".gemini", ".grok", ".agents", ".claude-plugin", ".env", ".devcontainer", ".devcontainer.json"}
+	// Under .github at the top: Copilot's skills, agents, hooks, settings and servers.
+	githubNames = []string{"skills", "agents", "hooks", "copilot", "mcp.json"}
 	// Instructions an agent follows, at any depth.
-	agentNames = []string{"agents.md", "agent.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".windsurfrules"}
+	agentNames = []string{"agents.md", "agents.override.md", "agent.md", "claude.md", "claude.local.md", "gemini.md", ".cursorrules", ".windsurfrules"}
 	// Package managers' files, at any depth: installing runs what they say.
-	packageNames = []string{"package.json", ".npmrc", ".yarnrc.yml", "bunfig.toml"}
+	packageNames = []string{"package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", ".pnpmfile.cjs", "pnpm-workspace.yaml"}
+	// Lockfiles, at any depth: installing fetches the packages they pin and runs their install scripts.
+	lockNames = []string{"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"}
+	// mise's settings, at any depth: its hooks run when a shell enters the folder.
+	shellNames = []string{"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"}
 )
 
 // runsHow says how the file at p can run commands on this computer without anyone choosing to run it,
-// or "" when it can't. Names match the way the Mac's disk matches them, in any case: .Claude and .claude
-// are one folder, and so are .vſcode and .vscode.
+// or "" when it can't. Names are compared folded, so .Claude, .vſcode and bunﬁg.toml match.
 func runsHow(p string) string {
 	parts := strings.Split(folded(p), "/")
 	name := parts[len(parts)-1]
 	in := func(names []string) func(string) bool {
-		return func(part string) bool {
-			return slices.ContainsFunc(names, func(n string) bool { return part == folded(n) })
-		}
+		return func(part string) bool { return slices.Contains(names, part) }
+	}
+	under := func(dirs ...string) bool {
+		return len(parts) > len(dirs) && slices.Equal(parts[:len(dirs)], dirs)
 	}
 	switch {
-	case slices.ContainsFunc(parts, in(settingsNames)):
+	case slices.ContainsFunc(parts, in(settingsNames)), len(parts) > 1 && parts[0] == ".github" && in(githubNames)(parts[1]):
 		return "can run commands on this computer when an agent or editor opens the folder"
-	case in(agentNames)(name) || len(parts) == 2 && parts[0] == folded(".github") && name == folded("copilot-instructions.md"),
-		len(parts) == 3 && parts[0] == folded(".github") && parts[1] == folded("instructions") && strings.HasSuffix(name, folded(".instructions.md")):
+	case in(agentNames)(name) || len(parts) == 2 && under(".github") && name == "copilot-instructions.md",
+		len(parts) == 3 && under(".github", "instructions") && strings.HasSuffix(name, ".instructions.md"):
 		return "instructions an agent working here follows, which can tell it to run commands"
-	case in(packageNames)(name):
+	case in(packageNames)(name) || under(".yarn", "releases") || under(".yarn", "plugins"):
 		return "installing its packages can run commands on this computer"
-	case name == folded(".gitattributes"):
+	case in(lockNames)(name):
+		return "installing its packages fetches what it pins and runs their install scripts"
+	case in(shellNames)(name):
+		return "can run commands on this computer when a shell enters the folder"
+	case name == ".gitattributes":
 		return "tells git how to show and change files, which can hide what changed or run commands"
-	case folded(p) == folded(configFile):
+	case parts[0] == ".v2" && len(parts) == 2 && name == "config.json":
 		return "holds the command that renders the video, which the agent runs"
 	}
 	return ""
 }
 
-// folded is s with each letter as the smallest of the letters that match it in any case, so names that
-// differ only in case, like .Claude and .claude, or s and ſ, fold to the same string.
+// folded is s as names are compared: NFKC-normalized, then each letter lowercased on its own. NFKC
+// makes ﬁ fi, ﬆ st, ſ s and fullwidth letters plain, so every name the Mac's disk opens as one of the
+// list folds to it (and a few it doesn't, which only flags more). The site folds the same way.
 func folded(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, s)
+	return strings.Map(unicode.ToLower, norm.NFKC.String(s))
 }
 
 // mergeRetryWait is how long take waits before asking once more for a merge the site is still checking.
