@@ -37,5 +37,6 @@ Each feature file starts with an H1 and one paragraph on what the user sees, the
 - [Push and clone](./push-and-clone.md): sign in, upload versions, and download them again. Needs a non-production backend.
 - [Folders on v2.video](./folders.md): list the account's folders, file the pushed video in one by name, take it out, or push into one. Needs a non-production backend.
 - [People and review](./people.md): add collaborators and clients, send versions for review, list and remove people, and read others' comments. Needs a backend with the feature.
+- [Branches](./branches.md): `v2 branch`, `switch`, `sync`, `propose` and `merge` (review, then `--yes`), offline and with a collaborator on a backend, and a release binary on a video with branches.
 
 Not mapped yet: `v2 import`, `v2 diff` (the browser page), `v2 publish`/`unpublish`, `v2 update`.
