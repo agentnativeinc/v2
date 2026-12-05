@@ -96,8 +96,8 @@ func mergeOnSite(dir, name string) error {
 	switch {
 	case b.Ready == nil:
 		return fmt.Errorf("nothing merged: %s's newest version was pushed by a v2 that can't prepare a merge. Someone on it needs to update v2 (`v2 update`) and push again", name)
-	case b.Ready.Bad != nil && b.Ready.Bad != false && b.Ready.Bad != "":
-		return fmt.Errorf("nothing merged: v2.video couldn't check the merge pushed with %s's newest version (%v). Someone on it needs to push again", name, b.Ready.Bad)
+	case b.Ready.Check != nil && b.Ready.Check.State == "bad":
+		return fmt.Errorf("nothing merged: v2.video couldn't check the merge pushed with %s's newest version (%s). Someone on it needs to push again", name, b.Ready.Check.Why)
 	}
 
 	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
@@ -209,12 +209,19 @@ func mergeReviewed(dir string, c *cloner, b siteBranch, reviewed string) error {
 		return fmt.Errorf("nothing merged: merging moves this folder to the merged version, and it has %d unsaved change(s):\n  %s\nSave and push them, or undo them, then run `v2 merge %s` again", len(dirty), strings.Join(dirty, "\n  "), b.Name)
 	}
 	args := c.l.authed(map[string]any{"videoId": c.videoID, "branch": b.Name, "commit": b.Ready.Commit})
-	var out struct{ N whole }
+	var out struct {
+		N        whole
+		Checking bool
+	}
 	err = c.l.call("mutation", "cli:merge", args, &out)
 	// Right after a push, the site may still be checking the merge it sent.
-	if err != nil && strings.Contains(err.Error(), "v2.video is still checking") {
+	if err == nil && out.Checking {
 		time.Sleep(mergeRetryWait)
+		out.Checking = false
 		err = c.l.call("mutation", "cli:merge", args, &out)
+	}
+	if err == nil && out.Checking {
+		err = fmt.Errorf("v2.video is still checking %s's newest version. Try again in a moment; if this stays, someone on it needs to push again", b.Name)
 	}
 	if err != nil {
 		return fmt.Errorf("nothing merged: %w\nReview it again with `v2 merge %s`, show the user, and wait for their yes", err, b.Name)

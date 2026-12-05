@@ -33,8 +33,14 @@ type readyVersion struct {
 	// site can show what the merge changes, and check it is the newest version's files and nothing else.
 	Proof       string `json:"proof,omitempty"`
 	ParentProof string `json:"parentProof,omitempty"`
-	// Bad is set by cli:branch when the site couldn't check the bundle against the commit.
-	Bad any `json:"bad,omitempty"`
+	// Check is cli:branch's verdict on the bundle against the commit: "pending", "ok" or "bad" (Why).
+	Check *readyCheck `json:"check,omitempty"`
+}
+
+// readyCheck is the site's check of a branch's merge.
+type readyCheck struct {
+	State string `json:"state"`
+	Why   string `json:"why"`
 }
 
 // addReady sets, on a branch's versions, the newest of main's versions each one holds (Base), and on

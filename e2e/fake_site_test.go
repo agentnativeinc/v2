@@ -79,7 +79,7 @@ type fakeSite struct {
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
 	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
-	checking   int               // refuse this many cli:merge calls the way the site does while it checks a merge just pushed
+	checking   int               // answer this many cli:merge calls with checking, as the site does while it checks a merge just pushed
 	owner      bool              // cli:clone answers the owner from the pushes and merges so far, not from project
 	gone       map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
 	// People: who each login token is (by its hash), the name the next login gets, and who was added to
@@ -689,7 +689,14 @@ func (f *fakeSite) branchView(b *fakeBranch) map[string]any {
 	view := b.summary()
 	newest := b.versions[len(b.versions)-1]
 	view["base"] = newest["base"]
-	view["ready"] = newest["ready"]
+	view["ready"] = nil
+	if ready, ok := newest["ready"].(map[string]any); ok {
+		check, ok := ready["check"]
+		if !ok {
+			check = map[string]any{"state": "ok", "parent": f.head()["commit"]}
+		}
+		view["ready"] = map[string]any{"commit": ready["commit"], "bundle": ready["bundle"], "check": check}
+	}
 	versions := cloneShaped(b.versions)
 	for i, v := range versions {
 		v["by"] = b.byOf[i]
@@ -803,7 +810,7 @@ func (f *fakeSite) merge(b *fakeBranch, commit string) (map[string]any, string) 
 		return nil, b.name + " isn't proposed yet. Ask for a merge first: `v2 propose` on that branch."
 	case f.checking > 0:
 		f.checking--
-		return nil, "v2.video is still checking " + b.name + "'s newest version. Try again in a moment; if this stays, someone on it needs to push again."
+		return map[string]any{"checking": true}, ""
 	case ready == nil:
 		return nil, b.name + "'s newest version was pushed by a v2 that can't prepare a merge. Someone on it needs to update v2 and push again."
 	case commit != ready["commit"]:

@@ -445,7 +445,7 @@ func TestMergeWaitsForTheSiteToCheckTheMerge(t *testing.T) {
 
 func TestMergeRefusesAMergeTheSiteCouldntCheck(t *testing.T) {
 	site, alice, owner, _, _ := proposed(t)
-	lastOf(site.branch("new-intro").versions)["ready"].(map[string]any)["bad"] = "its bundle isn't the commit it names"
+	lastOf(site.branch("new-intro").versions)["ready"].(map[string]any)["check"] = map[string]any{"state": "bad", "why": "its bundle isn't the commit it names"}
 	before := ownerState(t, owner)
 	refusedAs(t, owner, alice, []string{"merge", "new-intro"}, "nothing merged: v2.video couldn't check the merge pushed with new-intro's newest version (its bundle isn't the commit it names). Someone on it needs to push again")
 	if len(site.merges) != 0 || len(site.argsOf["cli:merge"]) != 0 || ownerState(t, owner) != before {
