@@ -152,6 +152,11 @@ func (b pushBuild) addBranch(l login, videoID string, fork int, payload []pushVe
 	if err != nil {
 		return err
 	}
+	// A branch on v2.video builds on main's version there that it started from, so that version has to
+	// be on the site, and only the video's owner sends main's versions.
+	if fork > int(head.N) {
+		return fmt.Errorf("nothing pushed: %s starts from main's V%d, which isn't on v2.video yet. Run `v2 switch main` and `v2 push` to send it, then switch back and push %s again", b.branch, fork, b.branch)
+	}
 	if err := b.addReady(head, fork, payload); err != nil {
 		return err
 	}

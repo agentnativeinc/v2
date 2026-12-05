@@ -318,3 +318,27 @@ func TestEachBranchHasItsOwnComments(t *testing.T) {
 		t.Fatalf("comments on main: %s", out)
 	}
 }
+
+// A branch starts from main's newest version in this folder, and the site's branches build on main's
+// versions there. Pushing a branch made from a main version that was never pushed says so, instead of
+// letting the site refuse a version it doesn't know.
+func TestPushRefusesABranchFromAMainVersionNotOnTheSite(t *testing.T) {
+	site, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	put(t, owner, "src/edit.txt", "third")
+	save(t, owner, "-m", "third", "--change", "third")
+	mustRun(t, owner, alice, "branch", "music")
+	put(t, owner, "src/music.txt", "drums")
+	save(t, owner, "-m", "drums", "--change", "music")
+
+	refusedAs(t, owner, alice, []string{"push"}, "nothing pushed: music starts from main's V3, which isn't on v2.video yet. Run `v2 switch main` and `v2 push`")
+	if len(site.branchPushes) != 0 {
+		t.Fatal("the refused push sent the branch")
+	}
+	mustRun(t, owner, alice, "switch", "main")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, owner, alice, "switch", "music")
+	if out := mustRun(t, owner, alice, "push"); !strings.Contains(out, "pushed music v1") {
+		t.Fatalf("push once main's V3 is on the site: %s", out)
+	}
+}

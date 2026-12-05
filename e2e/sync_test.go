@@ -488,3 +488,28 @@ func TestOwnerSyncNamesEachMergedVersion(t *testing.T) {
 		t.Fatalf("log doesn't say which version V3 came from:\n%s", log)
 	}
 }
+
+// A collaborator can't save on main, so a sync that would combine main's newer version with the
+// unsaved work here refuses and says to put that work on a branch, where saving it works. Without the
+// refusal the combine could only be undone.
+func TestSyncRefusesACollaboratorsUnsavedWorkOnMain(t *testing.T) {
+	_, alice, owner, sam, dir := sharedVideo(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, alice, "push")
+
+	put(t, dir, "src/ending.txt", "my ending")
+	refusedAs(t, dir, sam, []string{"sync"}, "nothing changed:", "only its owner saves on main", "`v2 branch <name>`")
+	if git(t, dir, "tag", "--list") != "v1\nv2\n" || read(t, filepath.Join(dir, "src/ending.txt")) != "my ending" {
+		t.Fatal("the refused sync brought a version in, or lost the unsaved work")
+	}
+
+	mustRun(t, dir, sam, "branch", "mine")
+	save(t, dir, "-m", "my ending", "--change", "ending")
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "brought in main's V3") {
+		t.Fatalf("sync on the branch: %s", out)
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
+	save(t, dir, "-m", "my ending on the new intro", "--change", "both")
+	mustRun(t, dir, sam, "push")
+}
