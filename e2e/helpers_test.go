@@ -90,7 +90,8 @@ func restore(t *testing.T, dir, v string) string {
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)
+	// Detached gc or maintenance would write into dir after the test removes it, as v2's own git (gitx) never does.
+	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"}, args...)
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %s", args, out)
