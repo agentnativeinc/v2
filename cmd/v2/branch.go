@@ -164,7 +164,8 @@ func newestOn(dir, refs string) (int, error) {
 	return numbers[len(numbers)-1], nil
 }
 
-// runBranch lists the branches, or makes branch args[0] from main and moves the folder onto it.
+// runBranch lists the branches, or makes branch args[0] from main and moves the folder onto it: from
+// main's version args[1] when it's given, or else main's newest.
 func runBranch(dir string, args []string) error {
 	dir, err := startBranches(dir)
 	if err != nil {
@@ -174,7 +175,8 @@ func runBranch(dir string, args []string) error {
 		return listBranches(dir)
 	}
 	name := args[0]
-	if err := refuseVersionName(name, "made"); err != nil {
+	from, err := startVersion(args)
+	if err != nil {
 		return err
 	}
 	switch {
@@ -201,16 +203,70 @@ func runBranch(dir string, args []string) error {
 		return err
 	}
 	if here == 0 {
-		return errors.New("nothing made: a branch starts from main's newest version, and main has none yet; `v2 save` one first")
+		return errors.New("nothing made: a branch starts from one of main's versions, and main has none yet; `v2 save` one first")
 	}
-	// Unsaved changes stay in the folder and come along.
-	if _, err := gitx.Run(dir, "switch", "-q", "-c", name); err != nil {
+	if from == 0 || from == here {
+		// Unsaved changes stay in the folder and come along.
+		if _, err := gitx.Run(dir, "switch", "-q", "-c", name); err != nil {
+			return err
+		}
+		return madeBranch(dir, name, here, here)
+	}
+	if from > here || !hasRef(dir, "refs/tags/"+tagOf(from)) {
+		if gitx.Config(dir, "v2.video") != "" {
+			return fmt.Errorf("nothing made: this folder has main's versions up to V%d, not V%d. If V%d is on v2.video, `v2 sync` on main brings it in; then run `v2 branch %s v%d` again", here, from, from, name, from)
+		}
+		return fmt.Errorf("nothing made: main has no V%d; its versions here go up to V%d", from, here)
+	}
+	// Unsaved changes were made on main's newest, so they can't come along to an older version: the
+	// folder would lose them, or mix them into a version they were never made on.
+	start := "start " + name + " from main's V" + strconv.Itoa(from)
+	if err := refuseUnsaved(dir, start, "branch "+name+" v"+strconv.Itoa(from)); err != nil {
 		return err
 	}
-	if _, err := gitx.Run(dir, "config", "branch."+name+".v2fork", strconv.Itoa(here)); err != nil {
+	tag := "refs/tags/" + tagOf(from)
+	if err := moveTo(dir, tag, start); err != nil {
 		return err
 	}
-	fmt.Printf("on %s now, a new branch from main's V%d; its saves are %s v1, v2, ... and `v2 switch main` goes back\n", name, here, name)
+	if _, err := gitx.Run(dir, "update-ref", "refs/heads/"+name, tag+"^{commit}", ""); err != nil {
+		return err
+	}
+	if _, err := gitx.Run(dir, "symbolic-ref", "HEAD", "refs/heads/"+name); err != nil {
+		return err
+	}
+	return madeBranch(dir, name, from, here)
+}
+
+// startVersion is main's version `v2 branch <name> vN` names, 0 when it names none. A name that is
+// itself a version is refused here, with the order spelled out when the two were swapped.
+func startVersion(args []string) (int, error) {
+	if len(args) == 2 && versionTag.MatchString(args[0]) && branchName.MatchString(args[1]) {
+		return 0, fmt.Errorf("nothing made: the branch's name comes first, then main's version: `v2 branch %s %s`", args[1], args[0])
+	}
+	if err := refuseVersionName(args[0], "made"); err != nil || len(args) == 1 {
+		return 0, err
+	}
+	m := versionTag.FindStringSubmatch(strings.ToLower(args[1]))
+	if m == nil || m[1] == "0" {
+		return 0, fmt.Errorf("nothing made: %q isn't one of main's versions; write it like v3", args[1])
+	}
+	return strconv.Atoi(m[1])
+}
+
+// madeBranch remembers that branch name starts from main's version from, and says so. here is main's
+// newest: a branch from an older version can't merge until it holds it.
+func madeBranch(dir, name string, from, here int) error {
+	if _, err := gitx.Run(dir, "config", "branch."+name+".v2fork", strconv.Itoa(from)); err != nil {
+		return err
+	}
+	fmt.Printf("on %s now, a new branch from main's V%d; its saves are %s v1, v2, ... and `v2 switch main` goes back\n", name, from, name)
+	if behind := here - from; behind > 0 {
+		newer, versions := tagOf(here), "version"
+		if behind > 1 {
+			newer, versions = tagOf(from+1)+"-"+newer, "versions"
+		}
+		fmt.Printf("main is at V%d, so %s is %d %s behind: it can't be merged until `v2 sync` on it brings main's %s in\n", here, name, behind, versions, strings.ToUpper(newer))
+	}
 	return nil
 }
 
@@ -540,5 +596,9 @@ func behindMain(dir, name string, here int) error {
 		}
 		missed = append(missed, fmt.Sprintf("V%d %q", n, info.Message))
 	}
-	return fmt.Errorf("nothing merged: %s was made from main's V%d, so main's %s isn't in it, and merging would undo it. Run `v2 switch %s` and `v2 sync` to bring it in, save, then merge again", name, fork, strings.Join(missed, ", "), name)
+	isnt := "isn't"
+	if len(missed) > 1 {
+		isnt = "aren't"
+	}
+	return fmt.Errorf("nothing merged: %s was made from main's V%d, so main's %s %s in it, and merging would undo it. Run `v2 switch %s` and `v2 sync` to bring it in, save, then merge again", name, fork, strings.Join(missed, ", "), isnt, name)
 }

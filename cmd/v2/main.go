@@ -108,9 +108,9 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		},
 		syncCmd(),
 		&cobra.Command{
-			Use:   "branch [name]",
-			Short: "List the branches; with a name, make that branch from main and move this folder onto it",
-			Args:  cobra.MaximumNArgs(1),
+			Use:   "branch [name] [vN]",
+			Short: "List the branches; with a name, make that branch from main's newest version, or from main's vN, and move this folder onto it",
+			Args:  cobra.MaximumNArgs(2),
 			RunE:  func(_ *cobra.Command, args []string) error { return runBranch(".", args) },
 		},
 		&cobra.Command{

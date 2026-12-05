@@ -342,3 +342,34 @@ func TestPushRefusesABranchFromAMainVersionNotOnTheSite(t *testing.T) {
 		t.Fatalf("push once main's V3 is on the site: %s", out)
 	}
 }
+
+// A collaborator's branch from an older version of main: when the folder doesn't have that version's
+// media, making the branch fetches it from v2.video, and the push names V1 as where it started. A
+// version of main this folder doesn't have yet is named, with the sync that brings it in.
+func TestCollaboratorBranchesFromAnOlderVersion(t *testing.T) {
+	site, alice, owner, sam, dir := sharedVideo(t)
+	clip := assetsAt(t, dir, "v1")["assets/generated/clip.mp4"].Sha256
+	must(t, os.Remove(objectPath(dir, clip)))
+	if out := mustRun(t, dir, sam, "branch", "music", "v1"); !strings.Contains(out, "main is at V2, so music is 1 version behind") {
+		t.Fatalf("branch music v1: %s", out)
+	}
+	mediaIs(t, dir, "v1")
+	put(t, dir, "src/music.txt", "drums")
+	save(t, dir, "-m", "drums", "--change", "music")
+	if out := mustRun(t, dir, sam, "push"); !strings.Contains(out, "pushed music v1") || !strings.Contains(out, "main has a newer version on v2.video (V2) that music doesn't hold yet") {
+		t.Fatalf("push: %s", out)
+	}
+	if fork := site.branch("music").fork; fork != 1 {
+		t.Fatalf("v2.video has music from V%v", fork)
+	}
+
+	put(t, owner, "src/edit.txt", "third")
+	save(t, owner, "-m", "third", "--change", "third")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, dir, sam, "switch", "main")
+	refusedAs(t, dir, sam, []string{"branch", "strings", "v3"}, "nothing made: this folder has main's versions up to V2, not V3. If V3 is on v2.video, `v2 sync` on main brings it in; then run `v2 branch strings v3` again")
+	mustRun(t, dir, sam, "sync")
+	if out := mustRun(t, dir, sam, "branch", "strings", "v3"); !strings.Contains(out, "a new branch from main's V3") || strings.Contains(out, "behind") {
+		t.Fatalf("branch strings v3: %s", out)
+	}
+}

@@ -382,3 +382,76 @@ func TestSwitchKeepsAnIgnoreLineAddedOnABranch(t *testing.T) {
 		t.Fatalf("a refused switch names a command that doesn't run: exit %d: %s", code, out)
 	}
 }
+
+// A branch can start from an older version of main: `v2 branch music v2` puts the folder in main's V2,
+// files and media, says the branch is behind main's newest, and the merge waits for a sync on it.
+// Unsaved changes, made on main's newest, can't come along to an older version, so they are refused;
+// naming main's newest is the same as naming no version, and they come along.
+func TestBranchFromAnOlderVersion(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	for i, text := range []string{"one", "two", "three", "four"} {
+		put(t, dir, "src/edit.txt", text)
+		writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<12+i)
+		save(t, dir, "-m", "main "+text, "--change", text)
+	}
+	lost := noneLost(t, dir)
+
+	refused(t, dir, []string{"branch", "v2", "music"}, "nothing made: the branch's name comes first, then main's version: `v2 branch music v2`")
+	refused(t, dir, []string{"branch", "music", "2"}, `nothing made: "2" isn't one of main's versions; write it like v3`)
+	refused(t, dir, []string{"branch", "music", "v0"}, "isn't one of main's versions")
+	refused(t, dir, []string{"branch", "music", "v9"}, "nothing made: main has no V9; its versions here go up to V4")
+	put(t, dir, "src/edit.txt", "unsaved")
+	refused(t, dir, []string{"branch", "music", "v2"}, "can't start music from main's V2: 1 unsaved change(s) would be lost", "src/edit.txt", "`v2 branch music v2` again")
+	if branchOn(t, dir) != "main" || read(t, filepath.Join(dir, "src/edit.txt")) != "unsaved" {
+		t.Fatal("a refused branch changed the folder")
+	}
+	if out := mustRun(t, dir, nil, "branch"); out != "* main (v4)\n" {
+		t.Fatalf("a refused branch was made:\n%s", out)
+	}
+
+	// Main's newest, named: the same as no version, so the unsaved change comes along.
+	out := mustRun(t, dir, nil, "branch", "outro", "V4")
+	if out != "on outro now, a new branch from main's V4; its saves are outro v1, v2, ... and `v2 switch main` goes back\n" || read(t, filepath.Join(dir, "src/edit.txt")) != "unsaved" {
+		t.Fatalf("branch outro V4: %s", out)
+	}
+	save(t, dir, "-m", "outro", "--change", "outro")
+	mustRun(t, dir, nil, "switch", "main")
+
+	out = mustRun(t, dir, nil, "branch", "music", "v2")
+	if !strings.Contains(out, "on music now, a new branch from main's V2") || !strings.Contains(out, "main is at V4, so music is 2 versions behind: it can't be merged until `v2 sync` on it brings main's V3-V4 in") {
+		t.Fatalf("branch music v2: %s", out)
+	}
+	if branchOn(t, dir) != "music" || read(t, filepath.Join(dir, "src/edit.txt")) != "two" || git(t, dir, "status", "--porcelain") != "" {
+		t.Fatal("music isn't main's V2")
+	}
+	mediaIs(t, dir, "v2")
+	lost("branch from v2")
+	if out := mustRun(t, dir, nil, "log"); !strings.Contains(out, "music started from main's V2") {
+		t.Fatalf("log: %s", out)
+	}
+	put(t, dir, "src/music.txt", "drums")
+	save(t, dir, "-m", "drums", "--change", "music")
+	if got := strings.TrimSpace(git(t, dir, "rev-parse", "refs/v2/branch/music/v1^")); got != strings.TrimSpace(git(t, dir, "rev-parse", "v2^{commit}")) {
+		t.Fatal("music v1 doesn't follow main's V2")
+	}
+
+	mustRun(t, dir, nil, "switch", "main")
+	refused(t, dir, []string{"merge", "music"}, `music was made from main's V2, so main's V3 "main three", V4 "main four" aren't in it`)
+	mustRun(t, dir, nil, "switch", "music")
+	mustRun(t, dir, nil, "sync")
+	save(t, dir, "-m", "drums on four", "--change", "both")
+	mustRun(t, dir, nil, "switch", "main")
+	if out := mustRun(t, dir, nil, "merge", "music"); !strings.Contains(out, "Merging makes music v2 main's V5") {
+		t.Fatalf("merge review: %s", out)
+	}
+	mustRun(t, dir, nil, "merge", "music")
+	if read(t, filepath.Join(dir, "src/edit.txt")) != "four" || read(t, filepath.Join(dir, "src/music.txt")) != "drums" {
+		t.Fatal("main's V5 isn't V4 with music's work")
+	}
+
+	// Two versions behind or one: the count and the versions are said either way.
+	if out := mustRun(t, dir, nil, "branch", "strings", "v4"); !strings.Contains(out, "main is at V5, so strings is 1 version behind: it can't be merged until `v2 sync` on it brings main's V5 in") {
+		t.Fatalf("branch strings v4: %s", out)
+	}
+}
