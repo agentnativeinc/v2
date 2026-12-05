@@ -169,7 +169,11 @@ func siteBehind(dir, name string, base, here int) error {
 		}
 		missed = append(missed, fmt.Sprintf("V%d %q", n, info.Message))
 	}
-	return fmt.Errorf("nothing merged: %s's newest version was made from main's V%d, so %s isn't in it, and merging would undo it. Someone on it needs to run `v2 sync` on %s and push, then review it again with `v2 merge %s`", name, base, strings.Join(missed, ", "), name, name)
+	isnt := "isn't"
+	if len(missed) > 1 {
+		isnt = "aren't"
+	}
+	return fmt.Errorf("nothing merged: %s's newest version was made from main's V%d, so %s %s in it, and merging would undo it. Someone on it needs to run `v2 sync` on %s and push, then review it again with `v2 merge %s`", name, base, strings.Join(missed, ", "), isnt, name, name)
 }
 
 // reviewSite prints what merging branch b's newest version into main's here would bring.

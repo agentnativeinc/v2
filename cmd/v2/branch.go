@@ -234,23 +234,41 @@ func runBranch(dir string, args []string) error {
 	if _, err := gitx.Run(dir, "symbolic-ref", "HEAD", "refs/heads/"+name); err != nil {
 		return err
 	}
-	return madeBranch(dir, name, from, here)
+	return madeBranch(dir, name, from, max(here, mainOnSite(dir)))
+}
+
+// mainOnSite is main's newest version on v2.video, or 0 when this folder isn't on it, nobody is signed
+// in, or the site doesn't answer within headWait.
+func mainOnSite(dir string) int {
+	videoID := gitx.Config(dir, "v2.video")
+	l, err := readLogin()
+	if videoID == "" || err != nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), headWait)
+	defer cancel()
+	head, _, _ := askHead(ctx, l, videoID, "main")
+	return int(head.N)
 }
 
 // startVersion is main's version `v2 branch <name> vN` names, 0 when it names none. A name that is
 // itself a version is refused here, with the order spelled out when the two were swapped.
 func startVersion(args []string) (int, error) {
-	if len(args) == 2 && versionTag.MatchString(args[0]) && branchName.MatchString(args[1]) {
+	if len(args) == 2 && versionTag.MatchString(strings.ToLower(args[0])) && branchName.MatchString(args[1]) && args[1] != "main" && !versionTag.MatchString(args[1]) {
 		return 0, fmt.Errorf("nothing made: the branch's name comes first, then main's version: `v2 branch %s %s`", args[1], args[0])
 	}
 	if err := refuseVersionName(args[0], "made"); err != nil || len(args) == 1 {
 		return 0, err
 	}
 	m := versionTag.FindStringSubmatch(strings.ToLower(args[1]))
-	if m == nil || m[1] == "0" {
+	n, err := 0, error(nil)
+	if m != nil {
+		n, err = strconv.Atoi(m[1])
+	}
+	if err != nil || n < 1 {
 		return 0, fmt.Errorf("nothing made: %q isn't one of main's versions; write it like v3", args[1])
 	}
-	return strconv.Atoi(m[1])
+	return n, nil
 }
 
 // madeBranch remembers that branch name starts from main's version from, and says so. here is main's
@@ -558,7 +576,7 @@ func runMerge(dir, name string) error {
 func reviewBranch(dir, name, refs string, upTo, here int, changed changes) error {
 	// Written out, then printed through plain: nothing in it comes from a terminal's own alphabet.
 	var out strings.Builder
-	fmt.Fprintf(&out, "%s's versions (%d), made from main's V%d:\n", name, upTo, here)
+	fmt.Fprintf(&out, "%s's versions (%d), made from main's V%s:\n", name, upTo, branchConfig(dir, name, "fork"))
 	for n := 1; n <= upTo; n++ {
 		info, err := commitAt(dir, refs+tagOf(n))
 		if err != nil {

@@ -350,6 +350,11 @@ func TestCollaboratorBranchesFromAnOlderVersion(t *testing.T) {
 	site, alice, owner, sam, dir := sharedVideo(t)
 	clip := assetsAt(t, dir, "v1")["assets/generated/clip.mp4"].Sha256
 	must(t, os.Remove(objectPath(dir, clip)))
+	// Sam can't save on main, so the refusal of his unsaved changes says to save them on a branch.
+	edit := read(t, filepath.Join(dir, "src/edit.txt"))
+	put(t, dir, "src/edit.txt", "unsaved")
+	refusedAs(t, dir, sam, []string{"branch", "music", "v1"}, "can't start music from main's V1", "make a branch for them first with `v2 branch <name>` (they come along) and save there, then run `v2 branch music v1` again")
+	put(t, dir, "src/edit.txt", edit)
 	if out := mustRun(t, dir, sam, "branch", "music", "v1"); !strings.Contains(out, "main is at V2, so music is 1 version behind") {
 		t.Fatalf("branch music v1: %s", out)
 	}
@@ -366,6 +371,11 @@ func TestCollaboratorBranchesFromAnOlderVersion(t *testing.T) {
 	put(t, owner, "src/edit.txt", "third")
 	save(t, owner, "-m", "third", "--change", "third")
 	mustRun(t, owner, alice, "push")
+	// Sam's folder has main up to V2; v2.video has V3, and the count says so.
+	mustRun(t, dir, sam, "switch", "main")
+	if out := mustRun(t, dir, sam, "branch", "drums", "v1"); !strings.Contains(out, "main is at V3, so drums is 2 versions behind: it can't be merged until `v2 sync` on it brings main's V2-V3 in") {
+		t.Fatalf("branch drums v1 in a folder behind v2.video: %s", out)
+	}
 	mustRun(t, dir, sam, "switch", "main")
 	refusedAs(t, dir, sam, []string{"branch", "strings", "v3"}, "nothing made: this folder has main's versions up to V2, not V3. If V3 is on v2.video, `v2 sync` on main brings it in; then run `v2 branch strings v3` again")
 	mustRun(t, dir, sam, "sync")

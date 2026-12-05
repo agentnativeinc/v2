@@ -154,9 +154,13 @@ func refuseUnsaved(dir, what, again string) error {
 	if len(shown) > 10 {
 		shown = append(slices.Clone(dirty[:10]), fmt.Sprintf("... and %d more", len(dirty)-10))
 	}
+	saveThem := "Save them first with `v2 save -m \"...\" --change \"...\"`"
+	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
+		saveThem = "On this video only its owner saves on main, so make a branch for them first with `v2 branch <name>` (they come along) and save there"
+	}
 	return fmt.Errorf("can't %s: %d unsaved change(s) would be lost:\n  %s\n"+
-		"Save them first with `v2 save -m \"...\" --change \"...\"`, then run `v2 %s` again.",
-		what, len(dirty), strings.Join(shown, "\n  "), again)
+		"%s, then run `v2 %s` again.",
+		what, len(dirty), strings.Join(shown, "\n  "), saveThem, again)
 }
 
 func fetchMedia(dir, what string, current, target map[string]asset) (map[string]string, error) {

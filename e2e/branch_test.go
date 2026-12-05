@@ -399,7 +399,13 @@ func TestBranchFromAnOlderVersion(t *testing.T) {
 
 	refused(t, dir, []string{"branch", "v2", "music"}, "nothing made: the branch's name comes first, then main's version: `v2 branch music v2`")
 	refused(t, dir, []string{"branch", "music", "2"}, `nothing made: "2" isn't one of main's versions; write it like v3`)
-	refused(t, dir, []string{"branch", "music", "v0"}, "isn't one of main's versions")
+	for _, v := range []string{"v0", "v00", "v99999999999999999999"} {
+		refused(t, dir, []string{"branch", "music", v}, `nothing made: "`+v+`" isn't one of main's versions`)
+	}
+	for _, args := range [][]string{{"v3", "v2"}, {"v3", "main"}} {
+		refused(t, dir, append([]string{"branch"}, args...), `"v3" can't be a branch name`)
+	}
+	refused(t, dir, []string{"branch", "V2", "music"}, "nothing made: the branch's name comes first, then main's version: `v2 branch music V2`")
 	refused(t, dir, []string{"branch", "music", "v9"}, "nothing made: main has no V9; its versions here go up to V4")
 	put(t, dir, "src/edit.txt", "unsaved")
 	refused(t, dir, []string{"branch", "music", "v2"}, "can't start music from main's V2: 1 unsaved change(s) would be lost", "src/edit.txt", "`v2 branch music v2` again")
@@ -442,7 +448,7 @@ func TestBranchFromAnOlderVersion(t *testing.T) {
 	mustRun(t, dir, nil, "sync")
 	save(t, dir, "-m", "drums on four", "--change", "both")
 	mustRun(t, dir, nil, "switch", "main")
-	if out := mustRun(t, dir, nil, "merge", "music"); !strings.Contains(out, "Merging makes music v2 main's V5") {
+	if out := mustRun(t, dir, nil, "merge", "music"); !strings.Contains(out, "music's versions (2), made from main's V2:") || !strings.Contains(out, "Merging makes music v2 main's V5") {
 		t.Fatalf("merge review: %s", out)
 	}
 	mustRun(t, dir, nil, "merge", "music")
