@@ -125,6 +125,20 @@ func releaseReadsMain(t *testing.T, dir string, music []byte) {
 	}
 }
 
+// A sync on a branch stopped after it wrote main's new version and before main moved: the next sync
+// finds nothing newer on v2.video and still moves main there.
+func TestStoppedSyncMovesMainOnRerun(t *testing.T) {
+	_, alice, owner, sam, dir := branchAndMain(t)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "new intro", "--change", "new intro")
+	mustRun(t, owner, alice, "push")
+	git(t, dir, "fetch", "-q", "--no-tags", owner, "refs/tags/v3:refs/tags/v3")
+	mustRun(t, dir, sam, "sync")
+	if git(t, dir, "rev-parse", "main") != git(t, owner, "rev-parse", "v3") {
+		t.Fatal("main stayed behind main's V3 after the sync was run again")
+	}
+}
+
 // A branch with no versions yet starts again from main's newest, and its first version builds on it.
 func TestSyncMovesABranchWithNoVersions(t *testing.T) {
 	site, alice, owner, sam, dir := branchAndMain(t)

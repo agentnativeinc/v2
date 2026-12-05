@@ -367,23 +367,25 @@ func bringMain(dir string, c *cloner, upTo int) error {
 	if upTo > 0 {
 		newer = slices.DeleteFunc(newer, func(v siteVersion) bool { return int(v.N) > upTo })
 	}
-	if len(newer) == 0 {
-		return nil
-	}
-	if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
-		return err
-	}
-	for _, v := range newer {
-		if _, err := gitx.Run(dir, "update-ref", "refs/tags/"+v.tag(), v.Commit); err != nil {
+	if len(newer) > 0 {
+		if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 			return err
 		}
-		if _, err := gitx.Run(dir, "update-ref", "-d", syncRefs+v.tag()); err != nil {
-			return err
+		for _, v := range newer {
+			if _, err := gitx.Run(dir, "update-ref", "refs/tags/"+v.tag(), v.Commit); err != nil {
+				return err
+			}
+			if _, err := gitx.Run(dir, "update-ref", "-d", syncRefs+v.tag()); err != nil {
+				return err
+			}
 		}
+		here = int(newer[len(newer)-1].N)
 	}
-	tip := newer[len(newer)-1].Commit
-	if holds(dir, tip, "refs/heads/main") {
-		_, err = gitx.Run(dir, "update-ref", "refs/heads/main", tip)
+	// Main moves to the newest tag even with nothing newer: a run stopped after the tags were written
+	// and before main moved is finished here.
+	tip := "refs/tags/" + tagOf(here)
+	if here > 0 && holds(dir, tip, "refs/heads/main") {
+		_, err = gitx.Run(dir, "update-ref", "refs/heads/main", tip+"^{commit}")
 	}
 	return err
 }
