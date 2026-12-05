@@ -18,10 +18,30 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// printChanges prints what a merge changes since this folder's main version here: every file, the
+// plain is s with the control characters a terminal acts on written out, so text from a branch can't
+// erase or redraw the lines of a review around it. Newlines and tabs are kept: they lay the review out.
+func plain(s string) string {
+	if !strings.ContainsFunc(s, hidden) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if hidden(r) {
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// hidden says whether r is a control character that doesn't lay text out.
+func hidden(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
+
+// writeChanges writes what a merge changes since this folder's main version here: every file, the
 // render command, the lockfiles' packages, and what changes inside the files that can run commands.
-func printChanges(dir string, changed changes, here int) {
-	fmt.Printf("\nfiles it changes, compared with main's V%d:\n", here)
+func writeChanges(w *strings.Builder, dir string, changed changes, here int) {
+	fmt.Fprintf(w, "\nfiles it changes, compared with main's V%d:\n", here)
 	for _, f := range changed.files {
 		// A removed file may be one main got from another branch since this one started.
 		if p, removed := strings.CutPrefix(f, "- "); removed {
@@ -29,16 +49,16 @@ func printChanges(dir string, changed changes, here int) {
 				f += "   <- " + v + " added it; merging this removes it"
 			}
 		}
-		fmt.Printf("  %s\n", f)
+		fmt.Fprintf(w, "  %s\n", f)
 	}
 	if changed.assemble != "" {
-		fmt.Printf("\nthe command that renders the video changes, and the agent runs it:\n  %s\n", changed.assemble)
+		fmt.Fprintf(w, "\nthe command that renders the video changes, and the agent runs it:\n  %s\n", changed.assemble)
 	}
 	if changed.locks != "" {
-		fmt.Printf("\npackages the lockfiles change (installing fetches these and runs their install scripts):\n%s", changed.locks)
+		fmt.Fprintf(w, "\npackages the lockfiles change (installing fetches these and runs their install scripts):\n%s", changed.locks)
 	}
 	if len(changed.risky) > 0 {
-		fmt.Printf("\nwhat changes inside the files that can run commands:\n%s", changed.riskyDiff)
+		fmt.Fprintf(w, "\nwhat changes inside the files that can run commands:\n%s", changed.riskyDiff)
 	}
 }
 
@@ -241,9 +261,11 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		return changes{}, err
 	}
 	files = append(files, assetChanges(was, now)...)
-	if ch.assemble, err = assembleChange(dir, from, rev); err != nil {
+	assemble, runByRender, err := renderCommand(dir, from, rev)
+	if err != nil {
 		return changes{}, err
 	}
+	ch.assemble = assemble
 	if len(files) == 0 {
 		ch.files = []string{"(none)"}
 		return ch, nil
@@ -255,6 +277,9 @@ func changedFiles(dir, from, rev string) (changes, error) {
 			f = f[:2] + strconv.Quote(p)
 		}
 		how := runsHow(p)
+		if how == "" && runByRender[p] {
+			how = "the command that renders the video runs it, and the agent runs that command"
+		}
 		if links[p] {
 			how = "a shortcut (symlink): what it points to is read as if it were here, and can run commands"
 		}
@@ -276,19 +301,30 @@ func changedFiles(dir, from, rev string) (changes, error) {
 	return ch, nil
 }
 
-// assembleChange says how rev's commit.json changes the command that renders the video since from, as
-// "old" -> "new", or "" when it doesn't. A collaborator's save can set it with --assemble, and a merge
-// keeps it, so the review shows it like a file that can run commands.
-func assembleChange(dir, from, rev string) (string, error) {
+// renderCommand says how rev's commit.json changes the command that renders the video since from, as
+// "old" -> "new" or "" when it doesn't, and names the files either version's command runs. A
+// collaborator's save can set the command with --assemble, and a merge keeps it, so the review shows
+// it, and what changes in the files it runs, like a file that can run commands.
+func renderCommand(dir, from, rev string) (string, map[string]bool, error) {
 	was, err := commitAt(dir, from)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	now, err := commitAt(dir, rev)
-	if err != nil || was.Assemble == now.Assemble {
-		return "", err
+	if err != nil {
+		return "", nil, err
 	}
-	return fmt.Sprintf("%q -> %q", was.Assemble, now.Assemble), nil
+	runs := map[string]bool{}
+	for _, command := range []string{was.Assemble, now.Assemble} {
+		for word := range strings.FieldsSeq(command) {
+			// A word of the command names a file as the shell reads it: quoted, or against the folder.
+			runs[strings.TrimPrefix(strings.Trim(word, `"'();&|`), "./")] = true
+		}
+	}
+	if was.Assemble == now.Assemble {
+		return "", runs, nil
+	}
+	return fmt.Sprintf("%q -> %q", was.Assemble, now.Assemble), runs, nil
 }
 
 // The files that can run commands on this computer when an agent, editor or package manager opens the

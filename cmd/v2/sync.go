@@ -119,6 +119,11 @@ func runSync(dir string) error {
 	}
 	head, onSite, err := askHead(context.Background(), l, videoID, branch)
 	if err != nil {
+		// A branch never pushed has nothing of its own on v2.video, and merges without the site, so its
+		// sync works without the site too: main stays as this folder has it.
+		if branchConfig(dir, branch, "video") == "" && errors.Is(err, errUnreachable) {
+			return syncFromMain(dir, branch)
+		}
 		return err
 	}
 	if onSite {
@@ -215,6 +220,10 @@ func syncMain(dir string, c *cloner) error {
 		return err
 	}
 	tip := newer[len(newer)-1]
+	// A collaborator can't save on main, so they could never finish the combine this would start.
+	if len(dirty) > 0 && gitx.Config(dir, "v2.role") == "collaborator" {
+		return fmt.Errorf("nothing changed: bringing V%d in would combine it with the %d unsaved change(s) here, and on this video only its owner saves on main, so you couldn't finish that combine. Make a branch for them first: `v2 branch <name>` (the changes come along) and save there; `v2 sync` brings main's V%d in after that", int(tip.N), len(dirty), int(tip.N))
+	}
 	if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 		return err
 	}

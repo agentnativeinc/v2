@@ -101,44 +101,66 @@ func parseLock(name, text string) (map[string]lockPackage, bool) {
 // npmLock reads npm's lockfile from version 2 on: every package under "packages", keyed by where it
 // installs. Version 1 has no "packages" and isn't read.
 func npmLock(text string) (map[string]lockPackage, bool) {
-	var lock struct {
-		Packages map[string]struct {
-			Version          string `json:"version"`
-			Resolved         string `json:"resolved"`
-			Integrity        string `json:"integrity"`
-			Link             bool   `json:"link"`
-			HasInstallScript bool   `json:"hasInstallScript"`
-		} `json:"packages"`
-	}
-	if json.Unmarshal([]byte(text), &lock) != nil || lock.Packages == nil {
+	var packages map[string]map[string]json.RawMessage
+	if err := readLockSection(text, &packages); err != nil || packages == nil {
 		return nil, false
 	}
 	out := map[string]lockPackage{}
-	for k, p := range lock.Packages {
+	for k, p := range packages {
 		if k == "" {
 			continue // the project itself
 		}
-		f := map[string]string{"version": p.Version, "resolved": p.Resolved, "integrity": p.Integrity}
-		if p.Link {
-			f["link"] = "true"
+		f := map[string]string{}
+		for _, name := range []string{"version", "resolved", "integrity", "link"} {
+			if v := lockField(p, name); v != "" {
+				f[name] = v
+			}
 		}
-		maps.DeleteFunc(f, func(_, v string) bool { return v == "" })
-		out[k] = lockPackage{fields: f, scripts: p.HasInstallScript}
+		out[k] = lockPackage{fields: f, scripts: lockField(p, "hasInstallScript") == "true"}
 	}
 	return out, true
+}
+
+// readLockSection reads a JSON lockfile's "packages" into out, as the package manager's own JSON.parse
+// does: the key exactly, never one that differs in case. Go's own decoding matches a field's name
+// however it is spelled, and merges every such key into it, which a crafted lockfile could use to show
+// a review packages other than the ones it installs.
+func readLockSection(text string, out any) error {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &top); err != nil {
+		return err
+	}
+	if top["packages"] == nil {
+		return nil
+	}
+	return json.Unmarshal(top["packages"], out)
+}
+
+// lockField is the value a lockfile's entry gives field, read as the package manager's own JSON.parse
+// does: the key exactly, never one that differs in case, and the last of a repeated one. A key that
+// only differs in case can't hide what is installed that way. A string comes out unquoted, anything
+// else as it was written.
+func lockField(entry map[string]json.RawMessage, field string) string {
+	raw, ok := entry[field]
+	if !ok {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 // bunLock reads bun's text lockfile, JSON with trailing commas: each package is
 // [name@version, registry or source, details, integrity].
 func bunLock(text string) (map[string]lockPackage, bool) {
-	var lock struct {
-		Packages map[string][]json.RawMessage `json:"packages"`
-	}
-	if json.Unmarshal([]byte(noTrailingCommas(text)), &lock) != nil || lock.Packages == nil {
+	var packages map[string][]json.RawMessage
+	if err := readLockSection(noTrailingCommas(text), &packages); err != nil || packages == nil {
 		return nil, false
 	}
 	out := map[string]lockPackage{}
-	for k, entry := range lock.Packages {
+	for k, entry := range packages {
 		f := map[string]string{}
 		for i, field := range []string{"version", "resolved", "", "integrity"} {
 			var s string
