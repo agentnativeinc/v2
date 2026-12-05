@@ -49,7 +49,7 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err := checkResolves(dir, in.resolves); err != nil {
 		return "", err
 	}
-	if err := refuseBehind(dir, "saved", "save"); err != nil {
+	if _, err := refuseBehind(dir, "saved", "save", true); err != nil {
 		return "", err
 	}
 	return saveVersion(dir, in)
@@ -183,14 +183,18 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	return version, nil
 }
 
-// refuseMain refuses a command that would add to main in a collaborator's folder: only the video's
-// owner adds to main, by merging branches. done finishes its message ("saved").
+// refuseMain refuses, in a collaborator's folder on main, a command that would add to main or leave
+// work there only a save on main could keep: only the video's owner adds to main, by merging branches.
+// done finishes its message ("saved").
 func refuseMain(dir, done string) error {
 	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
-		return fmt.Errorf("nothing %s: on this video only its owner adds to main, by merging branches. Make a branch for your work: `v2 branch <name>` (unsaved changes come along), then run this again", done)
+		return fmt.Errorf("nothing %s: %s; `v2 propose` on it asks the owner to merge it", done, ownersMain)
 	}
 	return nil
 }
+
+// ownersMain is the rule refuseMain keeps, and what a collaborator does instead.
+const ownersMain = "on this video only its owner adds to main, by merging branches. Make a branch for your work with `v2 branch <name>` (unsaved changes come along) and save there"
 
 // tellToPush says to push when the project has a link and the folder is on main. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.

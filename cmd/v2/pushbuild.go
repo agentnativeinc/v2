@@ -3,7 +3,6 @@ package main
 // What a push sends: each version's payload, and every blob the payloads name.
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,15 +98,10 @@ func askHead(ctx context.Context, l login, videoID, branch string) (siteHead, bo
 
 // findStored notes the versions v2.video already has, so their media isn't needed again: the site keeps
 // a stored version as it is, and may have deleted the videos of a branch's versions once it was merged,
-// which a folder switched to it since never got. They are every version up to the site's newest of the
-// branch, when that is this folder's own. A site that doesn't answer cli:head has none noted, and the
-// push sends every version's media.
-func (b pushBuild) findStored(l login, videoID string, versions []string) error {
-	if videoID == "" {
-		return nil
-	}
-	// An unanswered cli:head leaves Commit empty.
-	head, _, _ := askHead(context.Background(), l, videoID, cmp.Or(b.branch, "main"))
+// which a folder switched to it since never got. They are every version up to head, the site's newest
+// of the branch, when that is this folder's own. A site that didn't answer cli:head (head.Commit empty)
+// has none noted, and the push sends every version's media.
+func (b pushBuild) findStored(head siteHead, versions []string) error {
 	if head.Commit == "" || !sameCommit(b.dir, b.refs, int(head.N), head.Commit) {
 		return nil
 	}

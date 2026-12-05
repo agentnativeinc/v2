@@ -112,7 +112,8 @@ func checkVersions(name string, versions []siteVersion) error {
 // sameMerge fails unless the commit at merged is the merge of branch name's versions 1..upTo that v2
 // builds when it pushes them (ready.go): rebuilt here from those versions, fetched under into, as main's
 // version n on parent, it must have the same files and commit.json, and parent as its only parent.
-// Anything else would bring in files, prompts or commands, or leave out versions, that no review showed.
+// Anything else would bring in files, prompts or commands, or leave out versions, that no review showed:
+// that is errNotTheMerge, and any other error is git's or the disk's.
 func sameMerge(dir, name, into string, upTo, n int, merged, parent string) error {
 	tmp, err := os.MkdirTemp("", "v2merge")
 	if err != nil {
@@ -149,10 +150,12 @@ func sameMerge(dir, name, into string, upTo, n int, merged, parent string) error
 		return err
 	}
 	if tree != wantTree || parents != want {
-		return errors.New("not the merge it claims to be")
+		return errNotTheMerge
 	}
 	return nil
 }
+
+var errNotTheMerge = errors.New("not the merge it claims to be")
 
 // checkMerges refuses any of main's versions, fetched as ref(n), that was merged on v2.video from a
 // branch (cli:branches says which) unless it is that branch's newest version on main's version before
@@ -178,8 +181,11 @@ func checkMerges(c *cloner, versions []siteVersion, ref func(n int) string) erro
 		if e := dropRefs(c.dir, into); e != nil {
 			return e
 		}
-		if err != nil {
+		if errors.Is(err, errNotTheMerge) {
 			return fmt.Errorf("V%d on v2.video was merged from %s v%d, but it isn't that version on V%d, so it can't be brought in. Tell the user: it may hold files nobody reviewed", main, s.Name, int(s.LatestN), main-1)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

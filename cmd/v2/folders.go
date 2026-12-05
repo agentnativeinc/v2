@@ -48,8 +48,8 @@ func runFolders(dir string) error {
 	}
 	var out struct {
 		Folders []struct {
-			Name  string  `json:"name"`
-			Count float64 `json:"count"`
+			Name  string `json:"name"`
+			Count whole  `json:"count"`
 		} `json:"folders"`
 		Current *string `json:"current"`
 	}
@@ -70,7 +70,7 @@ func runFolders(dir string) error {
 		if f.Count == 1 {
 			videos = "video"
 		}
-		fmt.Printf("%s %s (%g %s)\n", mark, f.Name, f.Count, videos)
+		fmt.Printf("%s %s (%d %s)\n", mark, f.Name, f.Count, videos)
 	}
 	if out.Current != nil {
 		fmt.Printf("This video is in %s.\n", *out.Current)

@@ -21,9 +21,9 @@ func runPeople(dir string) error {
 		return err
 	}
 	var out struct {
-		People   []person  `json:"people"`
-		Reviewed []float64 `json:"reviewed"` // the site sends whole numbers as 1.0
-		URL      string    `json:"url"`
+		People   []person `json:"people"`
+		Reviewed []whole  `json:"reviewed"`
+		URL      string   `json:"url"`
 	}
 	if err := l.call("query", "cli:people", l.authed(map[string]any{"videoId": videoID}), &out); err != nil {
 		return err
@@ -44,7 +44,7 @@ func runPeople(dir string) error {
 	} else {
 		vs := make([]string, len(out.Reviewed))
 		for i, n := range out.Reviewed {
-			vs[i] = "v" + strconv.Itoa(int(n))
+			vs[i] = tagOf(int(n))
 		}
 		fmt.Printf("sent for review (clients see only these): %s\n", strings.Join(vs, ", "))
 	}
@@ -129,10 +129,10 @@ func runReview(dir string, args []string) error {
 		params["n"] = n
 	}
 	var out struct {
-		N       float64 `json:"n"` // whole numbers arrive as 1.0
-		Already bool    `json:"already"`
-		Clients float64 `json:"clients"`
-		URL     string  `json:"url"`
+		N       whole  `json:"n"`
+		Already bool   `json:"already"`
+		Clients whole  `json:"clients"`
+		URL     string `json:"url"`
 	}
 	if err := l.call("mutation", "cli:sendForReview", l.authed(params), &out); err != nil {
 		return err

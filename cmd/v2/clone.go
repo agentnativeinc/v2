@@ -24,7 +24,7 @@ import (
 const cloneMarker = "clone-of"
 
 // whole reads the site's numbers, which are all floats ("3.0"), as integers.
-type whole int64
+type whole int
 
 func (w *whole) UnmarshalJSON(b []byte) error {
 	if string(b) == "null" {

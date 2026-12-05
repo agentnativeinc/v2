@@ -225,7 +225,11 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 			return err
 		}
 	}
-	if mark, err := halfway(dir); err != nil || os.Remove(mark) != nil {
+	mark, err := halfway(dir)
+	if err == nil {
+		err = os.Remove(mark)
+	}
+	if err != nil {
 		return fmt.Errorf("%s, but couldn't note that it's done: %w", said, err)
 	}
 	if !render {

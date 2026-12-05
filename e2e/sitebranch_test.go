@@ -353,7 +353,7 @@ func TestCollaboratorBranchesFromAnOlderVersion(t *testing.T) {
 	// Sam can't save on main, so the refusal of his unsaved changes says to save them on a branch.
 	edit := read(t, filepath.Join(dir, "src/edit.txt"))
 	put(t, dir, "src/edit.txt", "unsaved")
-	refusedAs(t, dir, sam, []string{"branch", "music", "v1"}, "can't start music from main's V1", "make a branch for them first with `v2 branch <name>` (they come along) and save there, then run `v2 branch music v1` again")
+	refusedAs(t, dir, sam, []string{"branch", "music", "v1"}, "can't start music from main's V1", "Saving them here is refused: on this video only its owner adds to main, by merging branches. Make a branch for your work with `v2 branch <name>` (unsaved changes come along) and save there, then run `v2 branch music v1` again")
 	put(t, dir, "src/edit.txt", edit)
 	if out := mustRun(t, dir, sam, "branch", "music", "v1"); !strings.Contains(out, "main is at V2, so music is 1 version behind") {
 		t.Fatalf("branch music v1: %s", out)

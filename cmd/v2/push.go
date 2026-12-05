@@ -30,7 +30,8 @@ func runPush(dir string, folder *string) error {
 	if err := refuseMain(dir, "pushed"); err != nil {
 		return err
 	}
-	if err := refuseBehind(dir, "pushed", "push"); err != nil {
+	head, err := refuseBehind(dir, "pushed", "push", false)
+	if err != nil {
 		return err
 	}
 	videoID := gitx.Config(dir, "v2.video")
@@ -63,7 +64,7 @@ func runPush(dir string, folder *string) error {
 	if branch != "main" {
 		b.branch = branch
 	}
-	payload, fork, err := b.payload(l, videoID, versions)
+	payload, fork, err := b.payload(head, versions)
 	if err != nil {
 		return err
 	}
@@ -97,9 +98,9 @@ func runPush(dir string, folder *string) error {
 	}
 
 	var out struct {
-		VideoID string    `json:"videoId"`
-		URL     string    `json:"url"`
-		Pushed  []float64 `json:"pushed"` // the site sends every number as a float: [1.0, 2.0]
+		VideoID string  `json:"videoId"`
+		URL     string  `json:"url"`
+		Pushed  []whole `json:"pushed"`
 	}
 	if err := l.call("mutation", "cli:push", args, &out); err != nil {
 		return err
@@ -121,7 +122,8 @@ func runPush(dir string, folder *string) error {
 }
 
 // payload builds every version to push, and returns it with the main version a branch started from.
-func (b pushBuild) payload(l login, videoID string, versions []string) ([]pushVersion, int, error) {
+// head is the branch's newest version on v2.video, if the site answered.
+func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int, error) {
 	fork := 0
 	prev := ""
 	if b.branch != "" {
@@ -129,7 +131,7 @@ func (b pushBuild) payload(l login, videoID string, versions []string) ([]pushVe
 		fork, _ = strconv.Atoi(branchConfig(b.dir, b.branch, "fork"))
 		prev = "refs/tags/" + tagOf(fork)
 	}
-	if err := b.findStored(l, videoID, versions); err != nil {
+	if err := b.findStored(head, versions); err != nil {
 		return nil, 0, err
 	}
 	var payload []pushVersion
@@ -167,20 +169,15 @@ func (b pushBuild) addBranch(l login, videoID string, fork int, payload []pushVe
 // rememberPush keeps the video's id, and that branch is on it, in .git/config: never part of a
 // version, so restoring one can't lose it.
 func rememberPush(dir, videoID, branch string) error {
-	settings := [][2]string{{"v2.video", videoID}}
-	if branch != "main" {
-		settings = append(settings, [2]string{"branch." + branch + ".v2video", "true"})
+	if _, err := gitx.Run(dir, "config", "v2.video", videoID); err != nil || branch == "main" {
+		return err
 	}
-	for _, kv := range settings {
-		if _, err := gitx.Run(dir, "config", kv[0], kv[1]); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := gitx.Run(dir, "config", "branch."+branch+".v2video", "true")
+	return err
 }
 
 // sayPushed names the versions the site took, of branch.
-func sayPushed(link string, pushed []float64, branch string) {
+func sayPushed(link string, pushed []whole, branch string) {
 	if len(pushed) == 0 {
 		fmt.Printf("already up to date: %s\n", link)
 		return

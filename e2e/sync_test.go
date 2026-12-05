@@ -586,7 +586,7 @@ func TestSyncRefusesACollaboratorsUnsavedWorkOnMain(t *testing.T) {
 	mustRun(t, owner, alice, "push")
 
 	put(t, dir, "src/ending.txt", "my ending")
-	refusedAs(t, dir, sam, []string{"sync"}, "nothing changed:", "only its owner saves on main", "`v2 branch <name>`")
+	refusedAs(t, dir, sam, []string{"sync"}, "nothing changed:", "only its owner adds to main", "`v2 branch <name>`")
 	if git(t, dir, "tag", "--list") != "v1\nv2\n" || read(t, filepath.Join(dir, "src/ending.txt")) != "my ending" {
 		t.Fatal("the refused sync brought a version in, or lost the unsaved work")
 	}

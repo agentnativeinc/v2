@@ -117,8 +117,12 @@ func mergeOnSite(dir, name string, yes bool) error {
 	}
 	mergedRef := into + "merge/" + merged.tag()
 	upTo := int(b.LatestN)
-	if err := sameMerge(dir, name, into, upTo, here+1, mergedRef, tagOf(here)); err != nil {
+	err = sameMerge(dir, name, into, upTo, here+1, mergedRef, tagOf(here))
+	if errors.Is(err, errNotTheMerge) {
 		return fmt.Errorf("nothing merged: the merge v2.video holds for %s isn't that version on main's V%d, so it can't be reviewed. Someone on it needs to push again", versionName(name, tagOf(upTo)), here)
+	}
+	if err != nil {
+		return err
 	}
 	changed, err := changedFiles(dir, tagOf(here), mergedRef)
 	if err != nil {

@@ -468,13 +468,13 @@ func runMerge(dir, name string, yes bool) error {
 	if err := refuseVersionName(name, "merged"); err != nil {
 		return err
 	}
-	// Before anything else: a merge in a collaborator's folder would move a main only the owner can
-	// push, and the work would be stranded there.
-	if gitx.Config(dir, "v2.role") == "collaborator" {
-		return errors.New("nothing merged: on this video only its owner merges branches into main. `v2 propose` on the branch asks them to")
-	}
 	if on := currentBranch(dir); on != "main" {
 		return fmt.Errorf("nothing merged: branches merge into main, and this folder is on %s. Run `v2 switch main`, then `v2 merge %s` again", on, name)
+	}
+	// A merge in a collaborator's folder would move a main only the owner can push, and the work would
+	// be stranded there.
+	if err := refuseMain(dir, "merged"); err != nil {
+		return err
 	}
 	local := name != "main" && hasRef(dir, "refs/heads/"+name)
 	switch {

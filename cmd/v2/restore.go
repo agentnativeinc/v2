@@ -38,7 +38,7 @@ func runRestore(dir, v string) error {
 	if err := refuseUnsaved(dir, "restore "+v, "restore "+v); err != nil {
 		return err
 	}
-	if err := refuseBehind(dir, "restored", "restore "+v); err != nil {
+	if _, err := refuseBehind(dir, "restored", "restore "+v, false); err != nil {
 		return err
 	}
 
@@ -155,8 +155,8 @@ func refuseUnsaved(dir, what, again string) error {
 		shown = append(slices.Clone(dirty[:10]), fmt.Sprintf("... and %d more", len(dirty)-10))
 	}
 	saveThem := "Save them first with `v2 save -m \"...\" --change \"...\"`"
-	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
-		saveThem = "On this video only its owner saves on main, so make a branch for them first with `v2 branch <name>` (they come along) and save there"
+	if refuseMain(dir, "") != nil {
+		saveThem = "Saving them here is refused: " + ownersMain
 	}
 	return fmt.Errorf("can't %s: %d unsaved change(s) would be lost:\n  %s\n"+
 		"%s, then run `v2 %s` again.",

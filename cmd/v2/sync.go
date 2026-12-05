@@ -31,42 +31,43 @@ const syncRefs = "refs/v2/sync/"
 
 // refuseBehind fails a command that would add to the versions of the branch the folder is on when that
 // branch on v2.video has a newer one, or was merged and is closed. done and again finish its message
-// ("saved", "save"). Only a folder of a pushed video asks, and a site that doesn't answer within
-// headWait lets the command go on.
-func refuseBehind(dir, done, again string) error {
+// ("saved", "save"); finishesSync lets it save a sync under way on a closed branch. Only a folder of a
+// pushed video asks, and a site that doesn't answer within headWait lets the command go on. It returns
+// what the site answered, if anything.
+func refuseBehind(dir, done, again string, finishesSync bool) (siteHead, error) {
 	videoID := gitx.Config(dir, "v2.video")
 	if videoID == "" {
-		return nil
+		return siteHead{}, nil
 	}
 	l, err := readLogin()
 	if err != nil { // signed out: no check
-		return nil
+		return siteHead{}, nil
 	}
 	branch := currentBranch(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), headWait)
 	defer cancel()
 	head, ok, err := askHead(ctx, l, videoID, branch)
 	if err != nil || !ok { // offline, a site without cli:head, or a branch not on v2.video yet
-		return nil
+		return siteHead{}, nil
 	}
 	// A sync under way on a closed branch is saved there, and the next sync moves it to main.
-	if head.MergedAs > 0 && (done != "saved" || !merging(dir)) {
-		return fmt.Errorf("nothing %s: %s was merged into main as V%d, so it's closed. Run `v2 sync` to move this folder to main with your work, then make a new branch for it: `v2 branch <name>`", done, branch, int(head.MergedAs))
+	if head.MergedAs > 0 && (!finishesSync || !merging(dir)) {
+		return head, fmt.Errorf("nothing %s: %s was merged into main as V%d, so it's closed. Run `v2 sync` to move this folder to main with your work, then make a new branch for it: `v2 branch <name>`", done, branch, int(head.MergedAs))
 	}
 	refs := versionRefs(dir)
 	here, err := newestOn(dir, refs)
 	if err != nil {
-		return err
+		return head, err
 	}
 	// The site's newest is this folder's own, or else the site has one this folder doesn't: merged or
 	// pushed from another folder after this folder's was saved and not pushed.
 	if n := int(head.N); n <= here && (n == 0 || head.Commit == "" || sameCommit(dir, refs, n, head.Commit)) {
-		return nil
+		return head, nil
 	}
 	if branch != "main" {
-		return fmt.Errorf("nothing %s: %s has a newer version on v2.video (v%d, %s) that this folder doesn't have. Run `v2 sync` to bring it in, then `v2 %s` again", done, branch, int(head.N), head.By, again)
+		return head, fmt.Errorf("nothing %s: %s has a newer version on v2.video (v%d, %s) that this folder doesn't have. Run `v2 sync` to bring it in, then `v2 %s` again", done, branch, int(head.N), head.By, again)
 	}
-	return fmt.Errorf("nothing %s: this video has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 sync` to bring it in, then `v2 %s` again", done, int(head.N), again)
+	return head, fmt.Errorf("nothing %s: this video has a newer version on v2.video (V%d) that this folder doesn't have. Run `v2 sync` to bring it in, then `v2 %s` again", done, int(head.N), again)
 }
 
 // sameCommit says whether this folder's version n, under refs, is commit.
@@ -221,8 +222,10 @@ func syncMain(dir string, c *cloner) error {
 	}
 	tip := newer[len(newer)-1]
 	// A collaborator can't save on main, so they could never finish the combine this would start.
-	if len(dirty) > 0 && gitx.Config(dir, "v2.role") == "collaborator" {
-		return fmt.Errorf("nothing changed: bringing V%d in would combine it with the %d unsaved change(s) here, and on this video only its owner saves on main, so you couldn't finish that combine. Make a branch for them first: `v2 branch <name>` (the changes come along) and save there; `v2 sync` brings main's V%d in after that", int(tip.N), len(dirty), int(tip.N))
+	if len(dirty) > 0 {
+		if err := refuseMain(dir, "changed"); err != nil {
+			return err
+		}
 	}
 	if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 		return err

@@ -96,7 +96,7 @@ func TestMergeReviewsThenMerges(t *testing.T) {
 		t.Fatalf("propose again: %s", out)
 	}
 	mustRun(t, dir, sam, "switch", "main")
-	refusedAs(t, dir, sam, []string{"merge", "new-intro"}, "nothing merged: on this video only its owner merges branches into main")
+	refusedAs(t, dir, sam, []string{"merge", "new-intro"}, "nothing merged: on this video only its owner adds to main")
 
 	before := ownerState(t, owner)
 	out := mustRun(t, owner, alice, "merge", "new-intro")
@@ -505,7 +505,7 @@ func TestMergeRefusedInACollaboratorsFolder(t *testing.T) {
 	mustRun(t, dir, sam, "switch", "main")
 
 	before := ownerState(t, dir)
-	refusedAs(t, dir, sam, []string{"merge", "music"}, "nothing merged: on this video only its owner merges branches into main", "`v2 propose`")
+	refusedAs(t, dir, sam, []string{"merge", "music"}, "nothing merged: on this video only its owner adds to main", "`v2 propose`")
 	if ownerState(t, dir) != before {
 		t.Fatal("the refused merge changed the folder")
 	}
