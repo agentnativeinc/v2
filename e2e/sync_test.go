@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -486,5 +487,77 @@ func TestOwnerSyncNamesEachMergedVersion(t *testing.T) {
 	}
 	if log := mustRun(t, owner, alice, "log"); !strings.Contains(log, "my ending, shorter  (from new-intro v2)\n") {
 		t.Fatalf("log doesn't say which version V3 came from:\n%s", log)
+	}
+}
+
+// A branch merged on v2.video is closed for every folder that has it, not only the one that was on it:
+// the sync that brings main's merged version in records that the branch became it, so the branch list,
+// switch and a new branch of that name all say so.
+func TestSyncOnMainClosesABranchMergedOnTheSite(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--prompt", "punchier intro", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+
+	// The owner looked at the branch in the folder, went back to main, and merged it on the page.
+	mustRun(t, owner, alice, "switch", "new-intro")
+	mustRun(t, owner, alice, "switch", "main")
+	mergeOnSite(t, site, "new-intro")
+	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V3 (V3 is new-intro v1, merged on v2.video)") {
+		t.Fatalf("the owner's sync: %s", out)
+	}
+	if out := mustRun(t, owner, alice, "branch"); strings.Contains(out, "new-intro") {
+		t.Fatalf("the merged branch is still listed:\n%s", out)
+	}
+	refusedAs(t, owner, alice, []string{"switch", "new-intro"}, "new-intro was merged as main's V3, so it's closed")
+	refusedAs(t, owner, alice, []string{"branch", "new-intro"}, "was merged as v3 already")
+}
+
+// Refused twice while someone else keeps pushing the branch: each sync drops the version saved here and
+// never pushed, and the save that finishes it records that version's prompts with its own. A prompt one
+// sync carried isn't carried again by the next.
+func TestEverySyncCarriesAPromptOnce(t *testing.T) {
+	site, _, _, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--prompt", "sam-1", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+	priya := person(t, site, "Priya")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), priya, "clone", "alice/demo", other)
+	mustRun(t, other, priya, "switch", "new-intro")
+
+	for round, prompt := range []string{"sam-combine-1", "sam-combine-2"} {
+		colour := [...]string{"green", "blue"}[round]
+		put(t, other, "src/intro.txt", fmt.Sprintf("priya %d", round))
+		save(t, other, "-m", "priya's", "--prompt", fmt.Sprintf("priya-%d", round), "--change", "intro")
+		mustRun(t, other, priya, "push")
+		put(t, dir, "src/ending.txt", fmt.Sprintf("sam %d", round))
+		save(t, dir, "-m", "sam's ending", "--prompt", fmt.Sprintf("sam-%d", round), "--change", "ending")
+		refusedAs(t, dir, sam, []string{"push"}, "has a newer version on v2.video")
+		mustRun(t, dir, sam, "sync")
+		ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c="+colour+":size=320x240")
+		save(t, dir, "-m", "both", "--prompt", prompt, "--change", "both")
+	}
+	if got := mustJSON(t, commitAt(t, dir, intro+"v4")["prompts"]); got != `["sam-0","sam-combine-1","sam-1","sam-combine-2"]` {
+		t.Fatalf("new-intro v4's prompts: %s", got)
+	}
+}
+
+// The owner merged the branch while a version saved here was never pushed: sync moves that work into
+// the files on main, so its prompt has no version any more. The save on the next branch records it.
+func TestSyncOnAClosedBranchCarriesYourPrompts(t *testing.T) {
+	site, _, _, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--prompt", "punchier intro", "--change", "sam's")
+	mustRun(t, dir, sam, "push")
+	put(t, dir, "src/ending.txt", "pop ending")
+	save(t, dir, "-m", "pop ending", "--prompt", "make the ending pop", "--change", "ending")
+	mergeOnSite(t, site, "new-intro")
+
+	mustRun(t, dir, sam, "sync")
+	mustRun(t, dir, sam, "branch", "more")
+	save(t, dir, "-m", "more", "--prompt", "keep going", "--change", "more")
+	if got := mustJSON(t, commitAt(t, dir, "refs/v2/branch/more/v1")["prompts"]); got != `["make the ending pop","keep going"]` {
+		t.Fatalf("more v1's prompts: %s", got)
 	}
 }

@@ -303,3 +303,82 @@ func TestReleaseBinarySeesMainOnlyWithBranches(t *testing.T) {
 		t.Fatalf("branch list after the old restore:\n%s", out)
 	}
 }
+
+// Main's versions are v1, v2, ..., so a branch can't be called one: a branch named v2 and main's V2
+// would be two things with one name, and the branch's work would be the one to go. Every command that
+// takes a branch name says so.
+func TestBranchNameCantBeAVersion(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "one")
+	save(t, dir, "-m", "main one", "--change", "first")
+	for _, name := range []string{"v2", "v10"} {
+		for _, cmd := range [][]string{{"branch", name}, {"switch", name}, {"merge", name}} {
+			refused(t, dir, cmd, "can't be a branch name")
+		}
+	}
+	if out := mustRun(t, dir, nil, "branch"); out != "* main (v1)\n" {
+		t.Fatalf("a refused name made a branch:\n%s", out)
+	}
+}
+
+// Merging a branch that doesn't hold main's newest names the versions it misses, and only those: one a
+// sync on the branch already brought in isn't named again.
+func TestMergeNamesOnlyTheMainVersionsABranchMisses(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "main one")
+	save(t, dir, "-m", "main one", "--change", "first")
+	mustRun(t, dir, nil, "branch", "music")
+	put(t, dir, "src/music.txt", "drums")
+	save(t, dir, "-m", "drums", "--change", "music")
+	mustRun(t, dir, nil, "switch", "main")
+	put(t, dir, "src/intro.txt", "main two")
+	save(t, dir, "-m", "main two", "--change", "second")
+
+	mustRun(t, dir, nil, "switch", "music")
+	mustRun(t, dir, nil, "sync")
+	save(t, dir, "-m", "drums on main two", "--change", "both")
+	mustRun(t, dir, nil, "switch", "main")
+	put(t, dir, "src/outro.txt", "main three")
+	save(t, dir, "-m", "main three", "--change", "third")
+
+	out, code := v2(t, dir, gitIdentity, "merge", "music")
+	if code != 1 || !strings.Contains(out, `main's V3 "main three" isn't in it`) {
+		t.Fatalf("merge: exit %d: %s", code, out)
+	}
+	if strings.Contains(out, "V2") {
+		t.Fatalf("the refusal names main's V2, which music holds:\n%s", out)
+	}
+}
+
+// .v2ignore travels with the project but says what this folder never saves, so a move keeps it as it
+// is: a line added on a branch isn't unsaved work that blocks a switch. A real unsaved change names a
+// switch that runs.
+func TestSwitchKeepsAnIgnoreLineAddedOnABranch(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "main one")
+	save(t, dir, "-m", "main one", "--change", "first")
+	mustRun(t, dir, nil, "branch", "music")
+	appendTo(t, filepath.Join(dir, ".v2ignore"), "cache/\n")
+	writeRandom(t, filepath.Join(dir, "cache/big.bin"), 1<<16)
+	save(t, dir, "-m", "ignore the cache", "--change", "music")
+
+	for range 2 {
+		mustRun(t, dir, nil, "switch", "main")
+		mustRun(t, dir, nil, "switch", "music")
+	}
+	if !strings.Contains(read(t, filepath.Join(dir, ".v2ignore")), "cache/") {
+		t.Fatal("the line added on the branch is gone from .v2ignore")
+	}
+	if strings.Contains(read(t, filepath.Join(dir, ".v2/assets.json")), "cache/") {
+		t.Fatal("cache/big.bin was stored")
+	}
+
+	put(t, dir, "src/edit.txt", "not saved")
+	out, code := v2(t, dir, gitIdentity, "switch", "main")
+	if code != 1 || !strings.Contains(out, "run `v2 switch main` again") {
+		t.Fatalf("a refused switch names a command that doesn't run: exit %d: %s", code, out)
+	}
+}
