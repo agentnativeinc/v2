@@ -125,6 +125,31 @@ func releaseReadsMain(t *testing.T, dir string, music []byte) {
 	}
 }
 
+// The owner saves main's V3 with only a new render. Sam's branch merges it with nothing to render,
+// and must still be able to save that as a version and push it holding V3, so it can be merged.
+func TestBranchSavesAndPushesAMergeWithNothingToRender(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, "src/ending.txt", "my ending")
+	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, dir, sam, "push")
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "testsrc2=size=320x240")
+	save(t, owner, "-m", "rendered again", "--change", "sharper render")
+	mustRun(t, owner, alice, "push")
+
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "nothing to render") || !strings.Contains(out, "`v2 save`") {
+		t.Fatalf("sync with nothing to render didn't say to save: %s", out)
+	}
+	if out := save(t, dir, "-m", "on main's V3", "--change", "main's render"); !strings.Contains(out, "saved new-intro v2") {
+		t.Fatalf("save after the sync: %s", out)
+	}
+	if out := mustRun(t, dir, sam, "push"); strings.Contains(out, "main has a newer version") || readyOf(t, site, 2) == nil {
+		t.Fatalf("push after the sync didn't send a merge: %s", out)
+	}
+	if out := save(t, dir, "-m", "again", "--change", "again"); !strings.Contains(out, "nothing changed since the last save") {
+		t.Fatalf("a save with nothing new made a version: %s", out)
+	}
+}
+
 // A sync on a branch stopped after it wrote main's new version and before main moved: the next sync
 // finds nothing newer on v2.video and still moves main there.
 func TestStoppedSyncMovesMainOnRerun(t *testing.T) {

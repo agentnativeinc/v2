@@ -132,7 +132,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if status == "" && !in.replay {
+	if status == "" && !in.replay && !unversioned(dir) {
 		return "", nothingChanged(dir, in, cfg, assets)
 	}
 
@@ -181,6 +181,18 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	fmt.Printf("saved %s (%d files, %d binaries)\n", versionName(currentBranch(dir), version), len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
+}
+
+// unversioned says whether HEAD isn't the newest version of the branch the folder is on: a merge a
+// sync committed with nothing to render. Push sends only versions, so a save makes it one.
+func unversioned(dir string) bool {
+	refs := versionRefs(dir)
+	n, err := newestOn(dir, refs)
+	if err != nil || n == 0 {
+		return false
+	}
+	_, err = gitx.Run(dir, "diff", "--quiet", refs+tagOf(n), "HEAD")
+	return err != nil
 }
 
 // refuseMain refuses, in a collaborator's folder on main, a command that would add to main or leave

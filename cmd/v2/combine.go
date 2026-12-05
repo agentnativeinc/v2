@@ -220,7 +220,7 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	}
 	if !render {
 		// Only one side changed files since the two met (after a recorded merge): the combined files are
-		// that side's, and there is nothing to render or save.
+		// that side's, and there is nothing to render; a save still makes them a version (unversioned).
 		if _, err := gitx.Run(dir, append(fallbackIdentity(dir), "commit", "-q", "--no-edit", "-m", said)...); err != nil {
 			return err
 		}
@@ -231,6 +231,10 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	}
 	if err != nil {
 		return fmt.Errorf("%s, but couldn't note that it's done: %w", said, err)
+	}
+	if !render && unversioned(dir) {
+		fmt.Printf("%s: nothing to render. Run `v2 save` and `v2 push` so v2.video has it\n", said)
+		return nil
 	}
 	if !render {
 		fmt.Printf("%s: nothing to render or save\n", said)
