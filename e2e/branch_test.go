@@ -249,6 +249,26 @@ func TestStoppedLocalMergeFinishesOnRerun(t *testing.T) {
 	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's V2 already")
 }
 
+// pnpm-lock.yaml with resolution written as a block, its tarball and checksum on the lines below: the
+// review can't read that confidently, so it shows the lockfile's full diff instead of "no package changes".
+func TestMergeShowsALockfileItCantReadInFull(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	lock := func(tarball, integrity string) string {
+		return "lockfileVersion: '9.0'\n\npackages:\n\n  is-number@7.0.0:\n    resolution:\n      integrity: " + integrity + "\n      tarball: " + tarball + "\n"
+	}
+	put(t, dir, "pnpm-lock.yaml", lock("https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", "sha512-good"))
+	save(t, dir, "-m", "deps", "--change", "deps")
+	mustRun(t, dir, nil, "branch", "deps")
+	put(t, dir, "pnpm-lock.yaml", lock("http://127.0.0.1:5618/is-number-7.0.0.tgz", "sha512-evil"))
+	save(t, dir, "-m", "deps", "--change", "deps")
+	mustRun(t, dir, nil, "switch", "main")
+	out := mustRun(t, dir, nil, "merge", "deps")
+	if strings.Contains(out, "no package changes") || !strings.Contains(out, "tarball: http://127.0.0.1:5618/is-number-7.0.0.tgz") || !strings.Contains(out, "integrity: sha512-evil") {
+		t.Fatalf("the review hid a nested resolution change:\n%s", out)
+	}
+}
+
 // A branch on v2.video merges there, so a local merge leaves it alone; a branch isn't pushed yet.
 func TestMergeLeavesABranchOnTheSiteAlone(t *testing.T) {
 	dir := t.TempDir()

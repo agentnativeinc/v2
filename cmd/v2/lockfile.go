@@ -228,6 +228,11 @@ func indentedLock(text, section string, indent int) (map[string]lockPackage, boo
 			field, value, _ := strings.Cut(trimmed, " ")
 			field, value = strings.TrimSuffix(field, ":"), strings.Trim(value, `"`)
 			if slices.Contains(installFields, field) {
+				// A value on the lines below, or one YAML reads another way (|, >, an anchor, a tag),
+				// isn't the value on this line: the review shows the full diff instead.
+				if value == "" || strings.ContainsAny(value[:1], "|>&*!") {
+					return nil, false
+				}
 				pkg := out[key]
 				pkg.fields[field] = value
 				pkg.scripts = pkg.scripts || field == "requiresBuild" && value == "true"
