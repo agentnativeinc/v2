@@ -207,10 +207,10 @@ func TestMergeRefusesAMergeNobodyReviewed(t *testing.T) {
 	}
 }
 
-// A merge the owner's folder can't bring in, like one whose bundle git can't read, would leave every
-// folder of the video stuck: sync refuses it, and save and push refuse until it's in. Sync says the
-// owner can undo the merge on v2.video; once undone, the owner's folder goes on.
-func TestOwnerUndoesAMergeTheFolderCantBringIn(t *testing.T) {
+// A merge the owner's folder can't bring in, like one whose bundle git can't read, leaves every folder
+// of the video stuck: sync and clone refuse it, saying which merge it is and that it needs the v2 team,
+// and save refuses until it's in. The folder doesn't change.
+func TestAMergeTheFolderCantBringInIsNamed(t *testing.T) {
 	for _, how := range []string{"extra", "junk"} {
 		site, alice, owner, _, dir := proposed(t)
 		if how == "extra" {
@@ -225,7 +225,7 @@ func TestOwnerUndoesAMergeTheFolderCantBringIn(t *testing.T) {
 		}
 		mergeOnSite(t, site, "new-intro")
 		before := ownerState(t, owner)
-		hint := "V3 was merged on v2.video from the branch new-intro. If this fails the same way again, the video's owner can undo that merge on V3's page on v2.video, then run this again"
+		hint := "V3 was merged on v2.video from the branch new-intro. If this fails the same way again, v2 can't bring that merge into any folder, and nothing done in a folder fixes it. Tell the user that it needs the v2 team"
 		refusedAs(t, owner, alice, []string{"sync"}, hint)
 		where := t.TempDir()
 		if out, code := v2(t, where, alice, "clone", "alice/demo", filepath.Join(where, "again")); code != 1 || !strings.Contains(out, hint) {
@@ -236,17 +236,6 @@ func TestOwnerUndoesAMergeTheFolderCantBringIn(t *testing.T) {
 		must(t, os.Remove(filepath.Join(owner, "src/intro.txt")))
 		if ownerState(t, owner) != before {
 			t.Fatalf("%s: the refused sync changed the folder", how)
-		}
-
-		site.undoMerge()
-		if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "already up to date") {
-			t.Fatalf("%s, sync after the undo: %s", how, out)
-		}
-		put(t, owner, "src/intro.txt", "owner keeps working")
-		save(t, owner, "-m", "intro", "--prompt", "new intro", "--change", "intro")
-		mustRun(t, owner, alice, "push")
-		if newest := lastOf(site.pushes[len(site.pushes)-1]["versions"]); newest["n"] != 3.0 || newest["title"] != "intro" {
-			t.Fatalf("%s, push after the undo sent %v", how, newest)
 		}
 	}
 }

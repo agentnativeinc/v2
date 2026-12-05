@@ -121,9 +121,9 @@ func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) st
 	return c.fetch("media", media)
 }
 
-// stuckOn adds to err, from bringing in main's versions, that the video's owner can undo the newest of
-// them on v2.video when it was merged there from a branch: a merge this v2 can't bring in would
-// otherwise keep every folder of the video from going on.
+// stuckOn adds to err, from bringing in main's versions, that the newest of them was merged on v2.video
+// from a branch: a merge v2 can't bring in keeps every folder of the video from going on, and nothing
+// done in a folder gets past it.
 func stuckOn(c *cloner, versions []siteVersion, err error) error {
 	if err == nil || len(versions) == 0 {
 		return err
@@ -135,7 +135,7 @@ func stuckOn(c *cloner, versions []siteVersion, err error) error {
 	}
 	for _, b := range branches {
 		if b.MergedAs == newest {
-			return fmt.Errorf("%w\nV%d was merged on v2.video from the branch %s. If this fails the same way again, the video's owner can undo that merge on V%d's page on v2.video, then run this again", err, int(newest), b.Name, int(newest))
+			return fmt.Errorf("%w\nV%d was merged on v2.video from the branch %s. If this fails the same way again, v2 can't bring that merge into any folder, and nothing done in a folder fixes it. Tell the user that it needs the v2 team", err, int(newest), b.Name)
 		}
 	}
 	return err
