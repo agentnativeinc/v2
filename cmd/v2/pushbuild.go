@@ -30,6 +30,7 @@ type pushFile struct {
 type pushVersion struct {
 	N        int        `json:"n"`
 	Commit   string     `json:"commit"`
+	Parents  []string   `json:"parents,omitempty"`
 	Bundle   string     `json:"bundle"`
 	Title    string     `json:"title"`
 	Prompts  []string   `json:"prompts"`
@@ -175,6 +176,14 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 		N: n, Commit: strings.TrimSpace(commit), Bundle: b.addData([]byte(bundle)), Title: info.Message,
 		Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Readme: readme,
 		Changes: info.Changes, Assemble: info.Assemble, Render: info.Render, Files: []pushFile{},
+	}
+	// Main's version says what it was saved on, so v2.video refuses one saved on top of a branch's work.
+	if b.branch == "" {
+		line, err := gitx.Run(b.dir, "rev-list", "--parents", "-n", "1", ref)
+		if err != nil {
+			return pushVersion{}, err
+		}
+		pv.Parents = strings.Fields(line)[1:]
 	}
 	if b.branch != "" {
 		if pv.Proof, err = b.proofOf(b.dir, ref); err != nil {

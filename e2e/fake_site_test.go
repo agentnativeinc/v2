@@ -464,6 +464,10 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 			return
 		}
 	}
+	if n := f.notOnTop(args["versions"].([]any)); n != nil {
+		refuse(w, fmt.Sprintf("V%v wasn't saved on top of V%v, so nothing was pushed.", n, n.(float64)-1))
+		return
+	}
 	pushed := f.newOnMain(args["versions"].([]any))
 	f.pushes = append(f.pushes, args)
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
@@ -488,6 +492,26 @@ func (f *fakeSite) missingBlob(ver map[string]any, stored bool) string {
 		}
 	}
 	return ""
+}
+
+// notOnTop is the number of a version the push says was saved on something other than main's version
+// before it, like the site refuses, or nil.
+func (f *fakeSite) notOnTop(versions []any) any {
+	commits := map[float64]any{}
+	for _, v := range f.ownerVersions() {
+		commits[v["n"].(float64)] = v["commit"]
+	}
+	for _, v := range versions {
+		v := v.(map[string]any)
+		n := v["n"].(float64)
+		if parents, ok := v["parents"].([]any); ok && commits[n-1] != nil && !slices.Contains(parents, commits[n-1]) {
+			return n
+		}
+		if commits[n] == nil {
+			commits[n] = v["commit"]
+		}
+	}
+	return nil
 }
 
 // has says whether an earlier push to main sent ver.
