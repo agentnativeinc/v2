@@ -172,7 +172,7 @@ func TestLocalMerge(t *testing.T) {
 
 	head := git(t, dir, "rev-parse", "HEAD")
 	review := mustRun(t, dir, nil, "merge", "new-intro")
-	for _, want := range []string{"new-intro v1", "punchier intro", "new footage", "files it changes", ".claude/settings.json   <- can run commands", "Merging makes new-intro v2 main's V2", "`v2 merge new-intro` again"} {
+	for _, want := range []string{"new-intro v1", "punchier intro", "new footage", "files it changes", ".claude/settings.json   <- can run commands", "Merging makes new-intro v2 main's V2", "`v2 merge new-intro --yes`"} {
 		if !strings.Contains(review, want) {
 			t.Fatalf("review misses %q:\n%s", want, review)
 		}
@@ -181,9 +181,9 @@ func TestLocalMerge(t *testing.T) {
 		t.Fatal("the review changed the folder")
 	}
 	put(t, dir, "src/edit.txt", "not saved")
-	refused(t, dir, []string{"merge", "new-intro"}, "unsaved change", "src/edit.txt")
+	refused(t, dir, []string{"merge", "new-intro", "--yes"}, "unsaved change", "src/edit.txt")
 	git(t, dir, "checkout", "--", "src/edit.txt")
-	out := mustRun(t, dir, gitIdentity, "merge", "new-intro")
+	out := mustRun(t, dir, gitIdentity, "merge", "new-intro", "--yes")
 	if !strings.Contains(out, "main's V2 is new-intro v2 now") {
 		t.Fatalf("merge: %s", out)
 	}
@@ -216,18 +216,37 @@ func TestLocalMerge(t *testing.T) {
 	save(t, dir, "-m", "titles one", "--change", "titles")
 	mustRun(t, dir, nil, "switch", "main")
 	mustRun(t, dir, nil, "merge", "titles")
+	if out := mustRun(t, dir, nil, "merge", "titles"); !strings.Contains(out, "Merging makes titles v1 main's V3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+		t.Fatalf("a second merge without --yes merged: %s", out)
+	}
 	mustRun(t, dir, nil, "switch", "titles")
 	put(t, dir, "src/titles.txt", "two")
 	save(t, dir, "-m", "titles two", "--change", "titles")
 	mustRun(t, dir, nil, "switch", "main")
-	if out := mustRun(t, dir, nil, "merge", "titles"); !strings.Contains(out, "Merging makes titles v2 main's V3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
+	if out := mustRun(t, dir, nil, "merge", "titles", "--yes"); !strings.Contains(out, "Merging makes titles v2 main's V3") || git(t, dir, "tag", "--list") != "v1\nv2\n" {
 		t.Fatalf("merge after a new save didn't review again: %s", out)
 	}
-	mustRun(t, dir, gitIdentity, "merge", "titles")
+	mustRun(t, dir, gitIdentity, "merge", "titles", "--yes")
 	if read(t, filepath.Join(dir, "src/titles.txt")) != "two" || git(t, dir, "tag", "--list") != "v1\nv2\nv3\n" {
 		t.Fatal("titles v2 didn't become v3")
 	}
 	noneLost("titles")
+}
+
+// A merge stopped after main moved and before the files did (Ctrl-C while media is copied) is
+// finished by running it again.
+func TestStoppedLocalMergeFinishesOnRerun(t *testing.T) {
+	dir := branchedFolder(t)
+	mustRun(t, dir, nil, "switch", "main")
+	mustRun(t, dir, nil, "merge", "new-intro")
+	git(t, dir, "update-ref", "refs/tags/v2", "refs/v2/review/new-intro")
+	git(t, dir, "update-ref", "refs/heads/main", "refs/v2/review/new-intro")
+	if out := mustRun(t, dir, gitIdentity, "merge", "new-intro", "--yes"); !strings.Contains(out, "main's V2 is new-intro v2 now") {
+		t.Fatalf("merge run again after a stop: %s", out)
+	}
+	mediaIs(t, dir, "v2")
+	clean(t, dir)
+	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's V2 already")
 }
 
 // A branch on v2.video merges there, so a local merge leaves it alone; a branch isn't pushed yet.
@@ -451,7 +470,7 @@ func TestBranchFromAnOlderVersion(t *testing.T) {
 	if out := mustRun(t, dir, nil, "merge", "music"); !strings.Contains(out, "music's versions (2), made from main's V2:") || !strings.Contains(out, "Merging makes music v2 main's V5") {
 		t.Fatalf("merge review: %s", out)
 	}
-	mustRun(t, dir, nil, "merge", "music")
+	mustRun(t, dir, nil, "merge", "music", "--yes")
 	if read(t, filepath.Join(dir, "src/edit.txt")) != "four" || read(t, filepath.Join(dir, "src/music.txt")) != "drums" {
 		t.Fatal("main's V5 isn't V4 with music's work")
 	}

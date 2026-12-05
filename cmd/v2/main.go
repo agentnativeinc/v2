@@ -125,12 +125,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runPropose(".") },
 		},
-		&cobra.Command{
-			Use:   "merge <name>",
-			Short: "On main, review a branch; run again after the user's yes to make its newest version main's next one",
-			Args:  cobra.ExactArgs(1),
-			RunE:  func(_ *cobra.Command, args []string) error { return runMerge(".", args[0]) },
-		},
+		mergeCmd(),
 		&cobra.Command{
 			Use:   "update",
 			Short: "Replace this v2 with the latest release, checked against v2.video's signature",
@@ -164,6 +159,18 @@ func syncCmd() *cobra.Command {
 	}
 	c.Flags().StringArrayVar(&keep, "keep", nil, "in a sync under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
 	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
+	return c
+}
+
+func mergeCmd() *cobra.Command {
+	var yes bool
+	c := &cobra.Command{
+		Use:   "merge <name>",
+		Short: "On main, review a branch; with --yes after the user's yes, make the newest version the review showed main's next one",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runMerge(".", args[0], yes) },
+	}
+	c.Flags().BoolVar(&yes, "yes", false, "the user said yes to the review: merge what it showed, if nothing was pushed since")
 	return c
 }
 
