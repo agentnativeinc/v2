@@ -48,6 +48,16 @@ func versionName(branch, v string) string {
 	return branch + " " + v
 }
 
+// refuseVersionName refuses a branch called v1, v2, ...: those are main's versions, so the branch and
+// one of them would answer to the same name, and the branch's work would be what git loses. nothing
+// finishes its message ("made", "switched", "merged").
+func refuseVersionName(name, nothing string) error {
+	if !versionTag.MatchString(name) {
+		return nil
+	}
+	return fmt.Errorf("nothing %s: %q can't be a branch name; v1, v2, ... are main's own versions. Name a branch for what it changes, like new-intro", nothing, name)
+}
+
 func hasRef(dir, ref string) bool {
 	_, err := gitx.Run(dir, "rev-parse", "-q", "--verify", ref)
 	return err == nil
@@ -164,6 +174,9 @@ func runBranch(dir string, args []string) error {
 		return listBranches(dir)
 	}
 	name := args[0]
+	if err := refuseVersionName(name, "made"); err != nil {
+		return err
+	}
 	switch {
 	case !branchName.MatchString(name) || name == "main":
 		return fmt.Errorf("nothing made: %q can't be a branch name; use lowercase letters, digits and dashes, up to 40, and not main", name)
@@ -269,6 +282,9 @@ func runSwitch(dir, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseVersionName(name, "switched"); err != nil {
+		return err
+	}
 	if name == currentBranch(dir) {
 		fmt.Printf("already on %s\n", name)
 		return nil
@@ -284,7 +300,7 @@ func runSwitch(dir, name string) error {
 	if err := refuseSync(dir, "switched"); err != nil {
 		return err
 	}
-	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
+	if err := refuseUnsaved(dir, "switch to "+name, "switch "+name); err != nil {
 		return err
 	}
 	return moveOnto(dir, name)
@@ -332,7 +348,7 @@ func switchToSite(dir, name string) error {
 	if err := refuseSync(dir, "switched"); err != nil {
 		return err
 	}
-	if err := refuseUnsaved(dir, "switch to "+name); err != nil {
+	if err := refuseUnsaved(dir, "switch to "+name, "switch "+name); err != nil {
 		return err
 	}
 	versions := make([]siteVersion, 0, len(b.Versions))
@@ -372,6 +388,9 @@ func switchToSite(dir, name string) error {
 func runMerge(dir, name string) error {
 	dir, err := startBranches(dir)
 	if err != nil {
+		return err
+	}
+	if err := refuseVersionName(name, "merged"); err != nil {
 		return err
 	}
 	if on := currentBranch(dir); on != "main" {
@@ -493,11 +512,20 @@ func reviewBranch(dir, name, refs string, upTo, here int, changed changes) error
 }
 
 // behindMain refuses a merge of branch name whose newest version doesn't hold main's newest, here,
-// naming main's versions it would undo.
+// naming main's versions it would undo. Which those are is read from the branch itself, not from the
+// version it was made from: a sync on the branch brought in main's versions up to some later one.
 func behindMain(dir, name string, here int) error {
 	fork, _ := strconv.Atoi(branchConfig(dir, name, "fork"))
+	refs := branchRefs + name + "/"
+	upTo, err := newestOn(dir, refs)
+	if err != nil {
+		return err
+	}
 	var missed []string
 	for n := fork + 1; n <= here; n++ {
+		if holds(dir, refs+tagOf(upTo), tagOf(n)+"^{commit}") {
+			continue
+		}
 		info, err := commitAt(dir, tagOf(n))
 		if err != nil {
 			return err

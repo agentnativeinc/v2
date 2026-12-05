@@ -35,7 +35,7 @@ func runRestore(dir, v string) error {
 	if err := refuseSync(dir, "restored"); err != nil {
 		return err
 	}
-	if err := refuseUnsaved(dir, "restore "+v); err != nil {
+	if err := refuseUnsaved(dir, "restore "+v, "restore "+v); err != nil {
 		return err
 	}
 	if err := refuseBehind(dir, "restored", "restore "+v); err != nil {
@@ -140,8 +140,9 @@ func moveTo(dir, rev, what string) error {
 	return nil
 }
 
-// refuseUnsaved refuses to do what, like "restore v1", while the folder has unsaved changes.
-func refuseUnsaved(dir, what string) error {
+// refuseUnsaved refuses to do what, like "restore v1", while the folder has unsaved changes. again is
+// the command that does it, without the leading `v2`: "switch main" for what reads "switch to main".
+func refuseUnsaved(dir, what, again string) error {
 	dirty, err := unsaved(dir)
 	if err != nil {
 		return err
@@ -155,7 +156,7 @@ func refuseUnsaved(dir, what string) error {
 	}
 	return fmt.Errorf("can't %s: %d unsaved change(s) would be lost:\n  %s\n"+
 		"Save them first with `v2 save -m \"...\" --change \"...\"`, then run `v2 %s` again.",
-		what, len(dirty), strings.Join(shown, "\n  "), what)
+		what, len(dirty), strings.Join(shown, "\n  "), again)
 }
 
 func fetchMedia(dir, what string, current, target map[string]asset) (map[string]string, error) {
@@ -226,6 +227,14 @@ func unsaved(dir string) ([]string, error) {
 		code, path := strings.TrimSpace(entry[:2]), entry[3:]
 		if code[0] == 'R' || code[0] == 'C' {
 			i++
+		}
+		// A move keeps the folder's own .v2ignore (moveTo), so a line added to it can't be lost by one
+		// and doesn't hold one up; the next save records it. A deleted .v2ignore does come back, so
+		// that still counts.
+		if path == ".v2ignore" {
+			if _, err := os.Lstat(filepath.Join(dir, path)); err == nil {
+				continue
+			}
 		}
 		_, isMedia := onDisk[path]
 		_, isAsset := saved[path]

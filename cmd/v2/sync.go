@@ -155,14 +155,35 @@ func saveFirst(dir string) error {
 }
 
 // siteMain is main's versions on v2.video, checked like a clone's, since their hashes become paths in
-// .v2/objects.
+// .v2/objects. It also notes which of this folder's branches were merged there.
 func siteMain(c *cloner) ([]siteVersion, error) {
 	var p siteProject
 	if err := c.l.call("query", "cli:clone", c.l.authed(map[string]any{"videoId": c.videoID, "branches": true}), &p); err != nil {
 		return nil, err
 	}
+	if err := recordMerged(c.dir, p.Branches); err != nil {
+		return nil, err
+	}
 	plan, err := planClone(p)
 	return slices.Concat(plan.git, plan.replay), err
+}
+
+// recordMerged notes, for each branch in this folder that was merged on v2.video, which of main's
+// versions it became, so the branch list, switch, save and push all treat it as closed. A folder sees
+// a merge of a branch it isn't on only here: nothing else looks the branch up again.
+func recordMerged(dir string, site []branchSummary) error {
+	for _, b := range site {
+		if b.MergedAs == 0 || !branchName.MatchString(b.Name) || !hasRef(dir, "refs/heads/"+b.Name) {
+			continue
+		}
+		if branchConfig(dir, b.Name, "merged") != "" {
+			continue
+		}
+		if _, err := gitx.Run(dir, "config", "branch."+b.Name+".v2merged", tagOf(int(b.MergedAs))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // syncMain brings main's newer versions on v2.video into a folder on main, under its own versions saved
@@ -284,6 +305,11 @@ func syncClosed(dir string, c *cloner, branch string, merged int, newest string)
 	upTo := 0
 	if work {
 		upTo = merged
+		// The versions saved here after the branch's newest on v2.video keep no number of their own
+		// here: their work goes into the files, so their prompts go to the next save.
+		if err := noteCarry(dir, branchRefs+branch+"/", newest); err != nil {
+			return err
+		}
 	}
 	if err := bringMain(dir, c, upTo); err != nil {
 		return err
@@ -630,6 +656,10 @@ func readOwn(dir string) *ownSync {
 // retag makes the folder's versions the site's: the versions saved here and never pushed lose their
 // numbers (their work is in HEAD), and the site's newer versions get theirs. Run again, it does the same.
 func (st *ownSync) retag(dir string) error {
+	// Noted before the numbers move, while the versions losing them are still under their refs.
+	if err := noteCarry(dir, versionRefs(dir), st.Tip); err != nil {
+		return err
+	}
 	for ref := range st.Tags {
 		if _, err := gitx.Run(dir, "update-ref", "-d", ref); err != nil {
 			return err
@@ -673,6 +703,9 @@ func (st *ownSync) undo(dir string) error {
 		if _, err := gitx.Run(dir, "update-ref", ref, commit); err != nil {
 			return err
 		}
+	}
+	if err := dropCarry(dir); err != nil {
+		return err
 	}
 	return st.done(dir)
 }
@@ -746,25 +779,73 @@ func commitUnsaved(dir string) error {
 	return err
 }
 
-// carriedPrompts is the prompts of the folder's versions that a sync under way took the numbers of
-// (saved here, never pushed), oldest first: the save that finishes it records them with its own.
+// carryPath is where a sync notes the prompts of versions it left without a number, their work in the
+// files: the next save records them with its own, so no prompt is lost with its version. It is written
+// once per sync, so a prompt a save already recorded is never noted again.
+func carryPath(dir string) (string, error) {
+	return gitPath(dir, "v2-carry")
+}
+
+// noteCarry notes the prompts of the versions under refs that commit doesn't hold: those are the ones
+// a sync left without a number, their work in the files.
+func noteCarry(dir, refs, commit string) error {
+	numbers, err := numbersUnder(dir, refs)
+	if err != nil {
+		return err
+	}
+	var prompts []string
+	for _, n := range numbers {
+		if holds(dir, commit, refs+tagOf(n)+"^{commit}") {
+			continue
+		}
+		info, err := commitAt(dir, refs+tagOf(n))
+		if err != nil {
+			return err
+		}
+		prompts = append(prompts, info.Prompts...)
+	}
+	if len(prompts) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(prompts)
+	if err != nil {
+		return err
+	}
+	path, err := carryPath(dir)
+	if err != nil {
+		return err
+	}
+	return walk.WriteFile(path, data)
+}
+
+// carriedPrompts is the prompts a sync noted for this save, oldest version first.
 func carriedPrompts(dir string) ([]string, error) {
-	if !merging(dir) || readOwn(dir) == nil {
+	path, err := carryPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		return nil, nil
 	}
-	// The commits that saved a version and aren't one now; the unsaved work sync committed leaves
-	// commit.json alone.
-	out, err := gitx.Run(dir, "rev-list", "--reverse", "HEAD", "--not", "--tags=v*", "--glob="+versionRefs(dir)+"v*", "--", commitFile)
 	if err != nil {
 		return nil, err
 	}
 	var prompts []string
-	for commit := range strings.FieldsSeq(out) {
-		info, err := commitAt(dir, commit)
-		if err != nil {
-			return nil, err
-		}
-		prompts = append(prompts, info.Prompts...)
+	if err := json.Unmarshal(data, &prompts); err != nil {
+		return nil, fmt.Errorf("bad %s: %w", path, err)
 	}
 	return prompts, nil
+}
+
+// dropCarry forgets the prompts a sync noted, once a save has recorded them or the sync was undone.
+func dropCarry(dir string) error {
+	path, err := carryPath(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
