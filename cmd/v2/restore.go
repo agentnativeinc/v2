@@ -25,40 +25,83 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
+	rev := versionRefs(dir) + v
 	if !slices.Contains(versions, v) {
 		return fmt.Errorf("no version %s; run `v2 log` to see versions", v)
 	}
-	if err := refuseUnsaved(dir, v); err != nil {
+	if err := refuseMain(dir, "restored"); err != nil {
+		return err
+	}
+	if err := refuseSync(dir, "restored"); err != nil {
+		return err
+	}
+	if err := refuseUnsaved(dir, "restore "+v, "restore "+v); err != nil {
+		return err
+	}
+	if _, err := refuseBehind(dir, "restored", "restore "+v, false); err != nil {
 		return err
 	}
 
+	// v's render and assemble may have come from flags, which its config doesn't hold.
+	was, err := commitAt(dir, rev)
+	if err != nil {
+		return err
+	}
+	if err := moveTo(dir, rev, "restore "+v); err != nil {
+		return err
+	}
+
+	newVersion, err := saveVersion(dir, saveInput{message: "restore " + v, changes: []change{{Text: "restored " + v + " exactly"}}, assemble: was.Assemble, render: was.Render})
+	if err != nil {
+		return err
+	}
+	branch := currentBranch(dir)
+	if newVersion == "" {
+		fmt.Printf("already at %s's state; nothing to restore\n", versionName(branch, v))
+	} else {
+		fmt.Printf("restored %s (saved as %s)\n", versionName(branch, v), versionName(branch, newVersion))
+	}
+	return nil
+}
+
+// moveTo puts the folder in rev's state exactly, media included. what names the move in its errors,
+// like "restore v1".
+func moveTo(dir, rev, what string) error {
 	current, err := readAssets(dir)
 	if err != nil {
 		return err
 	}
-	target, err := assetsAt(dir, v)
+	target, err := assetsAt(dir, rev)
 	if err != nil {
 		return err
 	}
-	// v's render and assemble may have come from flags, which its config doesn't hold.
-	was, err := commitAt(dir, v)
+	info, err := commitAt(dir, rev)
 	if err != nil {
 		return err
+	}
+	if err := fetchMissing(dir, what, target, info.Render); err != nil {
+		return err
+	}
+	// A render v2.video no longer keeps (it drops the videos of a branch's earlier versions once the
+	// branch is merged) comes back as files only: the old video at its path goes, and the user renders it again.
+	render, gone := target[info.Render]
+	if gone = gone && !store.Has(objectsDir(dir), render.Sha256); gone {
+		delete(target, info.Render)
 	}
 	// Media is fetched first, so nothing in the folder changes if an object is missing or corrupt.
-	fetched, err := fetchMedia(dir, v, current, target)
+	fetched, err := fetchMedia(dir, what, current, target)
 	defer removeTemps(fetched)
 	if err != nil {
 		return err
 	}
 
-	// What git ignores now (a .env with API keys, caches) must stay ignored after v's older
-	// .gitignore comes back, or the restore's save would commit it.
+	// What git ignores now (a .env with API keys, caches) must stay ignored after rev's
+	// .gitignore comes back, or the next save would commit it.
 	ignoredNow, err := gitx.IgnoredOthers(dir, "--exclude-standard")
 	if err != nil {
 		return err
 	}
-	// .v2ignore only grows: an older version's copy must not stop ignoring what's ignored now.
+	// .v2ignore only grows: another version's copy must not stop ignoring what's ignored now.
 	v2ignore, err := os.ReadFile(filepath.Join(dir, ".v2ignore"))
 	hadV2ignore := err == nil
 	if err != nil && !os.IsNotExist(err) {
@@ -68,15 +111,15 @@ func runRestore(dir, v string) error {
 	if err := removeMedia(dir, current, target); err != nil {
 		return err
 	}
-	// --no-overlay is restore's default: text files that v doesn't have are removed too. The Mac's ._
+	// --no-overlay is restore's default: text files that rev doesn't have are removed too. The Mac's ._
 	// files an old version tracks are left as they are, like clone leaves them.
-	if _, err := gitx.Run(dir, "restore", "--source="+v, "--staged", "--worktree", "--", ".", ":(exclude,glob)**/._*", ":(exclude,glob)**/._*/**"); err != nil {
+	if _, err := gitx.Run(dir, "restore", "--source="+rev, "--staged", "--worktree", "--", ".", ":(exclude,glob)**/._*", ":(exclude,glob)**/._*/**"); err != nil {
 		return err
 	}
 	restored := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("restore of %s stopped halfway at %s (run `v2 restore` with your latest version to undo): %w", v, path, err)
+			return fmt.Errorf("%s stopped halfway at %s (run `v2 restore` with your latest version to undo): %w", what, path, err)
 		}
 		restored[path] = target[path].Sha256
 	}
@@ -91,20 +134,15 @@ func runRestore(dir, v string) error {
 	if err := keepIgnored(dir, ignoredNow); err != nil {
 		return err
 	}
-
-	newVersion, err := runSave(dir, saveInput{message: "restore " + v, changes: []change{{Text: "restored " + v + " exactly"}}, assemble: was.Assemble, render: was.Render})
-	if err != nil {
-		return err
-	}
-	if newVersion == "" {
-		fmt.Printf("already at %s's state; nothing to restore\n", v)
-	} else {
-		fmt.Printf("restored %s (saved as %s)\n", v, newVersion)
+	if gone {
+		fmt.Printf("%s: its video %s wasn't kept on v2.video, so it isn't back. Render the video again, then `v2 save`\n", what, info.Render)
 	}
 	return nil
 }
 
-func refuseUnsaved(dir, v string) error {
+// refuseUnsaved refuses to do what, like "restore v1", while the folder has unsaved changes. again is
+// the command that does it, without the leading `v2`: "switch main" for what reads "switch to main".
+func refuseUnsaved(dir, what, again string) error {
 	dirty, err := unsaved(dir)
 	if err != nil {
 		return err
@@ -116,23 +154,27 @@ func refuseUnsaved(dir, v string) error {
 	if len(shown) > 10 {
 		shown = append(slices.Clone(dirty[:10]), fmt.Sprintf("... and %d more", len(dirty)-10))
 	}
-	return fmt.Errorf("can't restore %s: %d unsaved change(s) would be lost:\n  %s\n"+
-		"Save them first with `v2 save -m \"...\" --change \"...\"`, then run `v2 restore %s` again.",
-		v, len(dirty), strings.Join(shown, "\n  "), v)
+	saveThem := "Save them first with `v2 save -m \"...\" --change \"...\"`"
+	if refuseMain(dir, "") != nil {
+		saveThem = "Saving them here is refused: " + ownersMain
+	}
+	return fmt.Errorf("can't %s: %d unsaved change(s) would be lost:\n  %s\n"+
+		"%s, then run `v2 %s` again.",
+		what, len(dirty), strings.Join(shown, "\n  "), saveThem, again)
 }
 
-func fetchMedia(dir, v string, current, target map[string]asset) (map[string]string, error) {
+func fetchMedia(dir, what string, current, target map[string]asset) (map[string]string, error) {
 	fetched := map[string]string{}
 	for _, path := range slices.Sorted(maps.Keys(target)) {
 		if current[path].Sha256 == target[path].Sha256 {
 			continue
 		}
 		if !writable(dir, path) {
-			return fetched, fmt.Errorf("can't restore %s, nothing was changed: %s goes through a link or isn't inside the project", v, path)
+			return fetched, fmt.Errorf("can't %s, nothing was changed: %s goes through a link or isn't inside the project", what, path)
 		}
 		tmp := filepath.Join(dir, path) + ".restore.v2tmp"
 		if err := store.Get(objectsDir(dir), target[path].Sha256, tmp); err != nil {
-			return fetched, fmt.Errorf("can't restore %s, nothing was changed: %s: %w", v, path, err)
+			return fetched, fmt.Errorf("can't %s, nothing was changed: %s: %w", what, path, err)
 		}
 		fetched[path] = tmp
 	}
@@ -189,6 +231,14 @@ func unsaved(dir string) ([]string, error) {
 		code, path := strings.TrimSpace(entry[:2]), entry[3:]
 		if code[0] == 'R' || code[0] == 'C' {
 			i++
+		}
+		// A move keeps the folder's own .v2ignore (moveTo), so a line added to it can't be lost by one
+		// and doesn't hold one up; the next save records it. A deleted .v2ignore does come back, so
+		// that still counts.
+		if path == ".v2ignore" {
+			if _, err := os.Lstat(filepath.Join(dir, path)); err == nil {
+				continue
+			}
 		}
 		_, isMedia := onDisk[path]
 		_, isAsset := saved[path]

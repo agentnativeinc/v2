@@ -27,9 +27,32 @@ func TestMain(m *testing.M) {
 	}
 	bin = filepath.Join(dir, "v2")
 	goBuild(bin, "")
+	home := isolateHome()
 	code := m.Run()
 	_ = os.RemoveAll(dir)
+	_ = os.RemoveAll(home)
 	os.Exit(code)
+}
+
+// isolateHome gives every test an empty HOME, so none reads the developer's own login: save asks the
+// site whether it has a newer version. Go keeps its own settings and caches, so builds stay fast.
+func isolateHome() string {
+	names := []string{"GOENV", "GOCACHE", "GOMODCACHE", "GOPATH"}
+	values, err := exec.Command("go", append([]string{"env"}, names...)...).Output()
+	if err != nil {
+		panic(err)
+	}
+	home, err := os.MkdirTemp("", "v2home")
+	if err != nil {
+		panic(err)
+	}
+	for i, value := range strings.Split(strings.TrimSpace(string(values)), "\n") {
+		err = errors.Join(err, os.Setenv(names[i], value))
+	}
+	if err = errors.Join(err, os.Setenv("HOME", home)); err != nil {
+		panic(err)
+	}
+	return home
 }
 
 // goBuild builds the v2 binary at path with -ldflags flags.

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,26 @@ import (
 // siteProject turns what the last push sent into what cli:clone returns.
 func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 	t.Helper()
+	versions := cloneVersions(t, f.pushes[len(f.pushes)-1]["versions"])
+	return map[string]any{"videoId": "vid1", "mine": mine, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+}
+
+// cloneVersions is a push's versions as cli:clone answers them.
+func cloneVersions(t *testing.T, pushed any) []map[string]any {
+	t.Helper()
+	return cloneShaped(pushed)
+}
+
+// cloneShaped is cloneVersions for the fake site's own answers, which have no test to fail.
+func cloneShaped(pushed any) []map[string]any {
+	b, err := json.Marshal(pushed)
+	if err != nil {
+		panic(err)
+	}
 	var versions []map[string]any
-	recode(t, f.pushes[len(f.pushes)-1]["versions"], &versions)
+	if err := json.Unmarshal(b, &versions); err != nil {
+		panic(err)
+	}
 	for _, v := range versions {
 		at, _ := time.Parse(time.RFC3339, v["savedAt"].(string))
 		v["savedAt"] = float64(at.UnixMilli())
@@ -26,7 +45,7 @@ func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"videoId": "vid1", "mine": mine, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
+	return versions
 }
 
 // pushedProject is a two-version project on the fake site: v1's clip is gone from v2, so only history has it.
@@ -692,4 +711,17 @@ func TestCloneNamesSettingsThatRunCommands(t *testing.T) {
 			t.Fatalf("mine=%v: warned=%v:\n%s", mine, warned, out)
 		}
 	}
+}
+
+// storageCalls are the calls that look up and upload a push's files.
+var storageCalls = []string{"cli:missingBlobs", "cli:r2Start", "cli:r2Parts", "cli:r2Complete"}
+
+// asked says whether a cli:missingBlobs call after the first `from` of them asked about hash.
+func asked(site *fakeSite, from int, hash string) bool {
+	for _, args := range site.argsOf["cli:missingBlobs"][from:] {
+		if slices.Contains(args["hashes"].([]any), any(hash)) {
+			return true
+		}
+	}
+	return false
 }

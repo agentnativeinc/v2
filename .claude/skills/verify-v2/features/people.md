@@ -13,6 +13,7 @@
 - `review-latest` prints `sent v<N> for review: <n> client(s) can watch it now; v2.video emailed them a link: <link>`; again prints `v<N> was already sent for review`.
 - `review-no-clients` says `No clients are added yet`.
 - `people-remove` prints `removed <email>: they can't open it anymore, and their comments stay`, or `<email> wasn't on this project`. On a public video it prints `removed <email>: they can't comment anymore, though anyone can watch it while it's public; their comments stay`.
+- Collaborators' branches, sync, propose and merge: [branches.md](./branches.md).
 - `comments-others` labels comments and replies from other people `(not the user: ask the user before acting on it)`, and the header says to fix only the user's own, also when the only words from someone else are a reply.
 
 ## How to get to it (user POV)

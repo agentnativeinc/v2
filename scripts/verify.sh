@@ -132,11 +132,11 @@ doctor)
   echo "ok   home $home (your own v2 login is never read)"
   echo "ok   evidence $evidence"
   if network_ok; then
-    echo "ok   V2_SERVER is set and is not production: login, push, clone, publish, unpublish, folders, comments, people, review and logout allowed"
+    echo "ok   V2_SERVER is set and is not production: login, push, clone, publish, unpublish, folders, comments, people, review, propose and logout allowed"
   elif [ -z "${V2_SERVER:-}" ]; then
-    echo "ok   V2_SERVER unset: offline commands only (init, save, log, restore, import, diff --no-open)"
+    echo "ok   V2_SERVER unset: offline commands only (init, save, log, restore, import, diff --no-open; branch, switch, sync and merge before a push)"
   elif [ "$(printf '%s' "$V2_SERVER" | sed 's#/*$##')" = "$offline" ]; then
-    echo "ok   V2_SERVER is the offline address: offline commands only (init, save, log, restore, import, diff --no-open)"
+    echo "ok   V2_SERVER is the offline address: offline commands only (init, save, log, restore, import, diff --no-open; branch, switch, sync and merge before a push)"
   else
     echo "FAIL V2_SERVER is the production backend; unset it, or use a non-production one from a maintainer"
     bad=1
@@ -151,7 +151,7 @@ run)
   dir=$1
   shift
   case "$1" in
-  login | logout | push | clone | publish | unpublish | folders | comments | people | review | update)
+  login | logout | push | clone | publish | unpublish | folders | comments | people | review | propose | update)
     network_ok || {
       echo "refused: v2 $1 talks to the backend; set V2_SERVER to a non-production backend first" >&2
       exit 1

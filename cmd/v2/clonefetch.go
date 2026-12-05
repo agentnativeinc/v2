@@ -5,13 +5,16 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
 
+	"github.com/agentnativeinc/v2/internal/gitx"
 	"github.com/agentnativeinc/v2/internal/store"
 )
 
@@ -26,9 +29,12 @@ type siteBlob struct {
 }
 
 // need is a blob the clone wants. Without must, a blob the site has no copy of is skipped with a warning.
+// A version's render may be gone: v2.video stops keeping the videos of a branch's earlier versions once
+// the owner merges it, so one it no longer has is left out and noted in gone.
 type need struct {
 	sum, path string
 	must      bool
+	render    bool
 }
 
 func (c *cloner) fetchReplayed(plan clonePlan, needs []need) error {
@@ -72,8 +78,21 @@ func (c *cloner) fetch(what string, needs []need) error {
 			}
 		}
 	}
+	if err := c.unlisted(needs, have, blobs); err != nil {
+		return err
+	}
+	return c.download(what, needs, blobs)
+}
+
+// unlisted handles the needs that are neither stored nor on v2.video: a must fails the clone, a render
+// is noted as gone, and anything else is skipped.
+func (c *cloner) unlisted(needs []need, have map[string]bool, blobs map[string]siteBlob) error {
 	for _, n := range needs {
 		if _, ok := blobs[n.sum]; ok || have[n.sum] {
+			continue
+		}
+		if c.renderOnly(n.sum, needs) {
+			c.noteGone(n.sum, needs)
 			continue
 		}
 		if n.must {
@@ -81,6 +100,11 @@ func (c *cloner) fetch(what string, needs []need) error {
 		}
 		c.skipped[n.path] = true
 	}
+	return nil
+}
+
+// download gets blobs into the store. A render v2.video lists but storage no longer has is noted as gone.
+func (c *cloner) download(what string, needs []need, blobs map[string]siteBlob) error {
 	sent := &store.Progress{}
 	for _, b := range blobs {
 		sent.Total += int64(b.Size)
@@ -90,11 +114,34 @@ func (c *cloner) fetch(what string, needs []need) error {
 	}
 	fmt.Printf("%s: %d file(s), %.1f MB\n", what, len(blobs), float64(sent.Total)/1e6)
 	for _, sum := range slices.Sorted(maps.Keys(blobs)) {
-		if err := download(c.objects, blobs[sum], sent); err != nil {
+		err := download(c.objects, blobs[sum], sent)
+		var status statusError
+		if errors.As(err, &status) && status.code == http.StatusNotFound && c.renderOnly(sum, needs) {
+			c.noteGone(sum, needs)
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("%w\nNothing is lost: run the same command again to continue", err)
 		}
 	}
 	return nil
+}
+
+// renderOnly says whether every need for sum is a version's render, which v2.video may no longer keep.
+func (c *cloner) renderOnly(sum string, needs []need) bool {
+	return !slices.ContainsFunc(needs, func(n need) bool { return n.sum == sum && !n.render })
+}
+
+// noteGone notes the renders with hash sum as gone from v2.video.
+func (c *cloner) noteGone(sum string, needs []need) {
+	if c.gone == nil {
+		c.gone = map[string]bool{}
+	}
+	for _, n := range needs {
+		if n.sum == sum {
+			c.gone[n.path] = true
+		}
+	}
 }
 
 // download puts a blob in the store under its hash, and only after its bytes check out.
@@ -136,4 +183,45 @@ func getParts(urls []string, tmp string, sent *store.Progress) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), closeErr
+}
+
+// fetchMissing downloads from v2.video the media of target that this folder doesn't have, render being
+// the version's video: a folder switched to a branch on v2.video holds only its newest version's.
+// A render v2.video no longer keeps is left out, as clone leaves it out.
+func fetchMissing(dir, what string, target map[string]asset, render string) error {
+	var needs []need
+	for _, p := range slices.Sorted(maps.Keys(target)) {
+		if sum := target[p].Sha256; !store.Has(objectsDir(dir), sum) {
+			needs = append(needs, need{sum: sum, path: p, must: true, render: p == render})
+		}
+	}
+	videoID := gitx.Config(dir, "v2.video")
+	if len(needs) == 0 || videoID == "" {
+		return nil
+	}
+	l, err := readLogin()
+	if err != nil {
+		return fmt.Errorf("can't %s, nothing was changed: %s isn't in this folder yet and comes from v2.video: %w", what, needs[0].path, err)
+	}
+	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	return c.fetch(what, needs)
+}
+
+// fetchRenders downloads, for the diff page, the videos of the versions under refs this folder doesn't
+// have, when v2.video answers: one switched to a branch there holds only its newest version's.
+func fetchRenders(dir, refs string) {
+	versions, err := versionsUnder(dir, refs)
+	if err != nil {
+		return
+	}
+	for _, v := range versions {
+		info, err := commitAt(dir, refs+v)
+		if err != nil || info.Render == "" {
+			continue
+		}
+		assets, err := assetsAt(dir, refs+v)
+		if r, ok := assets[info.Render]; err == nil && ok {
+			_ = fetchMissing(dir, "show "+v+"'s video", map[string]asset{info.Render: r}, info.Render)
+		}
+	}
 }

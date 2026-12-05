@@ -51,18 +51,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 				return runInit(".")
 			},
 		},
-		&cobra.Command{
-			Use:   "clone <address> [dir]",
-			Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
-			Args:  cobra.RangeArgs(1, 2),
-			RunE: func(_ *cobra.Command, args []string) error {
-				dir := ""
-				if len(args) == 2 {
-					dir = args[1]
-				}
-				return runClone(args[0], dir)
-			},
-		},
+		cloneCmd(),
 		importCmd(),
 		saveCmd(),
 		diffCmd(),
@@ -113,10 +102,30 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		foldersCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
-			Short: "Bring the folder back to version N exactly (saved as a new version)",
+			Short: "Bring the folder back to version N of the branch it is on exactly (saved as a new version)",
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
+		syncCmd(),
+		&cobra.Command{
+			Use:   "branch [name] [vN]",
+			Short: "List the branches; with a name, make that branch from main's newest version, or from main's vN, and move this folder onto it",
+			Args:  cobra.MaximumNArgs(2),
+			RunE:  func(_ *cobra.Command, args []string) error { return runBranch(".", args) },
+		},
+		&cobra.Command{
+			Use:   "switch <name>",
+			Short: "Move this folder to a branch's newest version, or to main",
+			Args:  cobra.ExactArgs(1),
+			RunE:  func(_ *cobra.Command, args []string) error { return runSwitch(".", args[0]) },
+		},
+		&cobra.Command{
+			Use:   "propose",
+			Short: "Ask the video's owner to merge the branch this folder is on into main",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return runPropose(".") },
+		},
+		mergeCmd(),
 		&cobra.Command{
 			Use:   "update",
 			Short: "Replace this v2 with the latest release, checked against v2.video's signature",
@@ -131,6 +140,40 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 	}
 }
 
+func syncCmd() *cobra.Command {
+	var keep []string
+	var undo bool
+	c := &cobra.Command{
+		Use:   "sync",
+		Short: "Bring in what's newer on v2.video: main's newer versions, or on a branch its own and then main's",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if undo {
+				return undoSync(".")
+			}
+			if len(keep) > 0 {
+				return keepFiles(".", keep)
+			}
+			return runSync(".")
+		},
+	}
+	c.Flags().StringArrayVar(&keep, "keep", nil, "in a sync under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
+	return c
+}
+
+func mergeCmd() *cobra.Command {
+	var yes bool
+	c := &cobra.Command{
+		Use:   "merge <name>",
+		Short: "On main, review a branch; with --yes after the user's yes, make the newest version the review showed main's next one",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runMerge(".", args[0], yes) },
+	}
+	c.Flags().BoolVar(&yes, "yes", false, "the user said yes to the review: merge what it showed, if nothing was pushed since")
+	return c
+}
+
 func peopleCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "people",
@@ -141,7 +184,7 @@ func peopleCmd() *cobra.Command {
 	var client bool
 	add := &cobra.Command{
 		Use:   "add <email>...",
-		Short: "Let these emails watch and comment on this project (as collaborators, or clients with --client)",
+		Short: "Add these emails to this project: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}
@@ -234,4 +277,19 @@ func diffCmd() *cobra.Command {
 	c.Flags().IntVar(&port, "port", 0, "port to serve on (default: any free one)")
 	c.Flags().BoolVar(&noOpen, "no-open", false, "print the address instead of opening the browser")
 	return c
+}
+
+func cloneCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "clone <address> [dir]",
+		Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			dir := ""
+			if len(args) == 2 {
+				dir = args[1]
+			}
+			return runClone(args[0], dir)
+		},
+	}
 }

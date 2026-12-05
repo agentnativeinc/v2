@@ -44,22 +44,36 @@ func (d *uploads) save() error {
 	return writeJSON(d.path, d)
 }
 
-// uploader sends blobs, counting the bytes sent in sent and its unfinished uploads in done.
+// uploader sends blobs, counting the bytes sent in sent and its unfinished uploads in done. With
+// ownerFiles they become files of that video's owner.
 type uploader struct {
-	l     login
-	blobs map[string]blobSource
-	sent  *store.Progress
-	done  *uploads
+	l          login
+	blobs      map[string]blobSource
+	sent       *store.Progress
+	done       *uploads
+	ownerFiles string
 }
 
-// uploadMissing sends the blobs the site lacks, once the account has room for them.
-func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir string) error {
+// fileArgs is a storage call's arguments. ownerFiles names the video whose owner the files are counted
+// against, when that isn't the signed-in person.
+func fileArgs(l login, ownerFiles string, args map[string]any) map[string]any {
+	if ownerFiles != "" {
+		args["videoId"] = ownerFiles
+	}
+	return l.authed(args)
+}
+
+// uploadMissing sends the blobs the site lacks, once the account has room for them. Files counted
+// against another person's account are left to the site to check.
+func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir, ownerFiles string) error {
 	var total int64
 	for _, h := range missing {
 		total += blobs[h].size
 	}
-	if err := checkRoom(l, total); err != nil {
-		return err
+	if ownerFiles == "" {
+		if err := checkRoom(l, total); err != nil {
+			return err
+		}
 	}
 	if len(missing) > 0 {
 		fmt.Printf("uploading %d file(s), %.1f MB\n", len(missing), float64(total)/1e6)
@@ -68,7 +82,7 @@ func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDi
 	if err != nil {
 		return err
 	}
-	u := uploader{l: l, blobs: blobs, sent: &store.Progress{Total: total}, done: done}
+	u := uploader{l: l, blobs: blobs, sent: &store.Progress{Total: total}, done: done, ownerFiles: ownerFiles}
 	if err := u.small(missing); err != nil {
 		return err
 	}
@@ -116,7 +130,7 @@ func (u uploader) small(missing []string) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			one := uploader{l: u.l, blobs: u.blobs, sent: &store.Progress{}, done: &uploads{Files: map[string]*partUpload{}}}
+			one := uploader{l: u.l, blobs: u.blobs, sent: &store.Progress{}, done: &uploads{Files: map[string]*partUpload{}}, ownerFiles: u.ownerFiles}
 			err := one.blob(h)
 			mu.Lock()
 			defer mu.Unlock()
@@ -155,7 +169,7 @@ func (u uploader) blob(sum string) error {
 	up := u.done.Files[sum]
 	if up == nil {
 		up = &partUpload{ETags: []string{}}
-		if err := u.l.call("action", "cli:r2Start", u.l.authed(map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up); err != nil {
+		if err := u.l.call("action", "cli:r2Start", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up); err != nil {
 			return err
 		}
 		u.done.Files[sum] = up
@@ -182,7 +196,7 @@ func (u uploader) blob(sum string) error {
 			return err
 		}
 	}
-	err := u.l.call("action", "cli:r2Complete", u.l.authed(map[string]any{"sha256": sum, "size": src.size, "uploadId": up.UploadID, "etags": up.ETags}), nil)
+	err := u.l.call("action", "cli:r2Complete", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "size": src.size, "uploadId": up.UploadID, "etags": up.ETags}), nil)
 	if !errors.Is(err, errUnreachable) {
 		err = errors.Join(err, forget()) // a refused upload can't be reused either; the next push starts this file over
 	}
@@ -194,7 +208,7 @@ func (u uploader) part(sum, uploadID string, number int, part *io.SectionReader)
 	var lastErr error
 	for try := 1; try <= tries; try++ {
 		var signed struct{ URLs []string }
-		if err := u.l.call("action", "cli:r2Parts", u.l.authed(map[string]any{"sha256": sum, "uploadId": uploadID, "parts": []int{number}}), &signed); err != nil {
+		if err := u.l.call("action", "cli:r2Parts", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "uploadId": uploadID, "parts": []int{number}}), &signed); err != nil {
 			return "", err
 		}
 		if len(signed.URLs) != 1 {

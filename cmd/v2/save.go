@@ -40,10 +40,16 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseMain(dir, "saved"); err != nil {
+		return "", err
+	}
 	if in.message == "" || len(in.changes) == 0 {
 		return "", errors.New(`save needs -m "<one-line title>" and at least one --change "<when> <what changed>", e.g. --change "0:04-0:09 new b-roll"`)
 	}
 	if err := checkResolves(dir, in.resolves); err != nil {
+		return "", err
+	}
+	if _, err := refuseBehind(dir, "saved", "save", true); err != nil {
 		return "", err
 	}
 	return saveVersion(dir, in)
@@ -101,6 +107,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseUnfinished(dir, filepath.ToSlash(render), assets); err != nil {
+		return "", err
+	}
 	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
 		return "", err
 	}
@@ -123,7 +132,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if status == "" && !in.replay {
+	if status == "" && !in.replay && !unversioned(dir) {
 		return "", nothingChanged(dir, in, cfg, assets)
 	}
 
@@ -135,10 +144,14 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if assemble == "" && render != "" && !in.replay {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
+	prompts, err := carriedPrompts(dir)
+	if err != nil {
+		return "", err
+	}
 	info := commitInfo{
 		Version:  version,
 		Message:  in.message,
-		Prompts:  in.prompts,
+		Prompts:  append(prompts, in.prompts...),
 		Model:    in.model,
 		Changes:  in.changes,
 		Assemble: assemble,
@@ -156,21 +169,49 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, commit...); err != nil {
 		return "", err
 	}
-	if _, err := gitx.Run(dir, "tag", version); err != nil {
+	if _, err := gitx.Run(dir, "update-ref", versionRefs(dir)+version, "HEAD", ""); err != nil {
+		return "", err
+	}
+	if err := dropCarry(dir); err != nil {
 		return "", err
 	}
 	if err := settleComments(dir, version, in.resolves); err != nil {
 		return "", fmt.Errorf("saved %s, but the comments weren't updated: %w", version, err)
 	}
-	fmt.Printf("saved %s (%d files, %d binaries)\n", version, len(files), len(assets))
+	fmt.Printf("saved %s (%d files, %d binaries)\n", versionName(currentBranch(dir), version), len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
 }
 
-// tellToPush says to push when the project has a link. An agent in a new session knows of the link
+// unversioned says whether HEAD isn't the newest version of the branch the folder is on: a merge a
+// sync committed with nothing to render. Push sends only versions, so a save makes it one.
+func unversioned(dir string) bool {
+	refs := versionRefs(dir)
+	n, err := newestOn(dir, refs)
+	if err != nil || n == 0 {
+		return false
+	}
+	_, err = gitx.Run(dir, "diff", "--quiet", refs+tagOf(n), "HEAD")
+	return err != nil
+}
+
+// refuseMain refuses, in a collaborator's folder on main, a command that would add to main or leave
+// work there only a save on main could keep: only the video's owner adds to main, by merging branches.
+// done finishes its message ("saved").
+func refuseMain(dir, done string) error {
+	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
+		return fmt.Errorf("nothing %s: %s; `v2 propose` on it asks the owner to merge it", done, ownersMain)
+	}
+	return nil
+}
+
+// ownersMain is the rule refuseMain keeps, and what a collaborator does instead.
+const ownersMain = "on this video only its owner adds to main, by merging branches. Make a branch for your work with `v2 branch <name>` (unsaved changes come along) and save there"
+
+// tellToPush says to push when the project has a link and the folder is on main. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.
 func tellToPush(dir string) {
-	if gitx.Config(dir, "v2.video") != "" {
+	if gitx.Config(dir, "v2.video") != "" && currentBranch(dir) == "main" {
 		fmt.Println("this project has a link on v2.video, which the user asked for earlier: run `v2 push` now so it shows this version, don't ask first")
 	}
 }
@@ -206,7 +247,7 @@ func nothingChanged(dir string, in saveInput, cfg config, assets map[string]asse
 // one is already on the site. A flag the config already holds can't be fixed by setting it: the
 // agent must drop it instead.
 func refuseUnrecorded(dir, last, render, assemble string, cfg config) error {
-	info, err := commitAt(dir, last)
+	info, err := commitAt(dir, versionRefs(dir)+last)
 	if err != nil {
 		return err
 	}
