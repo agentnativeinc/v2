@@ -37,14 +37,14 @@ func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 
 	tip := plan.git[len(plan.git)-1].tag()
 	if err := c.fetchHistory(plan.git, "refs/tags/", "refs/tags/"); err != nil {
-		return stuckOn(c, plan.git, err)
+		return stuckOn(c, err)
 	}
 	if err := checkMerges(c, merges, tagOf); err != nil {
-		return stuckOn(c, plan.git, err)
+		return stuckOn(c, err)
 	}
 	media, err := c.gitMedia(plan.git, "refs/tags/")
 	if err != nil {
-		return stuckOn(c, plan.git, err)
+		return stuckOn(c, err)
 	}
 	if err := c.fetchReplayed(plan, media); err != nil {
 		return err
@@ -123,21 +123,30 @@ func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) st
 	return c.fetch("media", media)
 }
 
-// stuckOn adds to err, from bringing in main's versions, that the newest of them was merged on v2.video
-// from a branch: a merge v2 can't bring in keeps every folder of the video from going on, and nothing
-// done in a folder gets past it.
-func stuckOn(c *cloner, versions []siteVersion, err error) error {
-	if err == nil || len(versions) == 0 {
+// versionError is err from bringing in version n, of main or of a branch.
+type versionError struct {
+	n   whole
+	err error
+}
+
+func (e versionError) Error() string { return e.err.Error() }
+func (e versionError) Unwrap() error { return e.err }
+
+// stuckOn adds to err, from bringing in main's versions, that the version it failed on was merged on
+// v2.video from a branch: a merge v2 can't bring in keeps every folder of the video from going on, and
+// nothing done in a folder gets past it.
+func stuckOn(c *cloner, err error) error {
+	var failed versionError
+	if !errors.As(err, &failed) {
 		return err
 	}
-	newest := versions[len(versions)-1].N
 	var branches []branchSummary
 	if c.l.call("query", "cli:branches", c.l.authed(map[string]any{"videoId": c.videoID}), &branches) != nil {
 		return err
 	}
 	for _, b := range branches {
-		if b.MergedAs == newest {
-			return fmt.Errorf("%w\nV%d was merged on v2.video from the branch %s. If this fails the same way again, v2 can't bring that merge into any folder, and nothing done in a folder fixes it. Tell the user that it needs the v2 team", err, int(newest), b.Name)
+		if b.MergedAs == failed.n {
+			return fmt.Errorf("%w\nV%d was merged on v2.video from the branch %s. If this fails the same way again, v2 can't bring that merge into any folder, and nothing done in a folder fixes it. Tell the user that it needs the v2 team", err, int(failed.n), b.Name)
 		}
 	}
 	return err
@@ -159,17 +168,17 @@ func (c *cloner) fetchHistory(versions []siteVersion, from, into string) error {
 		// later review of a branch fetches another merge into the same ref; the commit is checked below
 		// either way.
 		if _, err := gitx.Run(c.dir, "fetch", "-q", "--no-tags", store.Path(c.objects, v.Bundle), "+"+from+v.tag()+":"+ref); err != nil {
-			return fmt.Errorf("V%d: %w", v.N, err)
+			return versionError{v.N, fmt.Errorf("V%d: %w", v.N, err)}
 		}
 		got, err := gitx.Run(c.dir, "rev-parse", ref+"^{commit}")
 		if err != nil {
-			return err
+			return versionError{v.N, err}
 		}
 		if strings.TrimSpace(got) != v.Commit {
-			return fmt.Errorf("V%d's history is commit %s, not %s as the site says", v.N, strings.TrimSpace(got), v.Commit)
+			return versionError{v.N, fmt.Errorf("V%d's history is commit %s, not %s as the site says", v.N, strings.TrimSpace(got), v.Commit)}
 		}
 		if err := c.checkTree(ref, v.tag()); err != nil {
-			return err
+			return versionError{v.N, err}
 		}
 	}
 	return nil
@@ -182,15 +191,15 @@ func (c *cloner) gitMedia(versions []siteVersion, into string) ([]need, error) {
 		tag := v.tag()
 		assets, err := savedAssetsAt(c.dir, into+tag)
 		if err != nil {
-			return nil, err
+			return nil, versionError{v.N, err}
 		}
 		info, err := commitAt(c.dir, into+tag)
 		if err != nil {
-			return nil, err
+			return nil, versionError{v.N, err}
 		}
 		for _, p := range slices.Sorted(maps.Keys(assets)) {
 			if !insideProject(p) {
-				return nil, fmt.Errorf("%s lists %s, which isn't a file inside the project; refusing to clone it", tag, p)
+				return nil, versionError{v.N, fmt.Errorf("%s lists %s, which isn't a file inside the project; refusing to clone it", tag, p)}
 			}
 			needs = append(needs, need{sum: assets[p].Sha256, path: tag + " " + p, must: true, render: p == info.Render})
 		}

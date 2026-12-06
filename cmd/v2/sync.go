@@ -271,7 +271,7 @@ func syncMain(dir string, c *cloner) error {
 			return err
 		}
 	}
-	if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
+	if err := stuckOn(c, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 		return err
 	}
 	if here > shared || len(dirty) > 0 || !holds(dir, tip.Commit, "HEAD") {
@@ -417,7 +417,7 @@ func bringMain(dir string, c *cloner, upTo int) error {
 		newer = slices.DeleteFunc(newer, func(v siteVersion) bool { return int(v.N) > upTo })
 	}
 	if len(newer) > 0 {
-		if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
+		if err := stuckOn(c, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 			return err
 		}
 		for _, v := range newer {

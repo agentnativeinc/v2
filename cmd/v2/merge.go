@@ -176,17 +176,17 @@ func checkMerges(c *cloner, versions []siteVersion, ref func(n int) string) erro
 		}
 		into, err := c.fetchBranch(s.Name)
 		if err != nil {
-			return err
+			return versionError{s.MergedAs, err}
 		}
 		err = sameMerge(c.dir, into, int(s.LatestN), main, ref(main), ref(main-1))
 		if e := dropRefs(c.dir, into); e != nil {
 			return e
 		}
 		if errors.Is(err, errNotTheMerge) {
-			return fmt.Errorf("V%d on v2.video was merged from %s v%d, but it isn't that version on V%d, so it can't be brought in. Tell the user: it may hold files nobody reviewed", main, s.Name, int(s.LatestN), main-1)
+			return versionError{s.MergedAs, fmt.Errorf("V%d on v2.video was merged from %s v%d, but it isn't that version on V%d, so it can't be brought in. Tell the user: it may hold files nobody reviewed", main, s.Name, int(s.LatestN), main-1)}
 		}
 		if err != nil {
-			return err
+			return versionError{s.MergedAs, err}
 		}
 	}
 	return nil
