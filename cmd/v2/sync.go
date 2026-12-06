@@ -206,9 +206,12 @@ func recordMerged(dir string, site []branchSummary) error {
 			continue
 		}
 		// Versions saved here and never pushed weren't merged. The branch stays open here, so they stay
-		// within reach: a sync on it moves them to main, unsaved, for a new branch.
-		if n := unpushed(dir, b.Name, int(b.LatestN), b.Commit); n > 0 {
+		// within reach: a sync on it moves them to main, unsaved, for a new branch. On it, this sync does.
+		n := unpushed(dir, b.Name, int(b.LatestN), b.Commit)
+		if n > 0 && b.Name != currentBranch(dir) {
 			fmt.Printf("%s was merged on v2.video as V%d without %s, saved here and never pushed. To keep that work, run `v2 switch %s` and `v2 sync`: they move it to main, unsaved, for a new branch\n", b.Name, int(b.MergedAs), versionName(b.Name, tagOf(n)), b.Name)
+		}
+		if n > 0 {
 			continue
 		}
 		if _, err := gitx.Run(dir, "config", "branch."+b.Name+".v2merged", tagOf(int(b.MergedAs))); err != nil {
