@@ -13,16 +13,16 @@ import (
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
 
-// mergedFrom is, on main's version made by merging a branch, the branch and the number of its version
-// merged. The site writes the same keys in the same order.
+// mergedFrom is, on main's version made by merging a branch, the number of the branch's version
+// merged. It doesn't name the branch: anyone who can clone the video reads it, and branches are only
+// for the people on the video. The site writes the same key.
 type mergedFrom struct {
-	N      int    `json:"n"`
-	Branch string `json:"branch"`
+	N int `json:"n"`
 }
 
-// name says which version was merged: "new-intro v3".
+// name says what was merged: "a branch's v3".
 func (f mergedFrom) name() string {
-	return versionName(f.Branch, tagOf(f.N))
+	return "a branch's " + tagOf(f.N)
 }
 
 // readyVersion is the commit a merge of a branch's newest version makes, and the bundle that carries it.
@@ -74,11 +74,11 @@ func (b pushBuild) addReady(head siteHead, fork int, payload []pushVersion) erro
 	if err != nil {
 		return err
 	}
-	commit, err := b.merge(repo, 0, newest.N, head.Commit, base+1, mergedFrom{Branch: b.branch})
+	commit, err := b.merge(repo, 0, newest.N, head.Commit, base+1)
 	if err != nil {
 		return err
 	}
-	bundle, err := gitx.Run(repo, "bundle", "create", "-", "refs/tags/"+tagOf(base+1), "^"+head.Commit)
+	bundle, err := fullBundle(repo, head.Commit, commit, "refs/tags/"+tagOf(base+1))
 	if err != nil {
 		return err
 	}
@@ -88,6 +88,21 @@ func (b pushBuild) addReady(head siteHead, fork int, payload []pushVersion) erro
 	}
 	newest.Ready.ParentProof, err = b.proofOf(repo, head.Commit)
 	return err
+}
+
+// fullBundle is a git bundle of commit, on parent, as ref, whose pack holds every object commit adds
+// whole: none is a delta against an object outside it. `git bundle create` makes a thin pack, which the
+// site can't check without the objects it leaves out.
+func fullBundle(repo, parent, commit, ref string) (string, error) {
+	objects, err := gitx.Run(repo, "rev-list", "--objects", commit, "^"+parent)
+	if err != nil {
+		return "", err
+	}
+	pack, err := gitx.RunInput(repo, objects, "pack-objects", "--stdout", "-q")
+	if err != nil {
+		return "", err
+	}
+	return "# v2 git bundle\n-" + parent + "\n" + commit + " " + ref + "\n\n" + pack, nil
 }
 
 // readyRepo makes the empty repository merge builds in, borrowing this folder's objects.
@@ -101,11 +116,11 @@ func (b pushBuild) readyRepo() (string, error) {
 
 // merge builds main's version n as the site makes it from a branch's versions after since, up to upTo:
 // upTo's files on parent, with a commit.json that has the number n, their prompts, their change-log
-// lines, and from, whose N it sets. Like the site, it leaves out change maps, which compare each version with
+// lines, and from: upTo. Like the site, it leaves out change maps, which compare each version with
 // the one before it. Its author and dates are upTo's, so every push builds the same commit. It is made
 // in repo, an empty repository that borrows this folder's objects, because its tag, v<n>, is one of
 // this folder's own here. It returns the commit, tagged there. The versions are read at b.refs+tag.
-func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, from mergedFrom) (string, error) {
+func (b pushBuild) merge(repo string, since, upTo int, parent string, n int) (string, error) {
 	merged, err := commitAt(b.dir, b.refs+tagOf(upTo))
 	if err != nil {
 		return "", err
@@ -123,8 +138,7 @@ func (b pushBuild) merge(repo string, since, upTo int, parent string, n int, fro
 			}
 		}
 	}
-	from.N = upTo
-	merged.From = &from
+	merged.From = &mergedFrom{N: upTo}
 
 	git := func(args ...string) (string, error) {
 		out, err := gitx.Run(repo, args...)

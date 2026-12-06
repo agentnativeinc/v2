@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -473,6 +474,32 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
+// notWhole says why a merge's bundle isn't one the site can check without git's other objects, or "":
+// its pack must index with no object from outside it (a thin pack's deltas need them), and hold commit.
+func notWhole(bundle []byte, commit string) string {
+	_, pack, ok := strings.Cut(string(bundle), "\n\n")
+	if !ok {
+		return "no bundle header"
+	}
+	repo, err := os.MkdirTemp("", "fakepack")
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = os.RemoveAll(repo) }()
+	if out, err := exec.Command("git", "init", "-q", "--bare", repo).CombinedOutput(); err != nil {
+		return string(out)
+	}
+	index := exec.Command("git", "-C", repo, "index-pack", "--stdin")
+	index.Stdin = strings.NewReader(pack)
+	if out, err := index.CombinedOutput(); err != nil {
+		return "thin pack: " + strings.TrimSpace(string(out))
+	}
+	if out, err := exec.Command("git", "-C", repo, "cat-file", "-e", commit+"^{commit}").CombinedOutput(); err != nil {
+		return "no commit: " + string(out)
+	}
+	return ""
+}
+
 // missingBlob is a blob ver names that wasn't uploaded, or "". A version the site has (stored) needs
 // none of its files again, only a new merge's.
 func (f *fakeSite) missingBlob(ver map[string]any, stored bool) string {
@@ -751,6 +778,12 @@ func (f *fakeSite) pushBranch(w http.ResponseWriter, who string, args map[string
 		if missing := f.missingBlob(v, stored); missing != "" {
 			refuse(w, fmt.Sprintf("%s v%d needs a blob you haven't uploaded: %s", name, n, missing))
 			return
+		}
+		if ready, ok := v["ready"].(map[string]any); ok {
+			if why := notWhole(f.stored[ready["bundle"].(string)], ready["commit"].(string)); why != "" {
+				refuse(w, fmt.Sprintf("The merge pushed with %s v%d can't be checked (%s). Update v2 and push again.", name, n, why))
+				return
+			}
 		}
 		if !stored {
 			fresh = append(fresh, v)

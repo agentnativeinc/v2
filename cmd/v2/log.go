@@ -79,7 +79,7 @@ func printVersion(dir, name, rev, prev string) error {
 	}
 	by := ""
 	if info.From != nil {
-		by = "  (from " + info.From.name() + ")"
+		by = "  (merged from " + info.From.name() + ")"
 	}
 	fmt.Printf("%s  %s  %s%s\n", name, savedTime(info.SavedAt), info.Message, by)
 	if len(info.Prompts) > 0 {

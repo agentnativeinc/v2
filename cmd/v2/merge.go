@@ -63,7 +63,7 @@ func writeChanges(w *strings.Builder, dir string, changed changes, here int) {
 }
 
 // addedIn names main's version, up to here, that added the file at p, and the branch version it was
-// when merged from one: "V3 (from new-intro v2)". "" when here doesn't have it.
+// when merged from one: "V3 (merged from a branch's v2)". "" when here doesn't have it.
 func addedIn(dir, p string, here int) string {
 	first := 0
 	for n := here; n >= 1 && hasFile(dir, tagOf(n), p); n-- {
@@ -73,7 +73,7 @@ func addedIn(dir, p string, here int) string {
 		return ""
 	}
 	if info, err := commitAt(dir, tagOf(first)); err == nil && info.From != nil {
-		return fmt.Sprintf("V%d (from %s)", first, info.From.name())
+		return fmt.Sprintf("V%d (merged from %s)", first, info.From.name())
 	}
 	return fmt.Sprintf("V%d", first)
 }
@@ -109,12 +109,12 @@ func checkVersions(name string, versions []siteVersion) error {
 	return nil
 }
 
-// sameMerge fails unless the commit at merged is the merge of branch name's versions 1..upTo that v2
+// sameMerge fails unless the commit at merged is the merge of a branch's versions 1..upTo that v2
 // builds when it pushes them (ready.go): rebuilt here from those versions, fetched under into, as main's
 // version n on parent, it must have the same files and commit.json, and parent as its only parent.
 // Anything else would bring in files, prompts or commands, or leave out versions, that no review showed:
 // that is errNotTheMerge, and any other error is git's or the disk's.
-func sameMerge(dir, name, into string, upTo, n int, merged, parent string) error {
+func sameMerge(dir, into string, upTo, n int, merged, parent string) error {
 	tmp, err := os.MkdirTemp("", "v2merge")
 	if err != nil {
 		return err
@@ -133,7 +133,7 @@ func sameMerge(dir, name, into string, upTo, n int, merged, parent string) error
 	if err != nil {
 		return err
 	}
-	rebuilt, err := b.merge(repo, 0, upTo, strings.TrimSpace(want), n, mergedFrom{Branch: name})
+	rebuilt, err := b.merge(repo, 0, upTo, strings.TrimSpace(want), n)
 	if err != nil {
 		return err
 	}
@@ -177,7 +177,7 @@ func checkMerges(c *cloner, versions []siteVersion, ref func(n int) string) erro
 		if err != nil {
 			return err
 		}
-		err = sameMerge(c.dir, s.Name, into, int(s.LatestN), main, ref(main), ref(main-1))
+		err = sameMerge(c.dir, into, int(s.LatestN), main, ref(main), ref(main-1))
 		if e := dropRefs(c.dir, into); e != nil {
 			return e
 		}

@@ -398,7 +398,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Main stays a straight line.** The merged version has one parent, main's version before it, like every main version. Clone builds each version as "this one minus the one before", so it needs that.
 - **Same commit on every push.** It takes the author and dates of the branch's newest version, so pushing twice sends the same commit.
 - **Built in an empty repository that borrows the folder's objects,** so the folder's tags, index and files are never touched.
-- **`from` names the branch version it was** ("from new-intro v3"), so `v2 log` and the review say where a main version came from. Older binaries ignore it.
+- **Its bundle is a whole pack** (2026-12-06): `git bundle create` makes a thin one, whose changed files are deltas against main's copy, which the site doesn't have, so it can't check what the merge brings. v2 packs the merge's new objects with `git pack-objects` (no `--thin`) under the usual bundle header, so `git fetch` reads it as before, and the site refuses a thin one.
+- **`from` is the number of the branch version it was** (`{"n": 3}`), so `v2 log` and the review say a main version was merged ("merged from a branch's v3"). Older binaries ignore it. (Changed 2026-12-06: it named the branch too, and anyone who can clone the video reads `commit.json`, while branches are only for the people on it. The owner's sync still names the branch, from v2.video's list of branches, which only people on the video get.)
 - **The review names what a removed file came from.** A branch that restores an older version removes what main added since, maybe from another branch. The review marks each removed file with main's version that added it and, for a merge, which branch version that was.
 - **The site refuses the merge when main has moved past `base`,** so a stale `ready` is never used.
 

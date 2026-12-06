@@ -22,6 +22,11 @@ func errNoGit() error {
 // Run runs git with args inside dir and returns its stdout.
 // On failure the error carries git's own message, prefixed with the subcommand.
 func Run(dir string, args ...string) (string, error) {
+	return RunInput(dir, "", args...)
+}
+
+// RunInput is Run with input on git's stdin.
+func RunInput(dir, input string, args ...string) (string, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", errNoGit()
 	}
@@ -29,6 +34,7 @@ func Run(dir string, args ...string) (string, error) {
 	// v2 renames or deletes next (a clone's .part).
 	cmd := exec.Command("git", append([]string{"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"}, args...)...)
 	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

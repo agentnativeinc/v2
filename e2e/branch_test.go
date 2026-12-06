@@ -197,7 +197,7 @@ func TestLocalMerge(t *testing.T) {
 	if merged["version"] != "v2" || !strings.Contains(mustJSON(t, merged["prompts"]), "punchier intro") {
 		t.Fatalf("merged commit.json: %v", merged)
 	}
-	if log := mustRun(t, dir, nil, "log"); !strings.Contains(log, "(from new-intro v2)") {
+	if log := mustRun(t, dir, nil, "log"); !strings.Contains(log, "(merged from a branch's v2)") {
 		t.Fatalf("log misses where v2 came from:\n%s", log)
 	}
 	if out := mustRun(t, dir, nil, "branch"); strings.Contains(out, "new-intro") {

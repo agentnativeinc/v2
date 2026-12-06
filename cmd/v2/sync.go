@@ -174,12 +174,13 @@ func siteMain(c *cloner) ([]siteVersion, error) {
 	return slices.Concat(plan.git, plan.replay), err
 }
 
-// recordMerged notes, for each branch in this folder that was merged on v2.video, which of main's
-// versions it became, so the branch list, switch, save and push all treat it as closed. A folder sees
-// a merge of a branch it isn't on only here: nothing else looks the branch up again.
+// recordMerged notes, for each branch merged on v2.video, which of main's versions it became, so the
+// branch list, switch, save and push all treat it as closed, `v2 branch` doesn't make another of that
+// name, and sync names the branch a merged version came from. A folder sees a merge of a branch it isn't
+// on only here: nothing else looks the branch up again.
 func recordMerged(dir string, site []branchSummary) error {
 	for _, b := range site {
-		if b.MergedAs == 0 || !branchName.MatchString(b.Name) || !hasRef(dir, "refs/heads/"+b.Name) {
+		if b.MergedAs == 0 || !branchName.MatchString(b.Name) {
 			continue
 		}
 		if branchConfig(dir, b.Name, "merged") != "" {
@@ -433,12 +434,24 @@ func syncFromMain(dir, branch string) error {
 }
 
 // whoseMerges names, of the versions sync brought in, each one merged from a branch: " (V3 is
-// new-intro v2, merged on v2.video)".
+// new-intro v2, merged on v2.video)". The branch's name is the one recordMerged noted for that version;
+// someone who can't see the video's branches gets "a branch's v2".
 func whoseMerges(dir string, newer []siteVersion) string {
+	names := map[string]string{}
+	out, _ := gitx.Run(dir, "config", "--get-regexp", `^branch\..*\.v2merged$`)
+	for line := range strings.Lines(out) {
+		if key, v, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			names[v] = strings.TrimSuffix(strings.TrimPrefix(key, "branch."), ".v2merged")
+		}
+	}
 	var merged []string
 	for _, v := range newer {
 		if info, err := commitAt(dir, v.tag()); err == nil && info.From != nil {
-			merged = append(merged, fmt.Sprintf("V%d is %s", v.N, info.From.name()))
+			what := info.From.name()
+			if name := names[v.tag()]; name != "" {
+				what = versionName(name, tagOf(info.From.N))
+			}
+			merged = append(merged, fmt.Sprintf("V%d is %s", v.N, what))
 		}
 	}
 	if len(merged) == 0 {

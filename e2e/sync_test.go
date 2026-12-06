@@ -524,8 +524,12 @@ func TestOwnerSyncNamesEachMergedVersion(t *testing.T) {
 	if out := mustRun(t, owner, alice, "sync"); !strings.Contains(out, "brought in V3-V4 (V3 is new-intro v2, merged on v2.video): this folder is on V4 now") {
 		t.Fatalf("sync: %s", out)
 	}
-	if log := mustRun(t, owner, alice, "log"); !strings.Contains(log, "my ending, shorter  (from new-intro v2)\n") {
-		t.Fatalf("log doesn't say which version V3 came from:\n%s", log)
+	// A merged version's record names no branch; log says only that it was merged. The clone took V3
+	// from the merge's bundle, a whole pack the site can check.
+	for _, dir := range []string{owner, other} {
+		if log := mustRun(t, dir, alice, "log"); !strings.Contains(log, "my ending, shorter  (merged from a branch's v2)\n") {
+			t.Fatalf("log doesn't say V3 was merged:\n%s", log)
+		}
 	}
 }
 

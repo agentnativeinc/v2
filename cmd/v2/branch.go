@@ -506,8 +506,9 @@ func runMerge(dir, name string, yes bool) error {
 	}
 	parent = strings.TrimSpace(parent)
 	reviewed := "refs/v2/review/" + name
-	// Main moves before the files do: a merge stopped in between is finished here.
-	if info, err := commitAt(dir, tagOf(here)); err == nil && info.From != nil && info.From.Branch == name {
+	// Main moves before the files do: a merge stopped in between, its tag the merge the review showed,
+	// is finished here.
+	if shown, err := gitx.Run(dir, "rev-parse", "-q", "--verify", reviewed); err == nil && strings.TrimSpace(shown) == parent {
 		return finishMerge(dir, name, upTo, here, reviewed)
 	}
 	if !holds(dir, refs+tagOf(upTo), parent) {
@@ -528,7 +529,7 @@ func runMerge(dir, name string, yes bool) error {
 	if err != nil {
 		return err
 	}
-	commit, err := b.merge(repo, 0, upTo, parent, here+1, mergedFrom{Branch: name})
+	commit, err := b.merge(repo, 0, upTo, parent, here+1)
 	if err != nil {
 		return err
 	}

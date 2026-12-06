@@ -71,9 +71,14 @@ func TestBranchPushCarriesTheMergedVersion(t *testing.T) {
 	if info.Version != "v3" || info.Message != "my ending, shorter" || !slices.Equal(info.Prompts, []string{"end on the product shot", "cut two seconds"}) || len(info.Changes) != 1 || info.Changes[0]["text"] != "shorter ending" {
 		t.Fatalf("the merged version's commit.json: %+v", info)
 	}
-	// The site checks the record as it writes it: from is {n, branch}, in that order.
-	if !strings.Contains(record, "\"from\": {\n    \"n\": 2,\n    \"branch\": \"new-intro\"\n  }") {
+	// The site checks the record as it writes it: from is {n} alone. It names no branch, since anyone
+	// who can clone the video reads it.
+	if !strings.Contains(record, "\"from\": {\n    \"n\": 2\n  }") || strings.Contains(record, "new-intro") {
 		t.Fatalf("the merged version's from:\n%s", record)
+	}
+	// The log says it was merged, without the branch.
+	if out := mustRun(t, owner, nil, "log"); !strings.Contains(out, "(merged from a branch's v2)") {
+		t.Fatalf("log of the merged version: %s", out)
 	}
 
 	// A release binary reads a merged version's commit.json, which has a field it doesn't know.
