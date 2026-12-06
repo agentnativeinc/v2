@@ -82,13 +82,17 @@ func branchConfig(dir, name, key string) string {
 	return gitx.Config(dir, "branch."+name+".v2"+key)
 }
 
-// startBranches readies the folder for a branch command: its first branch is named main.
+// startBranches readies the folder for a branch command: its first branch is named main, and the hook
+// that keeps an older v2 off a branch is in place.
 func startBranches(dir string) (string, error) {
 	dir, err := findProject(dir)
 	if err != nil {
 		return "", err
 	}
-	return dir, ensureMain(dir)
+	if err := ensureMain(dir); err != nil {
+		return "", err
+	}
+	return dir, guardBranches(dir)
 }
 
 // branchSummary is a branch on v2.video as cli:branches lists it. MergedAs is main's version it

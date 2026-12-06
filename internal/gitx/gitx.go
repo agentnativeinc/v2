@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path"
 	"slices"
@@ -14,6 +15,11 @@ import (
 
 	"github.com/agentnativeinc/v2/internal/platform"
 )
+
+// OwnVar is set for every git run v2 makes itself. The pre-commit hook v2 writes into a folder with
+// branches lets those through and refuses every other commit while the folder is on a branch, so an
+// older v2, which never sets it, can't save a branch's work as one of main's versions.
+const OwnVar = "V2_OWN_GIT"
 
 func errNoGit() error {
 	return errors.New("v2 needs git, but it isn't installed. " + platform.InstallHint("git"))
@@ -34,6 +40,7 @@ func RunInput(dir, input string, args ...string) (string, error) {
 	// v2 renames or deletes next (a clone's .part).
 	cmd := exec.Command("git", append([]string{"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"}, args...)...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), OwnVar+"=1")
 	cmd.Stdin = strings.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
