@@ -235,7 +235,7 @@ func TestSyncStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 		return git(t, dir2, "rev-parse", "HEAD") + git(t, dir2, "for-each-ref", "refs/v2/") + git(t, dir2, "status", "--porcelain", "--untracked-files=all")
 	}
 	was, files := before(), snapshot(t, dir2)
-	if out, code := v2(t, dir2, sam2, "sync"); code != 1 || !strings.Contains(out, "nothing changed: assets/generated/music.mp3 changed both in your versions and in main's V3") {
+	if out, code := v2(t, dir2, sam2, "sync"); code != 1 || !strings.Contains(out, "nothing changed: assets/generated/music.mp3 changed both in your versions and in main's V3, and v2 can't combine two versions of a media file. Ask the user which to keep, then run `v2 sync --keep mine assets/generated/music.mp3` to keep yours, or `v2 sync --keep theirs assets/generated/music.mp3` to take main's V3's") {
 		t.Fatalf("sync over media both changed: exit %d: %s", code, out)
 	}
 	// Main's V3 came in as main's version; the branch and its files are as they were.
@@ -243,6 +243,32 @@ func TestSyncStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 		t.Fatal("the refusal changed the branch")
 	}
 	sameFiles(t, "the folder after the refusal", snapshot(t, dir2), files)
+
+	// The user picks a side, and the sync goes on with it; the combined edit is rendered and saved.
+	refusedAs(t, dir2, sam2, []string{"sync", "assets/generated/music.mp3"}, "`v2 sync` takes files only after --keep mine or --keep theirs")
+	theirs := read(t, filepath.Join(owner2, "assets/generated/music.mp3"))
+	if out := mustRun(t, dir2, sam2, "sync", "--keep", "theirs", "assets/generated/music.mp3"); !strings.Contains(out, "brought in main's V3") {
+		t.Fatalf("sync keeping main's music: %s", out)
+	}
+	if read(t, filepath.Join(dir2, "assets/generated/music.mp3")) != theirs {
+		t.Fatal("the music isn't main's")
+	}
+	ffmpegRender(t, filepath.Join(dir2, "out/final.mp4"), "color=c=green:size=320x240")
+	save(t, dir2, "-m", "main's music", "--change", "music")
+	mediaIs(t, dir2, intro+"v2")
+	mustRun(t, dir2, sam2, "push")
+
+	// Or keeps their own, from a folder below the project's top.
+	_, alice3, owner3, sam3, dir3 := branchAndMain(t)
+	writeRandom(t, filepath.Join(owner3, "assets/generated/music.mp3"), 1<<16)
+	save(t, owner3, "-m", "owner's music", "--change", "music")
+	mustRun(t, owner3, alice3, "push")
+	mine := writeRandom(t, filepath.Join(dir3, "assets/generated/music.mp3"), 1<<16)
+	save(t, dir3, "-m", "my music", "--change", "music")
+	mustRun(t, filepath.Join(dir3, "assets"), sam3, "sync", "--keep", "mine", "generated/music.mp3")
+	if read(t, filepath.Join(dir3, "assets/generated/music.mp3")) != string(mine) || !exists(filepath.Join(dir3, ".git/MERGE_HEAD")) {
+		t.Fatal("the music isn't this folder's, or main wasn't brought in")
+	}
 }
 
 // When one side deleted a file and the other changed it, sync says which side did which, and save
