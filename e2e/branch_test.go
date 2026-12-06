@@ -233,20 +233,81 @@ func TestLocalMerge(t *testing.T) {
 	noneLost("titles")
 }
 
-// A merge stopped after main moved and before the files did (Ctrl-C while media is copied) is
-// finished by running it again.
+// A local merge stopped after it made main's new tag and before main moved: save refuses, since the
+// folder isn't where the merge puts it, and running the merge again moves main and the files, so the
+// next save builds on the merge.
 func TestStoppedLocalMergeFinishesOnRerun(t *testing.T) {
 	dir := branchedFolder(t)
 	mustRun(t, dir, nil, "switch", "main")
 	mustRun(t, dir, nil, "merge", "new-intro")
-	git(t, dir, "update-ref", "refs/tags/v2", "refs/v2/review/new-intro")
-	git(t, dir, "update-ref", "refs/heads/main", "refs/v2/review/new-intro")
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "update-ref refs/heads/main", false), "merge", "new-intro", "--yes"); code == 0 {
+		t.Fatal("the stopped merge wasn't stopped")
+	}
+	refused(t, dir, []string{"save", "-m", "outro", "--prompt", "add an outro", "--change", "outro"}, "nothing saved: `v2 merge new-intro --yes` was stopped before it finished")
+	refused(t, dir, []string{"switch", "new-intro"}, "run `v2 merge new-intro --yes` again to finish it")
 	if out := mustRun(t, dir, gitIdentity, "merge", "new-intro", "--yes"); !strings.Contains(out, "main's V2 is new-intro v2 now") {
 		t.Fatalf("merge run again after a stop: %s", out)
+	}
+	if git(t, dir, "rev-parse", "main") != git(t, dir, "rev-parse", "v2^{commit}") {
+		t.Fatal("main isn't on the merged V2")
 	}
 	mediaIs(t, dir, "v2")
 	clean(t, dir)
 	refused(t, dir, []string{"merge", "new-intro"}, "merged as main's V2 already")
+	put(t, dir, "src/outro.txt", "outro")
+	save(t, dir, "-m", "outro", "--change", "outro")
+	if git(t, dir, "rev-parse", "v3^") != git(t, dir, "rev-parse", "v2^{commit}") {
+		t.Fatal("main's V3 isn't on the merged V2")
+	}
+}
+
+// A switch, or a branch from an older version, stopped after the files moved and before HEAD did:
+// the half-moved files aren't the user's changes, so save and every other move refuse, and running the
+// same command again finishes it. Nothing of the branch ever lands on main.
+func TestStoppedSwitchFinishesOnRerun(t *testing.T) {
+	dir := branchedFolder(t)
+	mustRun(t, dir, nil, "switch", "main")
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "symbolic-ref HEAD refs/heads/new-intro", false), "switch", "new-intro"); code == 0 {
+		t.Fatal("the stopped switch wasn't stopped")
+	}
+	refused(t, dir, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "nothing saved: `v2 switch new-intro` was stopped before it finished, so the files are partly moved; run `v2 switch new-intro` again to finish it")
+	refused(t, dir, []string{"branch", "other"}, "nothing made: `v2 switch new-intro` was stopped")
+	refused(t, dir, []string{"restore", "v1"}, "nothing restored: `v2 switch new-intro` was stopped")
+	if out := mustRun(t, dir, gitIdentity, "switch", "new-intro"); !strings.Contains(out, "on new-intro now (new-intro v2)") {
+		t.Fatalf("switch again: %s", out)
+	}
+	mediaIs(t, dir, intro+"v2")
+	clean(t, dir)
+	if tags := git(t, dir, "tag", "--list"); tags != "v1\n" {
+		t.Fatalf("main got a version: %q", tags)
+	}
+
+	mustRun(t, dir, nil, "switch", "main")
+	put(t, dir, "src/edit.txt", "main two")
+	save(t, dir, "-m", "main two", "--change", "second cut")
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "symbolic-ref HEAD refs/heads/old-cut", false), "branch", "old-cut", "v1"); code == 0 {
+		t.Fatal("the stopped branch wasn't stopped")
+	}
+	refused(t, dir, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "run `v2 branch old-cut v1` again to finish it")
+	if out := mustRun(t, dir, gitIdentity, "branch", "old-cut", "v1"); !strings.Contains(out, "on old-cut now, a new branch from main's V1") {
+		t.Fatalf("branch again: %s", out)
+	}
+	mediaIs(t, dir, "v1")
+	clean(t, dir)
+	if branchOn(t, dir) != "old-cut" || git(t, dir, "rev-parse", "HEAD") != git(t, dir, "rev-parse", "v1^{commit}") {
+		t.Fatal("not on old-cut at main's V1")
+	}
+
+	// A restore stopped as it moved the files is finished the same way.
+	mustRun(t, dir, nil, "switch", "main")
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "restore --source=refs/tags/v1", true), "restore", "v1"); code == 0 {
+		t.Fatal("the stopped restore wasn't stopped")
+	}
+	refused(t, dir, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "run `v2 restore v1` again to finish it")
+	if out := restore(t, dir, "v1"); !strings.Contains(out, "restored v1 (saved as v3)") {
+		t.Fatalf("restore again: %s", out)
+	}
+	mediaIs(t, dir, "v1")
 }
 
 // pnpm-lock.yaml with resolution written as a block, its tarball and checksum on the lines below: the

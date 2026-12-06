@@ -249,3 +249,22 @@ func commentForm(t *testing.T, fields map[string]string, drawing []byte) (*bytes
 	must(t, form.Close())
 	return &body, form.FormDataContentType()
 }
+
+// stopAt is env with a git first on PATH that kills v2, its parent, the way Ctrl-C or a closed laptop
+// stops it: at the git run whose arguments contain match, before it runs, or, with after, at the git
+// run after that one.
+func stopAt(t *testing.T, env []string, match string, after bool) []string {
+	t.Helper()
+	gitBin, err := exec.LookPath("git")
+	must(t, err)
+	shim := t.TempDir()
+	seen := filepath.Join(shim, "seen")
+	script := "#!/bin/sh\nif [ -e " + seen + " ]; then kill -9 $PPID; exit 1; fi\ncase \"$*\" in *\"" + match + "\"*) "
+	if after {
+		script += "touch " + seen + ";; esac\n"
+	} else {
+		script += "kill -9 $PPID; exit 1;; esac\n"
+	}
+	must(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script+"exec "+gitBin+" \"$@\"\n"), 0o755))
+	return append(slices.Clone(env), "PATH="+shim+":"+os.Getenv("PATH"))
+}

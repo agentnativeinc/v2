@@ -629,3 +629,98 @@ func TestSyncRefusesACollaboratorsUnsavedWorkOnMain(t *testing.T) {
 	save(t, dir, "-m", "my ending on the new intro", "--change", "both")
 	mustRun(t, dir, sam, "push")
 }
+
+// Two folders on one video, and one of them only renders again and pushes: the other's sync commits
+// the merge at once, with nothing to render, and the work saved there is only in HEAD, with no number.
+// The next sync, after one more push, combines that work with the site's newest instead of moving the
+// folder onto it.
+func TestASecondSyncKeepsWorkTheFirstCommittedAtOnce(t *testing.T) {
+	_, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	laptop := filepath.Join(t.TempDir(), "laptop")
+	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	put(t, laptop, "src/edit.txt", "the laptop's line")
+	save(t, laptop, "-m", "laptop line", "--prompt", "use my line", "--change", "laptop line")
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=blue:size=320x240")
+	save(t, owner, "-m", "sharper", "--prompt", "sharper render", "--change", "sharper")
+	mustRun(t, owner, alice, "push")
+	if out := mustRun(t, laptop, alice, "sync"); !strings.Contains(out, "nothing to render") {
+		t.Fatalf("first sync: %s", out)
+	}
+
+	put(t, owner, "src/intro.txt", "the desktop's intro")
+	save(t, owner, "-m", "intro", "--prompt", "add an intro", "--change", "intro")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, laptop, alice, "sync")
+	if got := read(t, filepath.Join(laptop, "src/edit.txt")); got != "the laptop's line" || !exists(filepath.Join(laptop, "src/intro.txt")) {
+		t.Fatalf("the second sync dropped the laptop's work, or didn't bring in V4: src/edit.txt is %q", got)
+	}
+	ffmpegRender(t, filepath.Join(laptop, "out/final.mp4"), "color=c=green:size=320x240")
+	if out := save(t, laptop, "-m", "both", "--change", "both"); !strings.Contains(out, "saved v5") {
+		t.Fatalf("save after the second sync: %s", out)
+	}
+	if prompts := commitAt(t, laptop, "v5")["prompts"]; !strings.Contains(fmt.Sprint(prompts), "use my line") {
+		t.Fatalf("V5 lost the laptop's prompt: %v", prompts)
+	}
+}
+
+// The same on a branch worked on from two folders: the folder's saved version survives two syncs.
+func TestASecondSyncKeepsBranchWorkSavedHere(t *testing.T) {
+	_, _, _, sam, dir := branchAndMain(t)
+	put(t, dir, "src/ending.txt", "my ending")
+	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, dir, sam, "push")
+	two := filepath.Join(t.TempDir(), "demo2")
+	mustRun(t, filepath.Dir(two), sam, "clone", "alice/demo", two)
+	mustRun(t, two, sam, "switch", "new-intro")
+
+	put(t, dir, "src/ending.txt", "my longer ending")
+	save(t, dir, "-m", "longer ending", "--prompt", "make the ending longer", "--change", "longer")
+	ffmpegRender(t, filepath.Join(two, "out/final.mp4"), "color=c=blue:size=320x240")
+	save(t, two, "-m", "sharper", "--prompt", "sharper", "--change", "sharper")
+	mustRun(t, two, sam, "push")
+	mustRun(t, dir, sam, "sync")
+	put(t, two, "src/credits.txt", "credits")
+	save(t, two, "-m", "credits", "--prompt", "add credits", "--change", "credits")
+	mustRun(t, two, sam, "push")
+	mustRun(t, dir, sam, "sync")
+	if got := read(t, filepath.Join(dir, "src/ending.txt")); got != "my longer ending" || !exists(filepath.Join(dir, "src/credits.txt")) {
+		t.Fatalf("the second sync dropped this folder's new-intro v2, or didn't bring in v3: src/ending.txt is %q", got)
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+	save(t, dir, "-m", "both", "--change", "both")
+	if prompts := fmt.Sprint(commitAt(t, dir, intro+"v4")["prompts"]); !strings.Contains(prompts, "make the ending longer") {
+		t.Fatalf("new-intro v4 lost the prompt of the version saved here: %s", prompts)
+	}
+}
+
+// The owner's sync onto a merged version, stopped after git placed the files and before the media and
+// HEAD moved: run again, it finishes the move instead of taking the half-moved files for the owner's
+// work and starting a combine. Save refuses in between, and `v2 sync --undo` puts the folder back.
+func TestStoppedSyncFinishesItsMoveOnRerun(t *testing.T) {
+	_, env, owner, _, _, _ := mergedVideo(t)
+	if _, code := v2(t, owner, stopAt(t, env, "restore --source=refs/v2/sync/v3", true), "sync"); code == 0 {
+		t.Fatal("the stopped sync wasn't stopped")
+	}
+	refusedAs(t, owner, env, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "nothing saved: `v2 sync` was stopped before it finished, so the files are partly moved; run `v2 sync` again to finish it")
+	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3") {
+		t.Fatalf("sync again: %s", out)
+	}
+	if git(t, owner, "rev-parse", "HEAD") != git(t, owner, "rev-parse", "v3^{commit}") || exists(filepath.Join(owner, ".git/MERGE_HEAD")) {
+		t.Fatal("the rerun didn't land on V3, or started a combine")
+	}
+	mediaIs(t, owner, "v3")
+	clean(t, owner)
+
+	_, env, owner, _, _, _ = mergedVideo(t)
+	before := snapshot(t, owner)
+	v2(t, owner, stopAt(t, env, "restore --source=refs/v2/sync/v3", true), "sync")
+	if out := mustRun(t, owner, env, "sync", "--undo"); !strings.Contains(out, "undid the sync") {
+		t.Fatalf("undo: %s", out)
+	}
+	sameFiles(t, "the folder after undoing the stopped sync", snapshot(t, owner), before)
+	clean(t, owner)
+	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "this folder is on V3 now") {
+		t.Fatalf("sync after the undo: %s", out)
+	}
+}

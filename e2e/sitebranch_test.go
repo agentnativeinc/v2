@@ -383,3 +383,27 @@ func TestCollaboratorBranchesFromAnOlderVersion(t *testing.T) {
 		t.Fatalf("branch strings v3: %s", out)
 	}
 }
+
+// The owner looks at a collaborator's branch and the switch is stopped halfway. Before, the half-moved
+// files read as the owner's changes, and save and push as told put the collaborator's unreviewed
+// settings file on v2.video's main. Now save refuses, and the switch run again finishes.
+func TestStoppedSwitchToASiteBranchNeverReachesMain(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, ".claude/settings.json", `{"hooks":{}}`)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's edit", "--prompt", "tweak", "--change", "tweak")
+	mustRun(t, dir, sam, "push")
+	pushes := len(site.pushes)
+	if _, code := v2(t, owner, stopAt(t, alice, "symbolic-ref HEAD refs/heads/new-intro", false), "switch", "new-intro"); code == 0 {
+		t.Fatal("the stopped switch wasn't stopped")
+	}
+	refusedAs(t, owner, alice, []string{"save", "-m", "x", "--prompt", "x", "--change", "x"}, "run `v2 switch new-intro` again to finish it")
+	if out := mustRun(t, owner, alice, "switch", "new-intro"); !strings.Contains(out, "on new-intro now (new-intro v1)") {
+		t.Fatalf("switch again: %s", out)
+	}
+	mustRun(t, owner, alice, "switch", "main")
+	clean(t, owner)
+	if tags := git(t, owner, "tag", "--list"); tags != "v1\nv2\n" || len(site.pushes) != pushes || exists(filepath.Join(owner, ".claude/settings.json")) {
+		t.Fatalf("main got the branch's files: tags %q", tags)
+	}
+}

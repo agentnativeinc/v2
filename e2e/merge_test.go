@@ -637,3 +637,22 @@ func TestMergeReviewEscapesControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+// A local merge on a pushed video, stopped between main's new tag and main: run again, it moves main
+// too, so the owner's next version builds on the merge and pushes.
+func TestStoppedLocalMergeOnAPushedVideoPushes(t *testing.T) {
+	_, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	mustRun(t, owner, alice, "branch", "titles")
+	put(t, owner, "src/titles.txt", "titles")
+	save(t, owner, "-m", "titles", "--prompt", "add titles", "--change", "titles")
+	mustRun(t, owner, alice, "switch", "main")
+	mustRun(t, owner, alice, "merge", "titles")
+	v2(t, owner, stopAt(t, alice, "update-ref refs/heads/main", false), "merge", "titles", "--yes")
+	mustRun(t, owner, alice, "merge", "titles", "--yes")
+	put(t, owner, "src/outro.txt", "outro")
+	save(t, owner, "-m", "outro", "--prompt", "add an outro", "--change", "outro")
+	if out := mustRun(t, owner, alice, "push"); !strings.Contains(out, "uploading") {
+		t.Fatalf("push after the merge: %s", out)
+	}
+}
