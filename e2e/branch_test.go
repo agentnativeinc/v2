@@ -591,3 +591,45 @@ func TestMergeShowsALockfileWithAValueOverSeveralLinesInFull(t *testing.T) {
 		}
 	}
 }
+
+// A move that stops before it changes a file, like a restore whose media can't be had (offline, a
+// failed download, a corrupt copy), leaves no note behind: save works, and no later run takes the
+// edits made since for files it moved.
+func TestMoveStoppedBeforeFilesChangeLeavesNoNote(t *testing.T) {
+	dir := branchedFolder(t)
+	must(t, os.Remove(objectPath(dir, assetsAt(t, dir, intro+"v1")["assets/a.mov"].Sha256)))
+	for range 2 {
+		if out, code := v2(t, dir, gitIdentity, "restore", "v1"); code == 0 || !strings.Contains(out, "can't restore v1, nothing was changed") {
+			t.Fatalf("restore v1 without its media: exit %d: %s", code, out)
+		}
+		put(t, dir, "src/edit.txt", "my edit since")
+		save(t, dir, "-m", "my edit", "--change", "edit")
+	}
+	if read(t, filepath.Join(dir, "src/edit.txt")) != "my edit since" {
+		t.Fatal("the edit made after the failed restore is gone")
+	}
+}
+
+// A move stopped once its files began to change is finished by running it again, and only that: a
+// change made since that leaves a file as neither side has it is the user's, so the rerun refuses and
+// names it.
+func TestStoppedMoveKeepsEditsMadeSince(t *testing.T) {
+	dir := branchedFolder(t)
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "restore --source=refs/heads/main", true), "switch", "main"); code == 0 {
+		t.Fatal("the stopped switch wasn't stopped")
+	}
+	put(t, dir, "src/edit.txt", "my edit since")
+	put(t, dir, "src/title.txt", "a new title")
+	refused(t, dir, []string{"switch", "main"}, "can't finish `v2 switch main`: 2 change(s) made since it stopped would be lost", "src/edit.txt", "src/title.txt")
+	if read(t, filepath.Join(dir, "src/edit.txt")) != "my edit since" || !exists(filepath.Join(dir, "src/title.txt")) {
+		t.Fatal("the refused rerun lost the edits")
+	}
+	// Once they are undone, it finishes.
+	put(t, dir, "src/edit.txt", "main one")
+	must(t, os.Remove(filepath.Join(dir, "src/title.txt")))
+	if out := mustRun(t, dir, gitIdentity, "switch", "main"); !strings.Contains(out, "on main now (v1)") {
+		t.Fatalf("switch main again: %s", out)
+	}
+	mediaIs(t, dir, "v1")
+	clean(t, dir)
+}

@@ -415,3 +415,19 @@ func TestOwnerSyncStoppedIsUndone(t *testing.T) {
 		t.Fatalf("undo after the save: exit %d: %s", code, out)
 	}
 }
+
+// The owner's sync stopped as it moved the files, then edits: save refuses, and the sync run again
+// refuses too, naming the edits, instead of moving over them.
+func TestStoppedSyncKeepsEditsMadeSince(t *testing.T) {
+	_, env, owner, _, _, _ := mergedVideo(t)
+	if _, code := v2(t, owner, stopAt(t, env, "restore --source=refs/v2/sync/v3", true), "sync"); code == 0 {
+		t.Fatal("the sync wasn't stopped")
+	}
+	put(t, owner, "src/title.txt", "the owner's new title")
+	put(t, owner, "src/edit.txt", "the owner's edit after the stop")
+	refusedAs(t, owner, env, []string{"save", "-m", "title", "--prompt", "add a title", "--change", "c"}, "run `v2 sync` again to finish it")
+	refusedAs(t, owner, env, []string{"sync"}, "can't finish `v2 sync`: 2 change(s) made since it stopped would be lost", "src/edit.txt", "src/title.txt")
+	if read(t, filepath.Join(owner, "src/edit.txt")) != "the owner's edit after the stop" || !exists(filepath.Join(owner, "src/title.txt")) {
+		t.Fatal("the refused sync lost the edits")
+	}
+}
