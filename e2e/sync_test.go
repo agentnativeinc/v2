@@ -265,6 +265,7 @@ func TestSyncStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 	mustRun(t, owner3, alice3, "push")
 	mine := writeRandom(t, filepath.Join(dir3, "assets/generated/music.mp3"), 1<<16)
 	save(t, dir3, "-m", "my music", "--change", "music")
+	v2(t, dir3, sam3, "sync")
 	mustRun(t, filepath.Join(dir3, "assets"), sam3, "sync", "--keep", "mine", "generated/music.mp3")
 	if read(t, filepath.Join(dir3, "assets/generated/music.mp3")) != string(mine) || !exists(filepath.Join(dir3, ".git/MERGE_HEAD")) {
 		t.Fatal("the music isn't this folder's, or main wasn't brought in")
@@ -793,4 +794,63 @@ func TestBranchRefusesTheNameOfABranchMergedOnTheSite(t *testing.T) {
 	refusedAs(t, other, alice, []string{"branch", "new-intro"}, "nothing made: new-intro was merged on v2.video as main's V3 already; give the new branch another name")
 	mustRun(t, owner, alice, "sync")
 	refusedAs(t, owner, nil, []string{"branch", "new-intro"}, "nothing made: new-intro was merged as v3 already; give the new branch another name")
+}
+
+// A side picked with `v2 sync --keep` answers the conflict the sync stopped over: that file, with that
+// version on each side. A new take saved since asks again, and so does the other side's next version
+// of the file, instead of the old answer replacing work nobody was asked about.
+func TestKeepAnswersOnlyTheConflictItWasFor(t *testing.T) {
+	// A sync that stops over media brings main's versions in as tags, so this checks only the stop.
+	stops := func(dir string, env []string, args []string, want string) {
+		t.Helper()
+		if out, code := v2(t, dir, env, args...); code != 1 || !strings.Contains(out, want) {
+			t.Fatalf("%v: exit %d, want %q: %s", args, code, want, out)
+		}
+	}
+	_, alice, owner, sam, dir := branchAndMain(t)
+	a, b := "assets/generated/a.mp3", "assets/generated/b.mp3"
+	writeRandom(t, filepath.Join(owner, a), 1<<12)
+	writeRandom(t, filepath.Join(owner, b), 1<<12)
+	save(t, owner, "-m", "main music", "--change", "m")
+	mustRun(t, owner, alice, "push")
+	writeRandom(t, filepath.Join(dir, a), 1<<12)
+	writeRandom(t, filepath.Join(dir, b), 1<<12)
+	save(t, dir, "-m", "sam music", "--change", "c")
+	stops(dir, sam, []string{"sync"}, a+", "+b+" changed both")
+	stops(dir, sam, []string{"sync", "--keep", "theirs", a}, "nothing changed: "+b+" changed both")
+	newTake := writeRandom(t, filepath.Join(dir, a), 1<<12)
+	save(t, dir, "-m", "new take of a", "--prompt", "redo a", "--change", "c")
+	stops(dir, sam, []string{"sync", "--keep", "mine", b}, "nothing changed: "+a+" changed both")
+	if read(t, filepath.Join(dir, a)) != string(newTake) {
+		t.Fatal("the new take of a was replaced")
+	}
+
+	// Sam is told main changed the file too, and the user picks main's. Meanwhile Priya pushes the
+	// branch with her own take of it: that is another conflict, so Sam's sync asks again.
+	site, alice, owner, sam, dir := sharedVideo(t)
+	writeRandom(t, filepath.Join(owner, a), 1<<12)
+	save(t, owner, "-m", "music", "--change", "music")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, dir, sam, "sync")
+	mustRun(t, dir, sam, "branch", "new-intro")
+	writeRandom(t, filepath.Join(dir, a), 1<<12)
+	save(t, dir, "-m", "sam one", "--change", "c")
+	mustRun(t, dir, sam, "push")
+	writeRandom(t, filepath.Join(owner, a), 1<<12)
+	save(t, owner, "-m", "main music", "--change", "music")
+	mustRun(t, owner, alice, "push")
+	samA := writeRandom(t, filepath.Join(dir, a), 1<<12)
+	save(t, dir, "-m", "sam two", "--prompt", "louder music", "--change", "c")
+	stops(dir, sam, []string{"sync"}, a+" changed both in your versions and in main's V4")
+	priya := person(t, site, "Priya")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), priya, "clone", "alice/demo", other)
+	mustRun(t, other, priya, "switch", "new-intro")
+	writeRandom(t, filepath.Join(other, a), 1<<12)
+	save(t, other, "-m", "priya", "--prompt", "priya's music", "--change", "c")
+	mustRun(t, other, priya, "push")
+	stops(dir, sam, []string{"sync", "--keep", "theirs", a}, a+" changed both in your versions and in v2.video's new-intro v2")
+	if read(t, filepath.Join(dir, a)) != string(samA) {
+		t.Fatal("Sam's music was replaced by Priya's without asking")
+	}
 }
