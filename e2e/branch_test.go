@@ -633,3 +633,13 @@ func TestStoppedMoveKeepsEditsMadeSince(t *testing.T) {
 	mediaIs(t, dir, "v1")
 	clean(t, dir)
 }
+
+// After a stopped `switch main`, a switch to the branch the folder is still on isn't "already there":
+// the files are partly moved, so it names the switch to finish.
+func TestSwitchBackAfterAStoppedSwitch(t *testing.T) {
+	dir := branchedFolder(t)
+	if _, code := v2(t, dir, stopAt(t, gitIdentity, "restore --source=refs/heads/main", true), "switch", "main"); code == 0 {
+		t.Fatal("the stopped switch wasn't stopped")
+	}
+	refused(t, dir, []string{"switch", "new-intro"}, "nothing switched: `v2 switch main` was stopped before it finished, so the files are partly moved; run `v2 switch main` again to finish it")
+}
