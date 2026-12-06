@@ -765,8 +765,9 @@ func TestSyncKeepsBranchVersionsTheMergeLeftOut(t *testing.T) {
 	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged on v2.video as V3 without new-intro v2, saved here and never pushed. To keep that work, run `v2 switch new-intro` and `v2 sync`") {
 		t.Fatalf("sync on main: %s", out)
 	}
+	// On the branch, the sync does it, so it doesn't also say to run it.
 	mustRun(t, dir, sam, "switch", "new-intro")
-	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's V3 now, with your work since in the files, unsaved") {
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's V3 now, with your work since in the files, unsaved") || strings.Contains(out, "To keep that work") {
 		t.Fatalf("sync on the branch: %s", out)
 	}
 	if read(t, filepath.Join(dir, "src/ending.txt")) != "my ending, never pushed" {
@@ -852,5 +853,15 @@ func TestKeepAnswersOnlyTheConflictItWasFor(t *testing.T) {
 	stops(dir, sam, []string{"sync", "--keep", "theirs", a}, a+" changed both in your versions and in v2.video's new-intro v2")
 	if read(t, filepath.Join(dir, a)) != string(samA) {
 		t.Fatal("Sam's music was replaced by Priya's without asking")
+	}
+}
+
+// `v2 sync --help` shows --keep's two uses apart.
+func TestSyncHelpShowsBothUsesOfKeep(t *testing.T) {
+	out := mustRun(t, t.TempDir(), nil, "sync", "--help")
+	for _, want := range []string{"v2 sync --keep <file>...", "v2 sync --keep mine|theirs <file>..."} {
+		if !strings.Contains(out, want) || strings.Contains(out, "--keep --keep") {
+			t.Fatalf("sync --help misses %q, or repeats --keep:\n%s", want, out)
+		}
 	}
 }
