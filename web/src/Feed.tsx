@@ -42,6 +42,7 @@ function Entry({ v, h, latest, open }: { v: Version; h: History; latest: boolean
     ...v.changes.map((c) => c.text),
     ...v.cuts.map((c) => `cut: ${c.text}`),
     ...v.whole.map((w) => w.text),
+    ...v.timelineChanges.map((c) => `timeline: ${c.detail} (${c.id})`),
   ];
   return (
     <section className="entry">

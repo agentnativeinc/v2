@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -76,6 +77,27 @@ func printVersion(dir, v, prev string) error {
 	}
 	if info.Render != "" {
 		fmt.Printf("    render:   %s\n", info.Render)
+	}
+	if info.Timeline != nil {
+		before := (*timeline)(nil)
+		if prev != "" {
+			before, err = timelineAt(dir, prev)
+			if errors.Is(err, errTimelineAbsent) {
+				before, err = nil, nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		fmt.Printf("    timeline: %d track(s), %d clip change(s)\n", len(info.Timeline.Tracks), len(timelineDiff(before, info.Timeline)))
+		fmt.Printf("    timeline digest: %s\n", info.TimelineDigest)
+	}
+	if info.RenderManifest != nil {
+		fmt.Printf("    provenance: %s", info.RenderManifest.Schema)
+		if info.RenderManifest.OutputSha256 != "" {
+			fmt.Printf(" %s", info.RenderManifest.OutputSha256)
+		}
+		fmt.Println()
 	}
 	return nil
 }

@@ -21,10 +21,17 @@ cd your-video-project   # or a new empty folder
 v2 init                 # set up the project and teach your agent to use v2
 claude                  # ask for edits as usual; the agent saves a version after each one
 v2 log                  # list versions, newest first
+v2 doctor               # validate the current structured timeline and media references
 v2 diff                 # watch, compare and comment in the browser
 v2 restore v3            # bring back version 3 exactly, saved as a new version
 v2 push                 # upload to v2.video and print a private link
 ```
+
+## Structured timeline (optional)
+
+Code-driven generators can write `.v2/timeline.json` using schema `v2.timeline/1`. It stores exact rational time values, stable track and clip IDs, source ranges and timeline ranges. `v2 save` validates and canonicalizes it, stores a snapshot in `commit.json`, and the diff page shows structural clip changes next to the existing human-readable changes. Projects without this file remain fully supported.
+
+The render or assemble settings recorded by a save also produce a `v2.render/1` provenance manifest with output and input hashes, the timeline digest and the v2 tool version. It intentionally excludes credentials and environment variables.
 
 Run `v2 --help` for every command.
 

@@ -76,6 +76,10 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	assemble := cmp.Or(in.assemble, cfg.Assemble)
 	render := cmp.Or(in.render, cfg.Render)
 
+	timeline, err := readOptionalTimeline(dir)
+	if err != nil {
+		return "", err
+	}
 	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
 		return "", err
@@ -98,6 +102,13 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		return "", err
 	}
 	assets, err := storeMedia(dir, files)
+	if err != nil {
+		return "", err
+	}
+	if err := validateTimelineAssets(timeline, assets); err != nil {
+		return "", err
+	}
+	digest, err := timelineDigest(timeline)
 	if err != nil {
 		return "", err
 	}
@@ -136,15 +147,18 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
 	info := commitInfo{
-		Version:  version,
-		Message:  in.message,
-		Prompts:  in.prompts,
-		Model:    in.model,
-		Changes:  in.changes,
-		Assemble: assemble,
-		Render:   render,
-		SavedAt:  cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
+		Version:        version,
+		Message:        in.message,
+		Prompts:        in.prompts,
+		Model:          in.model,
+		Changes:        in.changes,
+		Assemble:       assemble,
+		Render:         render,
+		SavedAt:        cmp.Or(in.savedAt, time.Now().UTC().Format(time.RFC3339)),
+		Timeline:       timeline,
+		TimelineDigest: digest,
 	}
+	info.RenderManifest = makeRenderManifest(render, assemble, digest, assets)
 	if err := writeJSON(filepath.Join(dir, commitFile), info); err != nil {
 		return "", err
 	}
@@ -165,6 +179,32 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	fmt.Printf("saved %s (%d files, %d binaries)\n", version, len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
+}
+
+func makeRenderManifest(render, assemble, digest string, assets map[string]asset) *renderManifest {
+	if render == "" && assemble == "" {
+		return nil
+	}
+	m := &renderManifest{
+		Schema:   "v2.render/1",
+		Output:   render,
+		Assemble: assemble,
+		Render:   render,
+		Timeline: digest,
+		Tool:     "v2/" + version,
+	}
+	if output, ok := assets[render]; ok {
+		m.OutputSha256 = output.Sha256
+	}
+	paths := slices.Sorted(maps.Keys(assets))
+	for _, path := range paths {
+		if path == render {
+			continue
+		}
+		a := assets[path]
+		m.Inputs = append(m.Inputs, renderInput{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
+	}
+	return m
 }
 
 // tellToPush says to push when the project has a link. An agent in a new session knows of the link
