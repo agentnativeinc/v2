@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,6 +273,10 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		return changes{}, err
 	}
 	ch.assemble = assemble
+	imported, err := importedBy(dir, from, rev)
+	if err != nil {
+		return changes{}, err
+	}
 	if len(files) == 0 {
 		ch.files = []string{"(none)"}
 		return ch, nil
@@ -282,13 +287,7 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		if strings.ContainsFunc(p, unicode.IsControl) { // a newline in a name could pass for another line of the list
 			f = f[:2] + strconv.Quote(p)
 		}
-		how := runsHow(p)
-		if how == "" && runByRender[p] {
-			how = "the command that renders the video runs it, and the agent runs that command"
-		}
-		if links[p] {
-			how = "a shortcut (symlink): what it points to is read as if it were here, and can run commands"
-		}
+		how := runsHowHere(p, runByRender[p], imported[folded(p)], links[p])
 		if how != "" {
 			ch.files = append(ch.files, f+"   <- "+how)
 			_, media := now[p]
@@ -305,6 +304,63 @@ func changedFiles(dir, from, rev string) (changes, error) {
 		}
 	}
 	return ch, nil
+}
+
+// importRef is an import in an agent's instructions: `@docs/house-style.md`, a path after an @ that
+// starts the line or follows a space. Claude Code reads the file there as part of the instructions.
+var importRef = regexp.MustCompile(`(?:^|\s)@([^\s]+)`)
+
+// importedBy is every file in from or rev that an instruction file there imports, and the files those
+// import, five deep as Claude Code reads them, keyed by their folded paths. An import is from the
+// importing file's folder; one outside the project or from home isn't the project's. Imports in code
+// are counted too, which only marks more.
+func importedBy(dir string, revs ...string) (map[string]bool, error) {
+	imported := map[string]bool{}
+	for _, rev := range revs {
+		out, err := gitx.Run(dir, "ls-tree", "-r", "-z", "--name-only", rev)
+		if err != nil {
+			return nil, err
+		}
+		tree := map[string]string{} // folded path -> path
+		var next []string
+		for _, p := range gitx.SplitZ(out) {
+			tree[folded(p)] = p
+			if runsHow(p) == followsHow {
+				next = append(next, p)
+			}
+		}
+		for depth := 0; depth < 5 && len(next) > 0; depth++ {
+			var found []string
+			for _, p := range next {
+				text, _ := gitx.Run(dir, "show", rev+":"+p)
+				for _, target := range importsOf(p, text) {
+					if !imported[folded(target)] {
+						imported[folded(target)] = true
+						if t, ok := tree[folded(target)]; ok {
+							found = append(found, t)
+						}
+					}
+				}
+			}
+			next = found
+		}
+	}
+	return imported, nil
+}
+
+// importsOf is the project's paths that the instructions at p, text, import.
+func importsOf(p, text string) []string {
+	var paths []string
+	for _, m := range importRef.FindAllStringSubmatch(text, -1) {
+		ref := strings.TrimRight(m[1], ".,;:)]`'\"")
+		if strings.HasPrefix(ref, "~") || strings.HasPrefix(ref, "/") {
+			continue
+		}
+		if target := path.Clean(path.Join(path.Dir(p), ref)); !strings.HasPrefix(target, "../") {
+			paths = append(paths, target)
+		}
+	}
+	return paths
 }
 
 // renderCommand says how rev's commit.json changes the command that renders the video since from, as
@@ -350,6 +406,25 @@ var (
 	shellNames = []string{"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"}
 )
 
+// followsHow is how an agent's instructions run commands.
+const followsHow = "instructions an agent working here follows, which can tell it to run commands"
+
+// runsHowHere is runsHow for a file of this project, which the render command may run (byRender), the
+// agent's instructions may import (imported), and which may be a symlink (link).
+func runsHowHere(p string, byRender, imported, link bool) string {
+	switch how := runsHow(p); {
+	case link:
+		return "a shortcut (symlink): what it points to is read as if it were here, and can run commands"
+	case how != "":
+		return how
+	case byRender:
+		return "the command that renders the video runs it, and the agent runs that command"
+	case imported:
+		return "an agent's instructions import it, so the agent follows it too, and it can tell it to run commands"
+	}
+	return ""
+}
+
 // runsHow says how the file at p can run commands on this computer without anyone choosing to run it,
 // or "" when it can't. Names are compared folded, so .Claude, .vſcode and bunﬁg.toml match.
 func runsHow(p string) string {
@@ -366,7 +441,7 @@ func runsHow(p string) string {
 		return "can run commands on this computer when an agent or editor opens the folder"
 	case in(agentNames)(name) || len(parts) == 2 && under(".github") && name == "copilot-instructions.md",
 		len(parts) == 3 && under(".github", "instructions") && strings.HasSuffix(name, ".instructions.md"):
-		return "instructions an agent working here follows, which can tell it to run commands"
+		return followsHow
 	case in(packageNames)(name) || under(".yarn", "releases") || under(".yarn", "plugins"):
 		return "installing its packages can run commands on this computer"
 	case in(lockNames)(name):
