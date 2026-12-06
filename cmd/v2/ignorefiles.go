@@ -17,7 +17,31 @@ const (
 	restoreBlockEnd   = "# end v2 restore"
 )
 
-var alwaysIgnored = []string{".v2/objects/", ".v2/hashcache", ".v2/hashcache.tmp", ".v2/clock", "._*"}
+// Nothing inside .v2 is git's but v2's own records (v2Records, the rule clonegit.go's refusedTree
+// reads). A comments file, the object store (a folder, or a link to one on another disk) or a
+// half-written record would otherwise be saved, and then no folder could be cloned from that version.
+var alwaysIgnored = []string{".v2/*", "!" + assetsFile, "!" + commitFile, "!" + configFile, "!.v2/ignore", "._*"}
+
+// untrackV2 drops from the index what an older v2 tracked inside .v2 and no folder can be cloned with:
+// its comments, its object store, a half-written record. They are ignored now, but git keeps tracking
+// what it already tracks, so a folder saved by an older v2 would stay stuck. The files stay on disk.
+func untrackV2(dir string) ([]string, error) {
+	tracked, err := gitx.Run(dir, "ls-files", "-z", "--", ".v2")
+	if err != nil {
+		return nil, err
+	}
+	var drop []string
+	for _, p := range gitx.SplitZ(tracked) {
+		if !slices.Contains(v2Records, p) && !walk.AppleDouble(p) {
+			drop = append(drop, p)
+		}
+	}
+	if len(drop) == 0 {
+		return nil, nil
+	}
+	_, err = gitx.Run(dir, append([]string{"rm", "-q", "--cached", "--"}, drop...)...)
+	return drop, err
+}
 
 // .gitignore gets what v2 stores instead of git and travels with the project;
 // .git/info/exclude gets the .v2ignore patterns and stays local.

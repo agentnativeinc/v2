@@ -131,6 +131,13 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		_, _ = gitx.Run(dir, "reset", "-q")
 		return "", fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
 	}
+	dropped, err := untrackV2(dir)
+	if err != nil {
+		return "", err
+	}
+	if len(dropped) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: these aren't saved any more, because a folder can't be cloned with anything but v2's own records in .v2:\n  %s\nThey stay in your folder.\n", strings.Join(firstTen(dropped), "\n  "))
+	}
 	// Nothing is saved that a clone couldn't bring back: the same rule clone, sync and switch read.
 	staged, err := gitx.Run(dir, "write-tree")
 	if err != nil {

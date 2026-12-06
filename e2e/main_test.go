@@ -80,7 +80,7 @@ func TestInitTwiceIsSafe(t *testing.T) {
 		t.Fatalf("assets.json = %q", got)
 	}
 	gitignore := read(t, filepath.Join(dir, ".gitignore")) // a new project: the rules travel with it
-	for _, l := range []string{".v2/objects/", ".v2/hashcache"} {
+	for _, l := range []string{".v2/*", "!.v2/commit.json"} {
 		if n := strings.Count(gitignore, l+"\n"); n != 1 {
 			t.Fatalf("%q appears %d times in .gitignore, want 1", l, n)
 		}
