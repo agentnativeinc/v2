@@ -656,3 +656,28 @@ func TestStoppedLocalMergeOnAPushedVideoPushes(t *testing.T) {
 		t.Fatalf("push after the merge: %s", out)
 	}
 }
+
+// The owner saves again on a proposed branch, forgets to push, and merges: the merge would take
+// v2.video's newest and close the branch on the version saved here. The review and --yes refuse and
+// say to push, and once pushed the merge takes it.
+func TestMergeRefusesWhileTheBranchHasVersionsSavedHere(t *testing.T) {
+	_, alice, owner, _, _ := sharedVideo(t)
+	mustRun(t, owner, alice, "branch", "fix")
+	put(t, owner, "src/fix.txt", "fix one")
+	save(t, owner, "-m", "fix one", "--prompt", "p1", "--change", "c")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, owner, alice, "propose")
+	put(t, owner, "src/fix.txt", "fix two")
+	save(t, owner, "-m", "fix two", "--prompt", "p2", "--change", "c")
+	mustRun(t, owner, alice, "switch", "main")
+	for _, args := range [][]string{{"merge", "fix"}, {"merge", "fix", "--yes"}} {
+		refusedAs(t, owner, alice, args, "nothing merged: fix v2 here was saved and never pushed, and a merge takes v2.video's newest, fix v1. Run `v2 switch fix` and `v2 push`, then `v2 merge fix` again")
+	}
+	mustRun(t, owner, alice, "switch", "fix")
+	mustRun(t, owner, alice, "push")
+	mustRun(t, owner, alice, "switch", "main")
+	mustRun(t, owner, alice, "merge", "fix")
+	if out := mustRun(t, owner, alice, "merge", "fix", "--yes"); !strings.Contains(out, "V3 is fix v2 now") || read(t, filepath.Join(owner, "src/fix.txt")) != "fix two" {
+		t.Fatalf("merge after the push: %s", out)
+	}
+}

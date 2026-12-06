@@ -724,3 +724,47 @@ func TestStoppedSyncFinishesItsMoveOnRerun(t *testing.T) {
 		t.Fatalf("sync after the undo: %s", out)
 	}
 }
+
+// A collaborator saves again on a proposed branch, never pushes, and the owner merges: their sync on
+// main says the version saved here wasn't merged and leaves the branch open, and a sync on the branch
+// moves that work to main, unsaved, for a new branch.
+func TestSyncKeepsBranchVersionsTheMergeLeftOut(t *testing.T) {
+	_, alice, owner, sam, dir := proposed(t)
+	put(t, dir, "src/ending.txt", "my ending, never pushed")
+	save(t, dir, "-m", "ending two", "--prompt", "longer ending", "--change", "c")
+	mustRun(t, dir, sam, "switch", "main")
+	mustRun(t, owner, alice, "merge", "new-intro")
+	mustRun(t, owner, alice, "merge", "new-intro", "--yes")
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "new-intro was merged on v2.video as V3 without new-intro v2, saved here and never pushed. To keep that work, run `v2 switch new-intro` and `v2 sync`") {
+		t.Fatalf("sync on main: %s", out)
+	}
+	mustRun(t, dir, sam, "switch", "new-intro")
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "this folder is on main's V3 now, with your work since in the files, unsaved") {
+		t.Fatalf("sync on the branch: %s", out)
+	}
+	if read(t, filepath.Join(dir, "src/ending.txt")) != "my ending, never pushed" {
+		t.Fatal("the version saved here is gone")
+	}
+	mustRun(t, dir, sam, "branch", "longer-ending")
+	if out := save(t, dir, "-m", "longer", "--change", "longer"); !strings.Contains(out, "saved longer-ending v1") {
+		t.Fatalf("save on the new branch: %s", out)
+	}
+	if prompts := fmt.Sprint(commitAt(t, dir, "refs/v2/branch/longer-ending/v1")["prompts"]); !strings.Contains(prompts, "longer ending") {
+		t.Fatalf("the prompt of the version saved here is lost: %s", prompts)
+	}
+}
+
+// A branch merged on v2.video keeps its name there: `v2 branch` of that name is refused, from what
+// a sync noted or from v2.video, instead of making a branch no save, sync or push could ever go on from.
+func TestBranchRefusesTheNameOfABranchMergedOnTheSite(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, "src/ending.txt", "my ending")
+	save(t, dir, "-m", "my ending", "--prompt", "end on the product shot", "--change", "new ending")
+	mustRun(t, dir, sam, "push")
+	mergeOnSite(t, site, "new-intro")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), alice, "clone", "alice/demo", other)
+	refusedAs(t, other, alice, []string{"branch", "new-intro"}, "nothing made: new-intro was merged on v2.video as main's V3 already; give the new branch another name")
+	mustRun(t, owner, alice, "sync")
+	refusedAs(t, owner, nil, []string{"branch", "new-intro"}, "nothing made: new-intro was merged as v3 already; give the new branch another name")
+}
