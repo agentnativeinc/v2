@@ -151,9 +151,18 @@ func runSync(dir string) error {
 	return syncFromMain(dir, branch)
 }
 
+// syncUnsaved is the folder's unsaved changes as a sync sees them: none while a move a sync began is
+// stopped, since then they are only the files it partly moved, and running it again finishes the move.
+func syncUnsaved(dir string) ([]string, error) {
+	if stoppedMove(dir) == "sync" {
+		return nil, nil
+	}
+	return unsaved(dir)
+}
+
 // saveFirst refuses to bring main into a branch with unsaved work: git combines saved versions.
 func saveFirst(dir string) error {
-	dirty, err := unsaved(dir)
+	dirty, err := syncUnsaved(dir)
 	if err != nil || len(dirty) == 0 {
 		return err
 	}
@@ -217,7 +226,7 @@ func syncMain(dir string, c *cloner) error {
 		}
 		return nil
 	}
-	dirty, err := unsaved(dir)
+	dirty, err := syncUnsaved(dir)
 	if err != nil {
 		return err
 	}
@@ -231,7 +240,7 @@ func syncMain(dir string, c *cloner) error {
 	if err := stuckOn(c, newer, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 		return err
 	}
-	if here > shared || len(dirty) > 0 {
+	if here > shared || len(dirty) > 0 || !holds(dir, tip.Commit, "HEAD") {
 		return combineOwn(dir, "refs/tags/", shared, here, newer, span(newer), len(dirty) > 0)
 	}
 	if err := moveToSite(dir, "refs/tags/", newer, span(newer)); err != nil {
@@ -264,7 +273,7 @@ func syncOwn(dir string, c *cloner, branch string, b siteBranch) error {
 	if err != nil || len(newer) == 0 {
 		return err
 	}
-	dirty, err := unsaved(dir)
+	dirty, err := syncUnsaved(dir)
 	if err != nil {
 		return err
 	}
@@ -280,7 +289,9 @@ func syncOwn(dir string, c *cloner, branch string, b siteBranch) error {
 		return err
 	}
 	names := versionName(branch, strings.ToLower(span(newer)))
-	if here > shared || len(dirty) > 0 {
+	// Work of this folder's own is what the site's newest doesn't hold: versions saved here, unsaved
+	// changes, and a merge an earlier sync committed with nothing to render, which has no number.
+	if here > shared || len(dirty) > 0 || !holds(dir, tip.Commit, "HEAD") {
 		return combineOwn(dir, refs, shared, here, newer, names, len(dirty) > 0)
 	}
 	if err := moveToSite(dir, refs, newer, names); err != nil {
@@ -306,7 +317,7 @@ func newBy(versions []siteVersion) []string {
 // main's newest. Otherwise it goes to main's merged version, which has the same files as newest, with
 // that work unsaved in the files, for a new branch.
 func syncClosed(dir string, c *cloner, branch string, merged int, newest string) error {
-	dirty, err := unsaved(dir)
+	dirty, err := syncUnsaved(dir)
 	if err != nil {
 		return err
 	}
@@ -332,7 +343,7 @@ func syncClosed(dir string, c *cloner, branch string, merged int, newest string)
 	}
 	if !work {
 		fmt.Printf("%s was merged as V%d, so it's closed. For more work, make a new branch: `v2 branch <name>`\n", branch, merged)
-		return moveOnto(dir, "main")
+		return moveOnto(dir, "main", "sync")
 	}
 	// The files stay as they are; only what git compares them with changes.
 	mergedRef := "refs/tags/" + tagOf(merged)
@@ -414,6 +425,9 @@ func syncFromMain(dir, branch string) error {
 	}
 	if here == 0 {
 		// No versions of its own yet: the branch starts from main's newest instead.
+		if err := startMove(dir, "sync"); err != nil {
+			return err
+		}
 		if err := moveTo(dir, tipRef, "sync"); err != nil {
 			return err
 		}
@@ -421,6 +435,9 @@ func syncFromMain(dir, branch string) error {
 			return err
 		}
 		if _, err := gitx.Run(dir, "config", "branch."+branch+".v2fork", strconv.Itoa(main)); err != nil {
+			return err
+		}
+		if err := endMove(dir); err != nil {
 			return err
 		}
 		fmt.Printf("brought in main's V%d: %s has no versions yet, so it starts from V%d now\n", main, branch, main)
@@ -501,6 +518,9 @@ func newerVersions(site []siteVersion, shared int) ([]siteVersion, error) {
 // fetched under syncRefs, and makes them its versions under refs. The errors call them names.
 func moveToSite(dir, refs string, newer []siteVersion, names string) error {
 	tip := newer[len(newer)-1]
+	if err := startMove(dir, "sync"); err != nil {
+		return err
+	}
 	if err := moveTo(dir, syncRefs+tip.tag(), "bring in "+names); err != nil {
 		return err
 	}
@@ -516,7 +536,7 @@ func moveToSite(dir, refs string, newer []siteVersion, names string) error {
 			return err
 		}
 	}
-	return nil
+	return endMove(dir)
 }
 
 // combineOwn brings in the site's newer versions under refs, names, under the folder's own work: versions
@@ -558,6 +578,9 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 	}
 	if !mine {
 		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
+		if err := startMove(dir, "sync"); err != nil {
+			return fail(err)
+		}
 		if err := moveTo(dir, tip.Commit, "bring in "+names); err != nil {
 			return fail(err)
 		}
@@ -568,7 +591,10 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 			return err
 		}
 		fmt.Printf("brought in %s: this folder is on %s now. The video rendered here was of the edit before it, so its video replaces it\n", names, tipName)
-		return st.done(dir)
+		if err := st.done(dir); err != nil {
+			return err
+		}
+		return endMove(dir)
 	}
 	err = combine(dir, st.Start, tip.Commit, said, theirs, siteSide)
 	if !merging(dir) && !holds(dir, "HEAD", tip.Commit) {
@@ -766,6 +792,10 @@ func undoOwn(dir string) error {
 // stopped before git began, with no note of its own, goes back to before it. A note of its own means
 // resume undoes it.
 func settleOwn(dir string) error {
+	// Another command's move stopped halfway is finished by that command, not by a sync.
+	if again := stoppedMove(dir); again != "" && again != "sync" {
+		return refuseSync(dir, "changed")
+	}
 	st := readOwn(dir)
 	if st == nil {
 		return nil

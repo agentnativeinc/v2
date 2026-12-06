@@ -32,13 +32,17 @@ func runRestore(dir, v string) error {
 	if err := refuseMain(dir, "restored"); err != nil {
 		return err
 	}
-	if err := refuseSync(dir, "restored"); err != nil {
-		return err
+	again := "restore " + v
+	// Run again after it was stopped, it finishes: the files it half moved aren't the user's changes.
+	if stoppedMove(dir) != again {
+		if err := refuseSync(dir, "restored"); err != nil {
+			return err
+		}
+		if err := refuseUnsaved(dir, again, again); err != nil {
+			return err
+		}
 	}
-	if err := refuseUnsaved(dir, "restore "+v, "restore "+v); err != nil {
-		return err
-	}
-	if _, err := refuseBehind(dir, "restored", "restore "+v, false); err != nil {
+	if _, err := refuseBehind(dir, "restored", again, false); err != nil {
 		return err
 	}
 
@@ -47,7 +51,14 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
-	if err := moveTo(dir, rev, "restore "+v); err != nil {
+	if err := startMove(dir, again); err != nil {
+		return err
+	}
+	if err := moveTo(dir, rev, again); err != nil {
+		return err
+	}
+	// The files are v's now: saving them is what restore does next, whoever runs the save.
+	if err := endMove(dir); err != nil {
 		return err
 	}
 
@@ -62,6 +73,47 @@ func runRestore(dir, v string) error {
 		fmt.Printf("restored %s (saved as %s)\n", versionName(branch, v), versionName(branch, newVersion))
 	}
 	return nil
+}
+
+// A command that moves the folder's files (switch, a branch from an older version, a local merge,
+// restore, sync) notes itself in .git/v2-move before the files change, and forgets it once the files,
+// HEAD and the versions are all where it puts them. Stopped in between, the half-moved files would
+// pass for the user's own changes, and saving them would make a version of a mix nobody made. So
+// running the same command again finishes the move, and every other command that would take those
+// files for the user's refuses until then (refuseSync).
+
+// movePath is the file that names the move under way.
+func movePath(dir string) (string, error) { return gitPath(dir, "v2-move") }
+
+// startMove notes that `v2 again` is about to move the folder.
+func startMove(dir, again string) error {
+	path, err := movePath(dir)
+	if err != nil {
+		return err
+	}
+	return walk.WriteFile(path, []byte(again))
+}
+
+// endMove forgets the move under way: the folder is where it was going.
+func endMove(dir string) error {
+	path, err := movePath(dir)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// stoppedMove is the command whose move was stopped before it finished ("switch new-intro"), or "".
+func stoppedMove(dir string) string {
+	path, err := movePath(dir)
+	if err != nil {
+		return ""
+	}
+	b, _ := os.ReadFile(path)
+	return string(b)
 }
 
 // moveTo puts the folder in rev's state exactly, media included. what names the move in its errors,
@@ -119,7 +171,7 @@ func moveTo(dir, rev, what string) error {
 	restored := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("%s stopped halfway at %s (run `v2 restore` with your latest version to undo): %w", what, path, err)
+			return fmt.Errorf("%s stopped halfway at %s; run the same command again to finish it: %w", what, path, err)
 		}
 		restored[path] = target[path].Sha256
 	}

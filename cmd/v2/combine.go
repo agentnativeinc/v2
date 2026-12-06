@@ -319,7 +319,7 @@ func changedSince(dir, base, rev, render string) (bool, error) {
 
 // refuseStopped refuses a save after a sync stopped before it settled v2's records and the media.
 func refuseStopped(dir string) error {
-	if _, said := stopped(dir); said != "" || (unmerged(dir) && !merging(dir)) {
+	if _, said := stopped(dir); said != "" || stoppedMove(dir) != "" || (unmerged(dir) && !merging(dir)) {
 		return refuseSync(dir, "saved")
 	}
 	return nil
@@ -395,10 +395,13 @@ func broughtIn(dir string) string {
 // undoIt says how to go back to before a sync.
 const undoIt = "To go back to before it instead, run `v2 sync --undo`"
 
-// refuseSync refuses a command that would lose a sync under way. done says what isn't done.
+// refuseSync refuses a command that would lose a sync under way, or take the files of a move that was
+// stopped for the user's own. done says what isn't done.
 func refuseSync(dir, done string) error {
 	_, said := stopped(dir)
-	switch {
+	switch again := stoppedMove(dir); {
+	case again != "":
+		return fmt.Errorf("nothing %s: `v2 %s` was stopped before it finished, so the files are partly moved; run `v2 %s` again to finish it", done, again, again)
 	case said != "" || (unmerged(dir) && !merging(dir)):
 		return fmt.Errorf("nothing %s: `v2 sync` was stopped before it finished; run `v2 sync` again to finish it. %s", done, undoIt)
 	case merging(dir):
@@ -416,6 +419,9 @@ func undoSync(dir string) error {
 	}
 	if !merging(dir) {
 		tip, said := stopped(dir)
+		if said == "" && stoppedMove(dir) == "sync" {
+			return undoMove(dir)
+		}
 		if said == "" {
 			return errors.New("nothing changed: no sync is under way, so there is nothing to undo")
 		}
@@ -462,6 +468,23 @@ func undoSync(dir string) error {
 		_ = os.Remove(mark)
 	}
 	if err := undoOwn(dir); err != nil {
+		return err
+	}
+	return undone(dir)
+}
+
+// undoMove puts the files a sync was moving when it was stopped back to HEAD's.
+func undoMove(dir string) error {
+	if err := settleOwn(dir); err != nil {
+		return err
+	}
+	if err := moveTo(dir, "HEAD", "undo the sync"); err != nil {
+		return err
+	}
+	if err := dropRefs(dir, syncRefs); err != nil {
+		return err
+	}
+	if err := endMove(dir); err != nil {
 		return err
 	}
 	return undone(dir)

@@ -179,6 +179,10 @@ func runBranch(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
+	again := fmt.Sprintf("branch %s v%d", name, from)
+	if from > 0 && stoppedMove(dir) == again {
+		return branchFrom(dir, name, from, again)
+	}
 	switch {
 	case !branchName.MatchString(name) || name == "main":
 		return fmt.Errorf("nothing made: %q can't be a branch name; use lowercase letters, digits and dashes, up to 40, and not main", name)
@@ -220,21 +224,36 @@ func runBranch(dir string, args []string) error {
 	}
 	// Unsaved changes were made on main's newest, so they can't come along to an older version: the
 	// folder would lose them, or mix them into a version they were never made on.
-	start := "start " + name + " from main's V" + strconv.Itoa(from)
-	if err := refuseUnsaved(dir, start, "branch "+name+" v"+strconv.Itoa(from)); err != nil {
+	if err := refuseUnsaved(dir, "start "+name+" from main's V"+strconv.Itoa(from), again); err != nil {
 		return err
 	}
+	return branchFrom(dir, name, from, again)
+}
+
+// branchFrom moves the folder to main's V from and onto a new branch name there. Run again by `v2 again`
+// after it was stopped, it does the same and finishes.
+func branchFrom(dir, name string, from int, again string) error {
 	tag := "refs/tags/" + tagOf(from)
-	if err := moveTo(dir, tag, start); err != nil {
+	if err := startMove(dir, again); err != nil {
 		return err
 	}
-	if _, err := gitx.Run(dir, "update-ref", "refs/heads/"+name, tag+"^{commit}", ""); err != nil {
+	if err := moveTo(dir, tag, "start "+name+" from main's V"+strconv.Itoa(from)); err != nil {
+		return err
+	}
+	if _, err := gitx.Run(dir, "update-ref", "refs/heads/"+name, tag+"^{commit}"); err != nil {
 		return err
 	}
 	if _, err := gitx.Run(dir, "symbolic-ref", "HEAD", "refs/heads/"+name); err != nil {
 		return err
 	}
-	return madeBranch(dir, name, from, max(here, mainOnSite(dir)))
+	here, err := newestOn(dir, "refs/tags/")
+	if err != nil {
+		return err
+	}
+	if err := madeBranch(dir, name, from, max(here, mainOnSite(dir))); err != nil {
+		return err
+	}
+	return endMove(dir)
 }
 
 // mainOnSite is main's newest version on v2.video, or 0 when this folder isn't on it, nobody is signed
@@ -359,6 +378,10 @@ func runSwitch(dir, name string) error {
 	if err := refuseVersionName(name, "switched"); err != nil {
 		return err
 	}
+	// Run again after it was stopped, it finishes: the branch is in the folder, partly moved to.
+	if again := "switch " + name; stoppedMove(dir) == again {
+		return moveOnto(dir, name, again)
+	}
 	if name == currentBranch(dir) {
 		fmt.Printf("already on %s\n", name)
 		return nil
@@ -377,15 +400,22 @@ func runSwitch(dir, name string) error {
 	if err := refuseUnsaved(dir, "switch to "+name, "switch "+name); err != nil {
 		return err
 	}
-	return moveOnto(dir, name)
+	return moveOnto(dir, name, "switch "+name)
 }
 
-// moveOnto puts the folder in branch name's newest state, files and media, and moves onto it.
-func moveOnto(dir, name string) error {
+// moveOnto puts the folder in branch name's newest state, files and media, and moves onto it. again is
+// the command that finishes it when it is stopped ("switch new-intro").
+func moveOnto(dir, name, again string) error {
+	if err := startMove(dir, again); err != nil {
+		return err
+	}
 	if err := moveTo(dir, "refs/heads/"+name, "switch to "+name); err != nil {
 		return err
 	}
 	if _, err := gitx.Run(dir, "symbolic-ref", "HEAD", "refs/heads/"+name); err != nil {
+		return err
+	}
+	if err := endMove(dir); err != nil {
 		return err
 	}
 	newest, err := newestOn(dir, versionRefs(dir))
@@ -453,7 +483,7 @@ func switchToSite(dir, name string) error {
 	if _, err := gitx.Run(dir, "update-ref", "refs/heads/"+name, tip.Commit, ""); err != nil {
 		return err
 	}
-	return moveOnto(dir, name)
+	return moveOnto(dir, name, "switch "+name)
 }
 
 // runMerge merges branch name into main: on v2.video when the branch is there, or else in this folder.
@@ -477,7 +507,11 @@ func runMerge(dir, name string, yes bool) error {
 		return err
 	}
 	local := name != "main" && hasRef(dir, "refs/heads/"+name)
+	// Run again after it was stopped, it finishes what it began.
+	again := "merge " + name + " --yes"
+	resuming := yes && local && stoppedMove(dir) == again
 	switch {
+	case resuming:
 	case branchConfig(dir, name, "merged") != "":
 		return fmt.Errorf("nothing merged: %s was merged as main's %s already. For more work, make a new branch from main: `v2 branch <name>`", name, strings.ToUpper(branchConfig(dir, name, "merged")))
 	case branchConfig(dir, name, "video") != "" || (!local && name != "main" && gitx.Config(dir, "v2.video") != ""):
@@ -485,8 +519,17 @@ func runMerge(dir, name string, yes bool) error {
 	case !local:
 		return fmt.Errorf("nothing merged: there is no branch %s; `v2 branch` lists them", name)
 	}
-	if err := refuseSync(dir, "merged"); err != nil {
-		return err
+	return mergeHere(dir, name, yes, resuming)
+}
+
+// mergeHere merges branch name, never pushed, into main in this folder (see runMerge). resuming is a
+// rerun of `v2 merge <name> --yes` that was stopped, which finishes it.
+func mergeHere(dir, name string, yes, resuming bool) error {
+	again := "merge " + name + " --yes"
+	if !resuming {
+		if err := refuseSync(dir, "merged"); err != nil {
+			return err
+		}
 	}
 	refs := branchRefs + name + "/"
 	upTo, err := newestOn(dir, refs)
@@ -506,10 +549,11 @@ func runMerge(dir, name string, yes bool) error {
 	}
 	parent = strings.TrimSpace(parent)
 	reviewed := "refs/v2/review/" + name
-	// Main moves before the files do: a merge stopped in between, its tag the merge the review showed,
-	// is finished here.
-	if shown, err := gitx.Run(dir, "rev-parse", "-q", "--verify", reviewed); err == nil && strings.TrimSpace(shown) == parent {
-		return finishMerge(dir, name, upTo, here, reviewed)
+	// The tag is made first: a merge stopped after it, its tag the merge the review showed (or, once
+	// that is forgotten, the version the branch is noted as), is finished here.
+	shown, _ := gitx.Run(dir, "rev-parse", "-q", "--verify", reviewed)
+	if strings.TrimSpace(shown) == parent || (resuming && branchConfig(dir, name, "merged") == tagOf(here)) {
+		return finishMerge(dir, name, upTo, here, reviewed, again)
 	}
 	if !holds(dir, refs+tagOf(upTo), parent) {
 		return behindMain(dir, name, here)
@@ -535,7 +579,7 @@ func runMerge(dir, name string, yes bool) error {
 	}
 	// The merge is the same commit every time for the same branch and main, so the one the review
 	// showed is kept here, and --yes merges only that.
-	shown, _ := gitx.Run(dir, "rev-parse", "-q", "--verify", reviewed)
+	shown, _ = gitx.Run(dir, "rev-parse", "-q", "--verify", reviewed)
 	if _, err := gitx.Run(dir, "fetch", "-q", "--no-tags", repo, "+refs/tags/"+tagOf(here+1)+":"+reviewed); err != nil {
 		return err
 	}
@@ -554,22 +598,28 @@ func runMerge(dir, name string, yes bool) error {
 	if err != nil {
 		return err
 	}
-	if len(dirty) > 0 {
+	if len(dirty) > 0 && !resuming {
 		return fmt.Errorf("nothing merged: merging moves this folder to the merged version, and it has %d unsaved change(s):\n  %s\nSave them or undo them, then run `v2 merge %s --yes` again", len(dirty), strings.Join(dirty, "\n  "), name)
+	}
+	if err := startMove(dir, again); err != nil {
+		return err
 	}
 	if _, err := gitx.Run(dir, "update-ref", "refs/tags/"+tagOf(here+1), commit, ""); err != nil {
 		return err
 	}
-	if _, err := gitx.Run(dir, "update-ref", "refs/heads/main", commit, parent); err != nil {
-		return err
-	}
-	return finishMerge(dir, name, upTo, here+1, reviewed)
+	return finishMerge(dir, name, upTo, here+1, reviewed, again)
 }
 
-// finishMerge moves the folder onto main's V n, branch name's newest version upTo merged, and closes
-// the branch.
-func finishMerge(dir, name string, upTo, n int, reviewed string) error {
+// finishMerge moves main and the folder onto main's V n, branch name's newest version upTo merged, and
+// closes the branch. Run again, it does the same: a merge stopped anywhere after the tag is finished.
+func finishMerge(dir, name string, upTo, n int, reviewed, again string) error {
 	v := tagOf(n)
+	if err := startMove(dir, again); err != nil {
+		return err
+	}
+	if _, err := gitx.Run(dir, "update-ref", "refs/heads/main", "refs/tags/"+v+"^{commit}"); err != nil {
+		return err
+	}
 	if err := moveTo(dir, "refs/tags/"+v, "merge "+name); err != nil {
 		return err
 	}
@@ -577,6 +627,9 @@ func finishMerge(dir, name string, upTo, n int, reviewed string) error {
 		return err
 	}
 	if _, err := gitx.Run(dir, "update-ref", "-d", reviewed); err != nil {
+		return err
+	}
+	if err := endMove(dir); err != nil {
 		return err
 	}
 	fmt.Printf("main's V%d is %s now, with its prompts; this folder is on it, and %s is closed\n", n, versionName(name, tagOf(upTo)), name)

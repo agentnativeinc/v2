@@ -49,6 +49,9 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err := checkResolves(dir, in.resolves); err != nil {
 		return "", err
 	}
+	if err := refuseStopped(dir); err != nil {
+		return "", err
+	}
 	if _, err := refuseBehind(dir, "saved", "save", true); err != nil {
 		return "", err
 	}
