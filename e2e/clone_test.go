@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -735,10 +736,10 @@ func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
 	versions := site.pushes[len(site.pushes)-1]["versions"].([]any)
 	v2Version := versions[1].(map[string]any)
 	pushed := map[string]any{"commit": v2Version["commit"], "bundle": v2Version["bundle"]}
-	clone := func(p, mode string) (string, int) {
+	clone := func(p, mode string, text ...string) (string, int) {
 		t.Helper()
 		v2Version["commit"], v2Version["bundle"] = pushed["commit"], pushed["bundle"]
-		forgePath(t, site, owner, v2Version, p, mode)
+		forgePath(t, site, owner, v2Version, p, mode, text...)
 		where := t.TempDir()
 		out, code := v2(t, where, alice, "clone", "alice/demo", filepath.Join(where, "again"))
 		if code == 1 && exists(filepath.Join(where, "again")) {
@@ -792,6 +793,14 @@ func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
 		}
 	}
 
+	// A symlink's target: the Mac holds 1023 bytes of it, not 1024.
+	if out, code := clone("far.txt", "120000", strings.Repeat("d/", 511)+"xy"); code != 1 || !strings.Contains(out, `v2: the symlink far.txt points at a path of 1024 bytes`) {
+		t.Fatalf("a 1024-byte target: exit %d: %s", code, out)
+	}
+	if out, code := clone("near.txt", "120000", strings.Repeat("d/", 511)+"x"); code != 0 {
+		t.Fatalf("a 1023-byte target: exit %d: %s", code, out)
+	}
+
 	// Sync bringing in main's V3, and switch bringing in a branch.
 	v2Version["commit"], v2Version["bundle"] = pushed["commit"], pushed["bundle"]
 	sam := person(t, site, "Sam")
@@ -816,7 +825,7 @@ func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
 // forgePath makes version v on the fake site hold one more file, at p with mode, the way someone calling
 // the site's API directly could: git's plumbing builds the tree and checks no name in it. dir has the
 // versions v's bundle builds on.
-func forgePath(t *testing.T, site *fakeSite, dir string, v map[string]any, p, mode string) {
+func forgePath(t *testing.T, site *fakeSite, dir string, v map[string]any, p, mode string, text ...string) {
 	t.Helper()
 	repo := t.TempDir()
 	git(t, repo, "init", "-q", "--bare")
@@ -825,7 +834,7 @@ func forgePath(t *testing.T, site *fakeSite, dir string, v map[string]any, p, mo
 	must(t, os.WriteFile(bundle, site.stored[v["bundle"].(string)], 0o644))
 	ref := strings.Fields(git(t, repo, "bundle", "list-heads", bundle))[1]
 	git(t, repo, "fetch", "-q", "--no-tags", bundle, "+"+ref+":"+ref)
-	put(t, repo, "blob", "x")
+	put(t, repo, "blob", cmp.Or(strings.Join(text, ""), "x"))
 	blob := strings.TrimSpace(git(t, repo, "hash-object", "-w", filepath.Join(repo, "blob")))
 	tree := withPath(t, repo, strings.TrimSpace(git(t, repo, "rev-parse", ref+"^{tree}")), p, mode, blob)
 	parent := strings.TrimSpace(git(t, repo, "rev-parse", ref+"^"))
@@ -868,4 +877,142 @@ func withPath(t *testing.T, repo, tree, p, mode, object string) string {
 	out, err := mk.Output()
 	must(t, err)
 	return strings.TrimSpace(string(out))
+}
+
+// A folder's own files come back: a shortcut written the way anyone writes one (`ln -s ./CLAUDE.md
+// GEMINI.md`) and a long name the Mac holds. Save took both, so a clone must give both back.
+func TestCloneKeepsRelativeLinksAndLongNames(t *testing.T) {
+	site, alice := cloneSite(t)
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "CLAUDE.md", "house style")
+	must(t, os.Symlink("./CLAUDE.md", filepath.Join(proj, "GEMINI.md")))
+	// 91 Japanese characters: 273 bytes, 91 UTF-16 units. The Mac holds it and git checks it out.
+	jp := strings.Repeat("あ", 91)
+	put(t, proj, "src/"+jp, "notes")
+	put(t, proj, "src/edit.txt", "first")
+	save(t, proj, "-m", "first cut", "--change", "first version")
+	mustRun(t, proj, alice, "push")
+	site.project = siteProject(t, site, true)
+
+	where := t.TempDir()
+	dir := filepath.Join(where, "here")
+	mustRun(t, where, alice, "clone", "alice/demo", dir)
+	if got, err := os.Readlink(filepath.Join(dir, "GEMINI.md")); err != nil || got != "./CLAUDE.md" {
+		t.Fatalf("GEMINI.md came back as %q, %v", got, err)
+	}
+	if read(t, filepath.Join(dir, "src/"+jp)) != "notes" {
+		t.Fatal("the long name didn't come back")
+	}
+	clean(t, dir)
+
+	// And a sync brings in a version that adds another of each.
+	must(t, os.Symlink("./CLAUDE.md", filepath.Join(proj, "COPILOT.md")))
+	put(t, proj, "src/"+jp+"2", "more notes")
+	save(t, proj, "-m", "second", "--change", "second version")
+	mustRun(t, proj, alice, "push")
+	site.project = siteProject(t, site, true)
+	mustRun(t, dir, alice, "sync")
+	if got, err := os.Readlink(filepath.Join(dir, "COPILOT.md")); err != nil || got != "./CLAUDE.md" {
+		t.Fatalf("COPILOT.md came back as %q, %v", got, err)
+	}
+	if read(t, filepath.Join(dir, "src/"+jp+"2")) != "more notes" {
+		t.Fatal("the long name a sync brings in didn't come back")
+	}
+	clean(t, dir)
+}
+
+// A clone brings back only the newest version's files, so a path v2 won't write, pushed by an older
+// v2 and gone from later versions, must not keep the folder from ever being cloned again.
+func TestCloneWorksWhenOnlyOldHistoryHasARefusedPath(t *testing.T) {
+	site, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	versions := site.pushes[len(site.pushes)-1]["versions"].([]any)
+	v1, v2nd := versions[0].(map[string]any), versions[1].(map[string]any)
+	forgeOlder(t, site, owner, v1, []map[string]any{v2nd}, ".v2/notes.md", "100644")
+	site.project = siteProject(t, site, true)
+
+	where := t.TempDir()
+	dir := filepath.Join(where, "here")
+	mustRun(t, where, alice, "clone", "alice/demo", dir)
+	if exists(filepath.Join(dir, ".v2/notes.md")) {
+		t.Fatal("the newest version has no .v2/notes.md, so the folder must not either")
+	}
+	// Restoring the version that holds it is refused instead, before the folder is touched.
+	refused(t, dir, []string{"restore", "v1"}, ".v2/notes.md is inside .v2")
+	if exists(filepath.Join(dir, ".v2/notes.md")) {
+		t.Fatal("a refused restore wrote the file anyway")
+	}
+}
+
+// forgeOlder makes version v on the fake site hold one more file, at p with mode, and rebuilds the
+// versions after it (later, oldest first) on top, since each bundle holds only what its version adds.
+func forgeOlder(t *testing.T, site *fakeSite, dir string, v map[string]any, later []map[string]any, p, mode string) {
+	t.Helper()
+	repo := t.TempDir()
+	git(t, repo, "init", "-q", "--bare")
+	git(t, repo, "fetch", "-q", dir, "+refs/*:refs/*")
+	put(t, repo, "blob", "x")
+	blob := strings.TrimSpace(git(t, repo, "hash-object", "-w", filepath.Join(repo, "blob")))
+	parent := ""
+	for i, x := range append([]map[string]any{v}, later...) {
+		was := x["commit"].(string)
+		tree := strings.TrimSpace(git(t, repo, "rev-parse", was+"^{tree}"))
+		if i == 0 {
+			tree = withPath(t, repo, tree, p, mode, blob)
+		}
+		args := []string{"commit-tree", tree, "-m", "forged"}
+		if parent != "" {
+			args = append(args, "-p", parent)
+		}
+		forged := strings.TrimSpace(git(t, repo, args...))
+		bundle := filepath.Join(t.TempDir(), "forged.bundle")
+		git(t, repo, "update-ref", "refs/tags/"+tagOfVersion(t, dir, was), forged)
+		create := []string{"bundle", "create", bundle, "refs/tags/" + tagOfVersion(t, dir, was)}
+		if parent != "" {
+			create = append(create, "^"+parent)
+		}
+		git(t, repo, create...)
+		data, err := os.ReadFile(bundle)
+		must(t, err)
+		site.stored[sum(data)], site.blobs[sum(data)] = data, true
+		x["commit"], x["bundle"] = forged, sum(data)
+		parent = forged
+	}
+}
+
+// tagOfVersion is the version tag dir holds commit as, like "v1".
+func tagOfVersion(t *testing.T, dir, commit string) string {
+	t.Helper()
+	for _, line := range strings.Split(git(t, dir, "tag", "--list", "--format=%(refname:short) %(objectname)"), "\n") {
+		if tag, object, ok := strings.Cut(strings.TrimSpace(line), " "); ok && object == commit {
+			return tag
+		}
+	}
+	t.Fatalf("no tag for %s", commit)
+	return ""
+}
+
+// Save refuses what a clone would refuse, so nothing is pushed that can't come back: v2's own records
+// are the only files in .v2, and a shortcut stays inside the project.
+func TestSaveRefusesWhatCloneWouldRefuse(t *testing.T) {
+	dir := t.TempDir()
+	proj := filepath.Join(dir, "demo")
+	must(t, os.MkdirAll(proj, 0o755))
+	newProject(t, proj)
+	put(t, proj, "src/edit.txt", "first")
+	save(t, proj, "-m", "first cut", "--change", "first version")
+
+	put(t, proj, ".v2/notes.md", "my notes")
+	refused(t, proj, []string{"save", "-m", "second", "--prompt", "p", "--change", "second"},
+		"nothing saved", ".v2/notes.md is inside .v2, where only v2's own records belong")
+	must(t, os.Remove(filepath.Join(proj, ".v2/notes.md")))
+
+	must(t, os.Symlink("../../outside.txt", filepath.Join(proj, "out.txt")))
+	refused(t, proj, []string{"save", "-m", "second", "--prompt", "p", "--change", "second"},
+		"nothing saved", "the symlink out.txt points outside the project")
+	must(t, os.Remove(filepath.Join(proj, "out.txt")))
+
+	// The folder is left as it was: the refusals staged nothing.
+	save(t, proj, "-m", "second", "--change", "second version")
 }
