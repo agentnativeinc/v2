@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 	"github.com/agentnativeinc/v2/internal/store"
@@ -209,6 +211,9 @@ func (c *cloner) checkTree(ref, tag string) error {
 		return err
 	}
 	for _, e := range entries {
+		if gitWontCheckOut(e.path, e.mode == "120000") {
+			return fmt.Errorf("%s: git won't check out %q; refusing to clone it", tag, e.path)
+		}
 		// On exFAT the Mac writes ._name next to each of v2's records, and v0.9.2 saved them.
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
@@ -231,4 +236,106 @@ func (c *cloner) checkTree(ref, tag string) error {
 		}
 	}
 	return nil
+}
+
+// gitWontCheckOut says whether git refuses to check out a file at p (a symlink when link), as
+// verify_path in git's read-cache.c does with core.protectHFS and core.protectNTFS on, or a name in p
+// is longer than a filesystem holds. Like git, each check reads from where it starts to the end of p.
+// docs/decisions.md lists the rules.
+func gitWontCheckOut(p string, link bool) bool {
+	for {
+		name, rest, deeper := strings.Cut(p, "/")
+		if name == "" || name == "." || name == ".." || len(name) > 255 || hfsDot(p, "git") || ntfsDotGit(p) ||
+			link && (hfsDot(p, "gitmodules") || ntfsDot(p, "gitmodules", "gi7eba")) {
+			return true
+		}
+		// Git checks the name after a backslash too, except one that starts the name.
+		for i := 1; i < len(name); i++ {
+			if name[i] == '\\' && (ntfsDotGit(p[i+1:]) || link && ntfsDot(p[i+1:], "gitmodules", "gi7eba")) {
+				return true
+			}
+		}
+		if !deeper {
+			return false
+		}
+		p = rest
+	}
+}
+
+// hfsDot is git's is_hfs_dot_generic: whether the name p starts with is "." and needle in any ASCII
+// case, once the code points HFS+ ignores are left out. Git reads bad UTF-8 as the end of the name.
+func hfsDot(p, needle string) bool {
+	next := func() rune {
+		for {
+			r, size := utf8.DecodeRuneInString(p)
+			if p == "" || r == utf8.RuneError && size == 1 || r == 0xfffe || r == 0xffff {
+				return 0
+			}
+			p = p[size:]
+			if left := r >= 0x200c && r <= 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x206a && r <= 0x206f || r == 0xfeff; !left {
+				return r
+			}
+		}
+	}
+	if next() != '.' {
+		return false
+	}
+	for _, want := range needle {
+		if r := next(); r > 127 || unicode.ToLower(r) != want {
+			return false
+		}
+	}
+	r := next()
+	return r == 0 || r == '/'
+}
+
+// ntfsDotGit is git's is_ntfs_dotgit: ".git" or "git~1" in any ASCII case, then only dots and spaces,
+// which Windows drops, up to the end of the name, a backslash or a ":" (an NTFS stream).
+func ntfsDotGit(p string) bool {
+	var tail string
+	switch {
+	case len(p) >= 4 && p[0] == '.' && strings.EqualFold(p[1:4], "git"):
+		tail = p[4:]
+	case len(p) >= 5 && strings.EqualFold(p[:5], "git~1"):
+		tail = p[5:]
+	default:
+		return false
+	}
+	tail = strings.TrimLeft(tail, ". ")
+	return tail == "" || strings.IndexByte("/\\:", tail[0]) >= 0
+}
+
+// ntfsDot is git's is_ntfs_dot_generic: "." and needle, its short name (6 letters, ~1 to ~4) or the
+// other short name Windows may give it (up to 6 letters of short, ~ and 1 to 9, then digits, 8 in all),
+// in any ASCII case, then only dots and spaces up to the end of p or a ":". A "/" ends nothing here.
+func ntfsDot(p, needle, short string) bool {
+	ends := func(i int) bool {
+		tail := strings.TrimLeft(p[i:], ". ")
+		return tail == "" || tail[0] == ':'
+	}
+	if len(p) > len(needle) && p[0] == '.' && strings.EqualFold(p[1:1+len(needle)], needle) {
+		return ends(1 + len(needle))
+	}
+	if len(p) >= 8 && strings.EqualFold(p[:6], needle[:6]) && p[6] == '~' && p[7] >= '1' && p[7] <= '4' {
+		return ends(8)
+	}
+	i, tilde := 0, false
+	for ; i < 8; i++ {
+		switch {
+		case i >= len(p):
+			return false
+		case tilde:
+			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		case p[i] == '~':
+			if i++; i >= len(p) || p[i] < '1' || p[i] > '9' {
+				return false
+			}
+			tilde = true
+		case i >= 6 || p[i] >= 0x80 || unicode.ToLower(rune(p[i])) != rune(short[i]):
+			return false
+		}
+	}
+	return ends(i)
 }
