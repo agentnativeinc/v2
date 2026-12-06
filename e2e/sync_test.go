@@ -231,16 +231,13 @@ func TestSyncStopsWhereBothSidesChangedTheSameThing(t *testing.T) {
 	mustRun(t, owner2, alice2, "push")
 	writeRandom(t, filepath.Join(dir2, "assets/generated/music.mp3"), 1<<16)
 	save(t, dir2, "-m", "my music", "--change", "music")
-	before := func() string {
-		return git(t, dir2, "rev-parse", "HEAD") + git(t, dir2, "for-each-ref", "refs/v2/") + git(t, dir2, "status", "--porcelain", "--untracked-files=all")
-	}
-	was, files := before(), snapshot(t, dir2)
-	if out, code := v2(t, dir2, sam2, "sync"); code != 1 || !strings.Contains(out, "nothing changed: assets/generated/music.mp3 changed both in your versions and in main's V3, and v2 can't combine two versions of a media file. Ask the user which to keep, then run `v2 sync --keep mine assets/generated/music.mp3` to keep yours, or `v2 sync --keep theirs assets/generated/music.mp3` to take main's V3's") {
+	was, files := folderState(t, dir2), snapshot(t, dir2)
+	if out, code := v2(t, dir2, sam2, "sync"); code != 1 || !strings.Contains(out, "nothing changed, and nothing was downloaded: assets/generated/music.mp3 changed both in your versions and in main's V3, and v2 can't combine two versions of a media file. To watch both, run `v2 diff` for the versions in this folder, and open the project on v2.video for the ones coming in. Ask the user which to keep, then run `v2 sync --keep mine assets/generated/music.mp3` to keep yours, or `v2 sync --keep theirs assets/generated/music.mp3` to take main's V3's") {
 		t.Fatalf("sync over media both changed: exit %d: %s", code, out)
 	}
-	// Main's V3 came in as main's version; the branch and its files are as they were.
-	if before() != was {
-		t.Fatal("the refusal changed the branch")
+	// Nothing came in: not main's version as a tag, not the branch, not the files.
+	if folderState(t, dir2) != was {
+		t.Fatal("the refusal changed the folder")
 	}
 	sameFiles(t, "the folder after the refusal", snapshot(t, dir2), files)
 
@@ -801,7 +798,7 @@ func TestBranchRefusesTheNameOfABranchMergedOnTheSite(t *testing.T) {
 // version on each side. A new take saved since asks again, and so does the other side's next version
 // of the file, instead of the old answer replacing work nobody was asked about.
 func TestKeepAnswersOnlyTheConflictItWasFor(t *testing.T) {
-	// A sync that stops over media brings main's versions in as tags, so this checks only the stop.
+	// A sync that stops over media changes nothing, so this checks only the stop.
 	stops := func(dir string, env []string, args []string, want string) {
 		t.Helper()
 		if out, code := v2(t, dir, env, args...); code != 1 || !strings.Contains(out, want) {
@@ -818,10 +815,10 @@ func TestKeepAnswersOnlyTheConflictItWasFor(t *testing.T) {
 	writeRandom(t, filepath.Join(dir, b), 1<<12)
 	save(t, dir, "-m", "sam music", "--change", "c")
 	stops(dir, sam, []string{"sync"}, a+", "+b+" changed both")
-	stops(dir, sam, []string{"sync", "--keep", "theirs", a}, "nothing changed: "+b+" changed both")
+	stops(dir, sam, []string{"sync", "--keep", "theirs", a}, "nothing was downloaded: "+b+" changed both")
 	newTake := writeRandom(t, filepath.Join(dir, a), 1<<12)
 	save(t, dir, "-m", "new take of a", "--prompt", "redo a", "--change", "c")
-	stops(dir, sam, []string{"sync", "--keep", "mine", b}, "nothing changed: "+a+" changed both")
+	stops(dir, sam, []string{"sync", "--keep", "mine", b}, "nothing was downloaded: "+a+" changed both")
 	if read(t, filepath.Join(dir, a)) != string(newTake) {
 		t.Fatal("the new take of a was replaced")
 	}
@@ -856,12 +853,147 @@ func TestKeepAnswersOnlyTheConflictItWasFor(t *testing.T) {
 	}
 }
 
-// `v2 sync --help` shows --keep's two uses apart.
+// `v2 sync --help` shows each use of --keep on a line of its own.
 func TestSyncHelpShowsBothUsesOfKeep(t *testing.T) {
 	out := mustRun(t, t.TempDir(), nil, "sync", "--help")
-	for _, want := range []string{"v2 sync --keep <file>...", "v2 sync --keep mine|theirs <file>..."} {
+	for _, want := range []string{"v2 sync --keep mine <file>...", "v2 sync --keep theirs <file>...", "v2 sync --keep <file>..."} {
 		if !strings.Contains(out, want) || strings.Contains(out, "--keep --keep") {
 			t.Fatalf("sync --help misses %q, or repeats --keep:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "mine|theirs") {
+		t.Fatalf("sync --help still runs the two uses of --keep together:\n%s", out)
+	}
+}
+
+// Every sync says in one line what came in: whose versions they are, what was asked for in them, and
+// which files changed. With nothing new it says that in one line instead.
+func TestSyncSaysWhatCameIn(t *testing.T) {
+	site, alice, owner, sam, dir := branchAndMain(t)
+	put(t, dir, "src/edit.txt", "sam's edit")
+	save(t, dir, "-m", "sam's", "--prompt", "sam's edit", "--change", "edit")
+	mustRun(t, dir, sam, "push")
+	priya := person(t, site, "Priya")
+	other := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(other), priya, "clone", "alice/demo", other)
+	mustRun(t, other, priya, "switch", "new-intro")
+	put(t, other, "src/intro.txt", "priya's intro")
+	save(t, other, "-m", "priya's intro", "--prompt", "punch up the intro", "--change", "0:00-0:02 new intro")
+	writeRandom(t, filepath.Join(other, "assets/generated/music.mp3"), 1<<12)
+	save(t, other, "-m", "priya's music", "--prompt", "add music under it", "--change", "music")
+	mustRun(t, other, priya, "push")
+
+	out := mustRun(t, dir, sam, "sync")
+	came := "new-intro v2-v3 came in, by Priya: punch up the intro; add music under it. Files changed: A src/intro.txt, + assets/generated/music.mp3"
+	if !strings.Contains(out, came) {
+		t.Fatalf("sync didn't say what came in:\nwant %q\n%s", came, out)
+	}
+	if out := mustRun(t, dir, sam, "sync"); !strings.Contains(out, "already up to date: new-intro holds main's newest version, V2") || strings.Contains(out, "came in") {
+		t.Fatalf("a sync with nothing new didn't say so in one line: %s", out)
+	}
+
+	put(t, owner, "src/outro.txt", "the owner's outro")
+	save(t, owner, "-m", "outro", "--prompt", "end on the logo", "--change", "0:08 outro")
+	mustRun(t, owner, alice, "push")
+	out = mustRun(t, dir, sam, "sync")
+	if came := "main's V3 came in: end on the logo. Files changed: A src/outro.txt"; !strings.Contains(out, came) {
+		t.Fatalf("sync didn't say what came in from main:\nwant %q\n%s", came, out)
+	}
+}
+
+// A sync that would have to combine two versions of one media file stops before it changes anything
+// and before it downloads a byte of the versions coming in: not the file both sides changed, and not
+// main's other new media either. It says how to watch both and the exact `--keep` commands. Run
+// again it stops the same way; after `--keep` it goes through and brings main's media in.
+func TestSyncStopsOverMediaBeforeDownloadingIt(t *testing.T) {
+	_, alice, owner, sam, dir := branchAndMain(t)
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	broll := writeRandom(t, filepath.Join(owner, "assets/generated/broll.mp4"), 1<<16)
+	put(t, owner, "src/intro.txt", "the owner's intro")
+	save(t, owner, "-m", "music and b-roll", "--prompt", "add music and b-roll", "--change", "music")
+	mustRun(t, owner, alice, "push")
+	writeRandom(t, filepath.Join(dir, "assets/generated/music.mp3"), 1<<16)
+	save(t, dir, "-m", "my music", "--prompt", "my own music", "--change", "music")
+
+	was, files := folderState(t, dir), snapshot(t, dir)
+	stops := func(args ...string) {
+		t.Helper()
+		out, code := v2(t, dir, sam, args...)
+		want := []string{
+			"nothing changed, and nothing was downloaded: assets/generated/music.mp3 changed both in your versions and in main's V3",
+			"To watch both, run `v2 diff` for the versions in this folder, and open the project on v2.video for the ones coming in",
+			"`v2 sync --keep mine assets/generated/music.mp3`",
+			"`v2 sync --keep theirs assets/generated/music.mp3`",
+		}
+		for _, w := range want {
+			if code != 1 || !strings.Contains(out, w) {
+				t.Fatalf("%v: exit %d, want %q: %s", args, code, w, out)
+			}
+		}
+		if folderState(t, dir) != was {
+			t.Fatalf("%v changed the folder", args)
+		}
+		sameFiles(t, "the folder after "+strings.Join(args, " "), snapshot(t, dir), files)
+		for _, b := range [][]byte{music, broll} {
+			if exists(objectPath(dir, sum(b))) {
+				t.Fatalf("%v downloaded main's media before it stopped", args)
+			}
+		}
+		for _, name := range []string{"v2-sync", "v2-sync-own", "v2-carry", "v2-move"} {
+			if exists(filepath.Join(dir, ".git", name)) {
+				t.Fatalf("%v left .git/%s behind", args, name)
+			}
+		}
+		if kept := read(t, filepath.Join(dir, ".git/v2-keep")); strings.Contains(kept, "side") {
+			t.Fatalf("%v picked a side by itself: %s", args, kept)
+		}
+	}
+	stops("sync")
+	stops("sync")
+
+	if out := mustRun(t, dir, sam, "sync", "--keep", "theirs", "assets/generated/music.mp3"); !strings.Contains(out, "brought in main's V3") {
+		t.Fatalf("sync keeping main's music: %s", out)
+	}
+	if read(t, filepath.Join(dir, "assets/generated/music.mp3")) != string(music) || read(t, filepath.Join(dir, "assets/generated/broll.mp4")) != string(broll) {
+		t.Fatal("the sync that went through didn't bring main's media in")
+	}
+}
+
+// The clash can be between a take not saved yet and the version coming in: a sync combines unsaved
+// work too, so it stops over that the same way, before downloading the other side's media.
+func TestSyncStopsOverUnsavedMediaBeforeDownloadingIt(t *testing.T) {
+	_, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	laptop := filepath.Join(t.TempDir(), "laptop")
+	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	music := writeRandom(t, filepath.Join(owner, "assets/generated/music.mp3"), 1<<16)
+	broll := writeRandom(t, filepath.Join(owner, "assets/generated/broll.mp4"), 1<<16)
+	save(t, owner, "-m", "music and b-roll", "--prompt", "add music and b-roll", "--change", "music")
+	mustRun(t, owner, alice, "push")
+
+	// The laptop's own take of the same file, never saved.
+	writeRandom(t, filepath.Join(laptop, "assets/generated/music.mp3"), 1<<16)
+	was, files := folderState(t, laptop), snapshot(t, laptop)
+	out, code := v2(t, laptop, alice, "sync")
+	if code != 1 || !strings.Contains(out, "nothing changed, and nothing was downloaded: assets/generated/music.mp3 changed both in your versions and in v2.video's V3") {
+		t.Fatalf("sync over a take not saved yet: exit %d: %s", code, out)
+	}
+	if folderState(t, laptop) != was {
+		t.Fatal("the refusal changed the folder")
+	}
+	sameFiles(t, "the folder after the refusal", snapshot(t, laptop), files)
+	for _, b := range [][]byte{music, broll} {
+		if exists(objectPath(laptop, sum(b))) {
+			t.Fatal("the sync downloaded V3's media before it stopped")
+		}
+	}
+	if out := mustRun(t, laptop, alice, "sync", "--keep", "mine", "assets/generated/music.mp3"); !strings.Contains(out, "brought in V3 from v2.video") {
+		t.Fatalf("sync keeping the unsaved take: %s", out)
+	}
+	if read(t, filepath.Join(laptop, "assets/generated/broll.mp4")) != string(broll) {
+		t.Fatal("the sync that went through didn't bring V3's b-roll in")
+	}
+	if read(t, filepath.Join(laptop, "assets/generated/music.mp3")) == string(music) {
+		t.Fatal("the take not saved yet was replaced by main's")
 	}
 }
