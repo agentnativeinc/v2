@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -34,7 +35,8 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 		return undo(err)
 	}
 	if len(both) > 0 {
-		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't yet combine two versions of a media file, so this folder can't bring in %s. Tell the user which file it is, and that v2 can't combine it yet", strings.Join(both, ", "), theirs, theirs))
+		files := strings.Join(both, " ")
+		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't combine two versions of a media file. Ask the user which to keep, then run `v2 sync --keep mine %s` to keep yours, or `v2 sync --keep theirs %s` to take %s's; for some of each, run one, then the other", strings.Join(both, ", "), theirs, files, files, theirs))
 	}
 	// Written before media is fetched into temporary files, so a run stopped from here on is finished
 	// or undone, temporary files and all.
@@ -78,8 +80,64 @@ func mediaSides(dir, theirs string) ([3]map[string]asset, map[string]asset, []st
 			return sides, nil, nil, err
 		}
 	}
-	settled, both := settleMedia(sides[0], sides[1], sides[2], info.Render)
+	settled, both := settleMedia(sides[0], sides[1], sides[2], info.Render, readKept(dir))
 	return sides, settled, both, nil
+}
+
+// keptPath is where `v2 sync --keep mine|theirs <file>` notes, per media file both sides changed, the
+// side whose version the sync keeps. It lasts until a sync gets past those files, so one stopped
+// finishes the same way, and a run refused over another such file keeps the choice for the next.
+func keptPath(dir string) (string, error) { return gitPath(dir, "v2-keep") }
+
+// readKept is the sides noted for media files both sides changed: path -> "mine" or "theirs".
+func readKept(dir string) map[string]string {
+	kept := map[string]string{}
+	if path, err := keptPath(dir); err == nil {
+		if b, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(b, &kept)
+		}
+	}
+	return kept
+}
+
+// dropKept forgets the sides noted for a sync.
+func dropKept(dir string) {
+	if path, err := keptPath(dir); err == nil {
+		_ = os.Remove(path)
+	}
+}
+
+// syncKeeping syncs, keeping side's version ("mine" or "theirs") of each media file in files where
+// both sides changed it.
+func syncKeeping(dir, side string, files []string) error {
+	root, err := findProject(dir)
+	if err != nil {
+		return err
+	}
+	kept := readKept(root)
+	for _, p := range files {
+		// A path is from the folder the command runs in, like any other.
+		abs, err := filepath.Abs(filepath.Join(dir, p))
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(root, abs); err == nil {
+			p = filepath.ToSlash(rel)
+		}
+		kept[p] = side
+	}
+	data, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	path, err := keptPath(root)
+	if err != nil {
+		return err
+	}
+	if err := walk.WriteFile(path, data); err != nil {
+		return err
+	}
+	return runSync(root)
 }
 
 // halfway is the file that says a sync's git merge started and v2's records and media aren't
@@ -262,8 +320,8 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 
 // settleMedia combines two sides' media with the version they both came from, path by path: what one
 // side changed is taken from it. A path both changed is kept as ours when it's the render, which is made
-// again; any other is listed in both.
-func settleMedia(base, ours, theirs map[string]asset, render string) (map[string]asset, []string) {
+// again, or the side kept notes for it; any other is listed in both.
+func settleMedia(base, ours, theirs map[string]asset, render string, kept map[string]string) (map[string]asset, []string) {
 	settled := maps.Clone(ours)
 	var both []string
 	paths := slices.Sorted(maps.Keys(base))
@@ -278,7 +336,12 @@ func settleMedia(base, ours, theirs map[string]asset, render string) (map[string
 			delete(settled, p)
 		case o == b:
 			settled[p] = theirs[p]
-		case p != render:
+		case p == render || kept[p] == "mine":
+		case kept[p] == "theirs" && t == "":
+			delete(settled, p)
+		case kept[p] == "theirs":
+			settled[p] = theirs[p]
+		default:
 			both = append(both, p)
 		}
 	}

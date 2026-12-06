@@ -93,6 +93,16 @@ func runSync(dir string) error {
 	if err != nil {
 		return err
 	}
+	err = syncFolder(dir)
+	// The sides kept for media both sides changed hold until a sync gets past them.
+	if err == nil || merging(dir) {
+		dropKept(dir)
+	}
+	return err
+}
+
+// syncFolder is runSync in the project at dir.
+func syncFolder(dir string) error {
 	branch := currentBranch(dir)
 	videoID := gitx.Config(dir, "v2.video")
 	if videoID == "" && branch == "main" {

@@ -146,10 +146,16 @@ func syncCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "sync",
 		Short: "Bring in what's newer on v2.video: main's newer versions, or on a branch its own and then main's",
-		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, files []string) error {
 			if undo {
 				return undoSync(".")
+			}
+			if len(files) > 0 {
+				if len(keep) != 1 || (keep[0] != "mine" && keep[0] != "theirs") {
+					return errors.New("`v2 sync` takes files only after --keep mine or --keep theirs: `v2 sync --keep mine <file>` keeps your version of a media file both sides changed, `--keep theirs` takes the other side's")
+				}
+				return syncKeeping(".", keep[0], files)
 			}
 			if len(keep) > 0 {
 				return keepFiles(".", keep)
@@ -157,7 +163,7 @@ func syncCmd() *cobra.Command {
 			return runSync(".")
 		},
 	}
-	c.Flags().StringArrayVar(&keep, "keep", nil, "in a sync under way, keep this file that one side deleted and the other changed, as it is now (repeatable)")
+	c.Flags().StringArrayVar(&keep, "keep", nil, "in a sync under way, keep this file that one side deleted and the other changed, as it is now (repeatable); or `--keep mine|theirs <file>...`: sync, keeping that side's version of each media file both sides changed")
 	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
 	return c
 }

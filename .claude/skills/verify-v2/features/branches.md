@@ -19,6 +19,11 @@
 - `branch-push`: `push` on a branch prints `pushed <name> v<n>: <site>/<owner>/<video>/branch/<name>`; the owner's `branch` lists it under `on v2.video, not in this folder yet`.
 - `branch-push-same`: after a second folder pushes the same branch, the first folder's `save` and `push` are refused and say to run `v2 sync`. `sync` brings their version in; `save` is refused until the video is rendered again; the next version has two parents.
 - `propose`: the owner's `merge` refuses a branch nobody proposed. `propose` on a pushed branch prints `proposed <name> for merging into main: <branch page>`; `branch` then marks it `proposed`, and later pushes to it are part of the proposal.
+- `stopped-move` (e2e only): a `switch`, `branch <name> vN`, local `merge <name> --yes`, `restore` or `sync` stopped while it moves the files makes `save`, `switch`, `restore`, `branch` and `merge` refuse with ``run `v2 <that command>` again to finish it``; running it again finishes, and the files are that version's. `sync --undo` puts a stopped sync's files back.
+- `merge-unpushed`: with versions of the branch saved here and never pushed, the owner's `merge <name>` (and `--yes`) refuses with `here was saved and never pushed ... Run `v2 switch <name>` and `v2 push``. A collaborator's `sync` on main after such a merge says the branch was merged without them and leaves it open; `switch <name>` and `sync` there move that work to main, unsaved.
+- `branch-merged-name`: `branch <name>` with the name of a branch merged on v2.video is refused (`was merged on v2.video as main's V<N> already`, or after a sync `was merged as v<N> already`).
+- `sync-keep-media`: when both sides changed a media file, `sync` refuses and prints `v2 sync --keep mine <file>` and `v2 sync --keep theirs <file>`; each brings the sync in with that side's file.
+- `review-imports`: a file CLAUDE.md or AGENTS.md imports (`@docs/style.md`), and a file that one imports, show in the review marked `<- an agent's instructions import it` with their diff.
 - `merge-stuck` (e2e only): when a merge made on v2.video can't be brought into a folder, `sync` and `clone` name the merge and say it needs the v2 team.
 - `release-branches`: a release older than branches reads a folder with branches as main only, and clones a merged video; it refuses to clone a video its user was added to.
 
@@ -33,6 +38,8 @@ Preconditions:
 
 - Doctor exits 0. `scripts/verify.sh run` and `snap` below are run with `V2_VERIFY_DIR` exported. Write `E="$V2_VERIFY_DIR/evidence"`.
 - Renders use ffmpeg; `<color>` is a word like `red`. Write the color itself into the command (in zsh, `$1:size` would be read as a modifier): `mkdir -p "$P/out" && ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=<color>:size=320x180:rate=24:duration=2" -c:v libx264 -pix_fmt yuv420p "$P/out/final.mp4"; echo "rc=$?"`. Called **render `<dir>` `<color>`** below.
+
+The e2e tests behind the new sub-features: `go test -count=1 -run 'TestStopped|TestASecondSync|TestMergeRefusesWhileTheBranch|TestSyncKeepsBranchVersionsTheMerge|TestBranchRefusesTheNameOf|TestSyncStopsWhereBothSides|TestMergeMarksFilesTheInstructionsImport|TestMergeShowsALockfileWithAValue' ./e2e/`.
 
 ### Offline: make, switch, sync and merge in one folder
 
