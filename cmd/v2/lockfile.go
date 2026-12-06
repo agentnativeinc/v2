@@ -204,6 +204,63 @@ func noTrailingCommas(s string) string {
 // runs a script.
 var installFields = []string{"version", "resolved", "integrity", "checksum", "resolution", "tarball", "requiresBuild"}
 
+// oneLine says whether a line of YAML (or yarn's own format) holds only values that end on it: every
+// quote it opens is closed, every flow bracket too, and nothing starts a block, anchor, alias, tag or
+// complex key. A quote or indicator counts where a value can start: at the start, after ": " or "- ",
+// or in brackets after "{", "[" or ",". Inside a plain value (platform's, ^14 || ^15) it is a letter.
+// yarn's own format (`version "1.0.0"`) can't continue a quoted value on the next line.
+func oneLine(s string) bool {
+	brackets := 0
+	start := true // a value can start here
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t':
+		case c == '-' && start && (i+1 == len(s) || s[i+1] == ' '):
+		case c == '#' && (i == 0 || s[i-1] == ' '):
+			return brackets == 0
+		case start && (c == '"' || c == '\''):
+			end := closeQuote(s, i)
+			if end < 0 {
+				return false
+			}
+			i, start = end, false
+		case start && strings.IndexByte("|>&*!?%@`", c) >= 0:
+			return false
+		case c == '{' || c == '[':
+			brackets++
+			start = true
+		case c == '}' || c == ']':
+			brackets--
+			start = false
+		case c == ',' && brackets > 0:
+			start = true
+		case c == ':':
+			start = i+1 == len(s) || s[i+1] == ' ' || brackets > 0
+		default:
+			start = false
+		}
+	}
+	return brackets == 0
+}
+
+// closeQuote is the index of the quote that closes the one at s[open], or -1: a double-quoted value
+// escapes with a backslash, a single-quoted one by doubling the quote.
+func closeQuote(s string, open int) int {
+	q := s[open]
+	for i := open + 1; i < len(s); i++ {
+		switch {
+		case q == '"' && s[i] == '\\':
+			i++
+		case s[i] == q && q == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		case s[i] == q:
+			return i
+		}
+	}
+	return -1
+}
+
 // indentedLock reads yarn's lockfile (indent 0) or pnpm's (indent 2 under "packages:"): each package is a
 // line ending in ":" at that indent, and its fields are the lines below it indented further.
 func indentedLock(text, section string, indent int) (map[string]lockPackage, bool) {
@@ -214,6 +271,12 @@ func indentedLock(text, section string, indent int) (map[string]lockPackage, boo
 		line = strings.TrimRight(line, "\r\n")
 		trimmed := strings.TrimLeft(line, " ")
 		depth := len(line) - len(trimmed)
+		// Lines are read one at a time, so a value that goes on past its line (a quote or bracket left
+		// open, a block) could hold lines that look like fields and aren't, or the reverse: the review
+		// shows the full diff instead.
+		if !oneLine(trimmed) {
+			return nil, false
+		}
 		switch {
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
 		case section != "" && depth == 0:
