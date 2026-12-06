@@ -157,12 +157,19 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	if err != nil {
 		return pushVersion{}, err
 	}
-	// The bundle packs v's commits, minus what the previous version's bundle carried.
-	bundleArgs := []string{"bundle", "create", "-", ref}
-	if prev != "" {
-		bundleArgs = append(bundleArgs, "^"+prev)
+	// The bundle packs v's commits, minus what the previous version's bundle carried. A branch
+	// version's is a whole pack, so the site can check what it holds (fullBundle); main's stays as
+	// release binaries send it.
+	var bundle string
+	if b.branch != "" {
+		bundle, err = fullBundle(b.dir, prev, strings.TrimSpace(commit), ref)
+	} else {
+		bundleArgs := []string{"bundle", "create", "-", ref}
+		if prev != "" {
+			bundleArgs = append(bundleArgs, "^"+prev)
+		}
+		bundle, err = gitx.Run(b.dir, bundleArgs...)
 	}
-	bundle, err := gitx.Run(b.dir, bundleArgs...)
 	if err != nil {
 		return pushVersion{}, err
 	}

@@ -94,6 +94,11 @@ func (b pushBuild) addReady(head siteHead, fork int, payload []pushVersion) erro
 // whole: none is a delta against an object outside it. `git bundle create` makes a thin pack, which the
 // site can't check without the objects it leaves out.
 func fullBundle(repo, parent, commit, ref string) (string, error) {
+	parent, err := gitx.Run(repo, "rev-parse", parent+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	parent = strings.TrimSpace(parent)
 	objects, err := gitx.Run(repo, "rev-list", "--objects", commit, "^"+parent)
 	if err != nil {
 		return "", err
