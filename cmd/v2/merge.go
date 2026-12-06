@@ -307,60 +307,129 @@ func changedFiles(dir, from, rev string) (changes, error) {
 }
 
 // importRef is an import in an agent's instructions: `@docs/house-style.md`, a path after an @ that
-// starts the line or follows a space. Claude Code reads the file there as part of the instructions.
-var importRef = regexp.MustCompile(`(?:^|\s)@([^\s]+)`)
+// starts the line or follows a space, with `\ ` for a space in it. This is Claude Code's own pattern.
+var importRef = regexp.MustCompile(`(?:^|\s)@((?:[^\s\\]|\\ )+)`)
 
 // importedBy is every file in from or rev that an instruction file there imports, and the files those
 // import, five deep as Claude Code reads them, keyed by their folded paths. An import is from the
-// importing file's folder; one outside the project or from home isn't the project's. Imports in code
-// are counted too, which only marks more.
+// importing file's real folder, following the version's symlinks; one outside the project or from home
+// isn't the project's. Imports in code are counted too, which only marks more.
 func importedBy(dir string, revs ...string) (map[string]bool, error) {
 	imported := map[string]bool{}
 	for _, rev := range revs {
-		out, err := gitx.Run(dir, "ls-tree", "-r", "-z", "--name-only", rev)
-		if err != nil {
+		if err := importedIn(dir, rev, imported); err != nil {
 			return nil, err
-		}
-		tree := map[string]string{} // folded path -> path
-		var next []string
-		for _, p := range gitx.SplitZ(out) {
-			tree[folded(p)] = p
-			if runsHow(p) == followsHow {
-				next = append(next, p)
-			}
-		}
-		for depth := 0; depth < 5 && len(next) > 0; depth++ {
-			var found []string
-			for _, p := range next {
-				text, _ := gitx.Run(dir, "show", rev+":"+p)
-				for _, target := range importsOf(p, text) {
-					if !imported[folded(target)] {
-						imported[folded(target)] = true
-						if t, ok := tree[folded(target)]; ok {
-							found = append(found, t)
-						}
-					}
-				}
-			}
-			next = found
 		}
 	}
 	return imported, nil
 }
 
-// importsOf is the project's paths that the instructions at p, text, import.
+// importedIn adds what rev's instruction files import to imported.
+func importedIn(dir, rev string, imported map[string]bool) error {
+	entries, err := lsTree(dir, rev)
+	if err != nil {
+		return err
+	}
+	tree := map[string]treeEntry{} // folded path -> entry
+	var next []string
+	for _, e := range entries {
+		tree[folded(e.path)] = e
+		if instructions(e.path) {
+			next = append(next, e.path)
+		}
+	}
+	link := func(p string) (string, bool) {
+		e, ok := tree[folded(p)]
+		if !ok || e.mode != "120000" {
+			return "", false
+		}
+		target, _ := gitx.Run(dir, "cat-file", "blob", e.object)
+		return target, true
+	}
+	// A symlinked instruction file is read, and imports, from where it points, which is the
+	// instructions too.
+	for i, p := range next {
+		if r := realPath(p, link); r != p && r != "" {
+			imported[folded(r)] = true
+			next[i] = r
+		}
+	}
+	for depth := 0; depth < 5 && len(next) > 0; depth++ {
+		var found []string
+		for _, p := range next {
+			e, ok := tree[folded(p)]
+			if !ok {
+				continue
+			}
+			text, _ := gitx.Run(dir, "cat-file", "blob", e.object)
+			for _, ref := range importsOf(p, text) {
+				target := realPath(ref, link)
+				if target != "" && !imported[folded(target)] {
+					imported[folded(target)] = true
+					found = append(found, target)
+				}
+			}
+		}
+		next = found
+	}
+	return nil
+}
+
+// instructions says whether an agent reads the file at p as instructions, which can import others:
+// the list's, at any depth and inside .claude too, and every file in a .claude/rules folder.
+func instructions(p string) bool {
+	parts := strings.Split(folded(p), "/")
+	i := slices.Index(parts, ".claude")
+	return runsHow(p) == followsHow || slices.Contains(agentNames, parts[len(parts)-1]) || i >= 0 && i+2 < len(parts) && parts[i+1] == "rules"
+}
+
+// importsOf is the paths the instructions at p, text, import, from p's folder and not yet through
+// symlinks: each cut at its first # and with `\ ` read as a space, as Claude Code reads it, and also
+// without punctuation that ends a sentence, which only marks more.
 func importsOf(p, text string) []string {
 	var paths []string
 	for _, m := range importRef.FindAllStringSubmatch(text, -1) {
-		ref := strings.TrimRight(m[1], ".,;:)]`'\"")
-		if strings.HasPrefix(ref, "~") || strings.HasPrefix(ref, "/") {
+		ref, _, _ := strings.Cut(m[1], "#")
+		ref = strings.ReplaceAll(ref, `\ `, " ")
+		if ref == "" || strings.HasPrefix(ref, "~") || strings.HasPrefix(ref, "/") {
 			continue
 		}
-		if target := path.Clean(path.Join(path.Dir(p), ref)); !strings.HasPrefix(target, "../") {
-			paths = append(paths, target)
+		paths = append(paths, path.Dir(p)+"/"+ref)
+		if trimmed := strings.TrimRight(ref, ".,;:)]`'\""); trimmed != ref && trimmed != "" {
+			paths = append(paths, path.Dir(p)+"/"+trimmed)
 		}
 	}
 	return paths
+}
+
+// realPath is where p leads in a version, each part read in turn and each symlink on the way followed
+// as the disk would follow it (link gives a symlink's target), or "" when it leads outside the project.
+func realPath(p string, link func(string) (string, bool)) string {
+	var done []string
+	todo := strings.Split(p, "/")
+	for hops := 0; len(todo) > 0; {
+		part := todo[0]
+		todo = todo[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(done) == 0 {
+				return ""
+			}
+			done = done[:len(done)-1]
+			continue
+		}
+		if target, ok := link(strings.Join(append(done, part), "/")); ok {
+			if hops++; hops > 40 || strings.HasPrefix(target, "/") {
+				return ""
+			}
+			todo = append(strings.Split(target, "/"), todo...)
+			continue
+		}
+		done = append(done, part)
+	}
+	return strings.Join(done, "/")
 }
 
 // renderCommand says how rev's commit.json changes the command that renders the video since from, as
