@@ -434,12 +434,9 @@ func removeTemps(tmps map[string]string) {
 	}
 }
 
-// unsaved lists what changed since the last save, like "M src/Video.tsx" or "+ out/new.mp4".
-func unsaved(dir string) ([]string, error) {
-	saved, err := readAssets(dir)
-	if err != nil {
-		return nil, err
-	}
+// diskMedia is the media in the folder now, by path, as the next save would list it: what is there,
+// not what the newest version says.
+func diskMedia(dir string) (map[string]asset, error) {
 	files, err := walk.Scan(dir, store.Hash) // hash only; nothing is stored
 	if err != nil {
 		return nil, err
@@ -449,6 +446,19 @@ func unsaved(dir string) ([]string, error) {
 		if f.Binary {
 			onDisk[f.Path] = asset{Sha256: f.Sha256}
 		}
+	}
+	return onDisk, nil
+}
+
+// unsaved lists what changed since the last save, like "M src/Video.tsx" or "+ out/new.mp4".
+func unsaved(dir string) ([]string, error) {
+	saved, err := readAssets(dir)
+	if err != nil {
+		return nil, err
+	}
+	onDisk, err := diskMedia(dir)
+	if err != nil {
+		return nil, err
 	}
 	changes := assetChanges(saved, onDisk)
 
