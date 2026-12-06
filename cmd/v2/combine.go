@@ -34,12 +34,10 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 	if err != nil {
 		return undo(err)
 	}
-	if len(both) > 0 {
-		if err := noteConflicts(dir, sides, both); err != nil {
-			return undo(err)
-		}
-		files := strings.Join(both, " ")
-		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't combine two versions of a media file. Ask the user which to keep, then run `v2 sync --keep mine %s` to keep yours, or `v2 sync --keep theirs %s` to take %s's; for some of each, run one, then the other", strings.Join(both, ", "), theirs, files, files, theirs))
+	// refuseClash normally stops a sync here before any media is downloaded. This is the gate that
+	// holds whatever reached it: nothing is combined while one side's media would be dropped unasked.
+	if err := noteClash(dir, sides, both, theirs); err != nil {
+		return undo(err)
 	}
 	// Written before media is fetched into temporary files, so a run stopped from here on is finished
 	// or undone, temporary files and all.
@@ -122,6 +120,50 @@ func writeKept(dir string, kept map[string]conflict) error {
 		return err
 	}
 	return walk.WriteFile(path, data)
+}
+
+// noteClash says a sync can't combine two versions of one media file, and notes each file it stopped
+// over so `v2 sync --keep` can answer it. both is the files both sides changed, theirs names the
+// versions coming in ("main's V3"). With none it changes nothing and returns nil.
+func noteClash(dir string, sides [3]map[string]asset, both []string, theirs string) error {
+	if len(both) == 0 {
+		return nil
+	}
+	if err := noteConflicts(dir, sides, both); err != nil {
+		return err
+	}
+	files := strings.Join(both, " ")
+	return fmt.Errorf("nothing changed, and nothing was downloaded: %s changed both in your versions and in %s, and v2 can't combine two versions of a media file. To watch both, run `v2 diff` for the versions in this folder, and open the project on v2.video for the ones coming in. Ask the user which to keep, then run `v2 sync --keep mine %s` to keep yours, or `v2 sync --keep theirs %s` to take %s's; for some of each, run one, then the other", strings.Join(both, ", "), theirs, files, files, theirs)
+}
+
+// refuseClash refuses a sync of the versions at tip, theirs, before it downloads their media or
+// changes anything, when both sides changed the same media file. With unsaved changes in the folder
+// (dirty), the folder's side is the media in the folder now: a sync commits that first, so it is what
+// git combines. It forgets the versions fetched under syncRefs, so a stopped run leaves nothing
+// behind and the next one asks the same question.
+func refuseClash(dir, tip, theirs string, dirty bool) error {
+	sides, _, both, err := mediaSides(dir, tip)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		if sides[1], err = diskMedia(dir); err != nil {
+			return err
+		}
+		info, err := commitAt(dir, "HEAD")
+		if err != nil {
+			return err
+		}
+		_, both = settleMedia(sides[0], sides[1], sides[2], info.Render, readKept(dir))
+	}
+	err = noteClash(dir, sides, both, theirs)
+	if err == nil {
+		return nil
+	}
+	if e := dropRefs(dir, syncRefs); e != nil {
+		return e
+	}
+	return err
 }
 
 // noteConflicts notes the media files in both, which both sides changed, with each side's version.
