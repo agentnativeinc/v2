@@ -474,12 +474,22 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
-// notWhole says why a merge's bundle isn't one the site can check without git's other objects, or "":
-// its pack must index with no object from outside it (a thin pack's deltas need them), and hold commit.
-func notWhole(bundle []byte, commit string) string {
-	_, pack, ok := strings.Cut(string(bundle), "\n\n")
+// notWhole says why a bundle isn't one the site can check without git's other objects, or "": its
+// refs must be exactly ref at commit, the one v2 fetches from it, and its pack must index with no
+// object from outside it (a thin pack's deltas need them) and hold commit.
+func notWhole(bundle []byte, commit, ref string) string {
+	header, pack, ok := strings.Cut(string(bundle), "\n\n")
 	if !ok {
 		return "no bundle header"
+	}
+	var refs []string
+	for _, line := range strings.Split(header, "\n")[1:] {
+		if !strings.HasPrefix(line, "-") {
+			refs = append(refs, line)
+		}
+	}
+	if !slices.Equal(refs, []string{commit + " " + ref}) {
+		return fmt.Sprintf("its refs are %q, not %s at %s", refs, ref, commit)
 	}
 	repo, err := os.MkdirTemp("", "fakepack")
 	if err != nil {
@@ -779,8 +789,13 @@ func (f *fakeSite) pushBranch(w http.ResponseWriter, who string, args map[string
 			refuse(w, fmt.Sprintf("%s v%d needs a blob you haven't uploaded: %s", name, n, missing))
 			return
 		}
+		// Every branch version's bundle is a whole pack whose one ref is the one v2 fetches.
+		if why := notWhole(f.stored[v["bundle"].(string)], v["commit"].(string), fmt.Sprintf("refs/v2/branch/%s/v%d", name, n)); !stored && why != "" {
+			refuse(w, fmt.Sprintf("%s v%d's bundle can't be checked (%s). Update v2 and push again.", name, n, why))
+			return
+		}
 		if ready, ok := v["ready"].(map[string]any); ok {
-			if why := notWhole(f.stored[ready["bundle"].(string)], ready["commit"].(string)); why != "" {
+			if why := notWhole(f.stored[ready["bundle"].(string)], ready["commit"].(string), fmt.Sprintf("refs/tags/v%d", len(f.ownerVersions())+1)); why != "" {
 				refuse(w, fmt.Sprintf("The merge pushed with %s v%d can't be checked (%s). Update v2 and push again.", name, n, why))
 				return
 			}

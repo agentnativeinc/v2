@@ -229,3 +229,23 @@ func TestBranchPushProvesEveryFile(t *testing.T) {
 	check(newest.Ready.Proof, owner, "refs/ready")
 	check(newest.Ready.ParentProof, owner, "v2")
 }
+
+// Every branch version's bundle is a whole pack whose one ref is the one v2 fetches from it, so the
+// site can check what it holds. A one-line change to a big file is where `git bundle create` would
+// send a delta against the version before, which the site doesn't have in the bundle.
+func TestBranchVersionBundlesAreWholePacks(t *testing.T) {
+	site, _, _, env, dir := sharedVideo(t)
+	mustRun(t, dir, env, "branch", "new-intro")
+	var words strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&words, "word %d at %d ms\n", i, i*137)
+	}
+	put(t, dir, "src/words.txt", words.String())
+	save(t, dir, "-m", "words", "--change", "words")
+	put(t, dir, "src/words.txt", strings.Replace(words.String(), "word 7 ", "Word 7 ", 1))
+	save(t, dir, "-m", "typo", "--change", "typo")
+	mustRun(t, dir, env, "push")
+	if b := site.branch("new-intro"); b == nil || len(b.versions) != 2 {
+		t.Fatal("new-intro's versions didn't reach the site")
+	}
+}
