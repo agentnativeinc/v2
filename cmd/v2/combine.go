@@ -35,6 +35,9 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 		return undo(err)
 	}
 	if len(both) > 0 {
+		if err := noteConflicts(dir, sides, both); err != nil {
+			return undo(err)
+		}
 		files := strings.Join(both, " ")
 		return undo(fmt.Errorf("nothing changed: %s changed both in your versions and in %s, and v2 can't combine two versions of a media file. Ask the user which to keep, then run `v2 sync --keep mine %s` to keep yours, or `v2 sync --keep theirs %s` to take %s's; for some of each, run one, then the other", strings.Join(both, ", "), theirs, files, files, theirs))
 	}
@@ -84,20 +87,54 @@ func mediaSides(dir, theirs string) ([3]map[string]asset, map[string]asset, []st
 	return sides, settled, both, nil
 }
 
-// keptPath is where `v2 sync --keep mine|theirs <file>` notes, per media file both sides changed, the
-// side whose version the sync keeps. It lasts until a sync gets past those files, so one stopped
-// finishes the same way, and a run refused over another such file keeps the choice for the next.
+// keptPath is where a sync notes each media file it stopped over because both sides changed it: the
+// two versions (their hashes), and the side `v2 sync --keep mine|theirs <file>` picked. A side answers
+// only that conflict: a new take saved since, or the other side's next version, asks again. The note
+// lasts until a sync gets past those files, so one stopped finishes the same way, and a run refused
+// over another such file keeps the choice for the next.
 func keptPath(dir string) (string, error) { return gitPath(dir, "v2-keep") }
 
-// readKept is the sides noted for media files both sides changed: path -> "mine" or "theirs".
-func readKept(dir string) map[string]string {
-	kept := map[string]string{}
+// conflict is a media file both sides changed: the hash of each side's version, and the side kept.
+type conflict struct {
+	Mine   string `json:"mine"`
+	Theirs string `json:"theirs"`
+	Side   string `json:"side,omitempty"`
+}
+
+// readKept is the conflicts noted, by path.
+func readKept(dir string) map[string]conflict {
+	kept := map[string]conflict{}
 	if path, err := keptPath(dir); err == nil {
 		if b, err := os.ReadFile(path); err == nil {
 			_ = json.Unmarshal(b, &kept)
 		}
 	}
 	return kept
+}
+
+func writeKept(dir string, kept map[string]conflict) error {
+	data, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	path, err := keptPath(dir)
+	if err != nil {
+		return err
+	}
+	return walk.WriteFile(path, data)
+}
+
+// noteConflicts notes the media files in both, which both sides changed, with each side's version.
+// A side already kept for one stays only while the versions are the same.
+func noteConflicts(dir string, sides [3]map[string]asset, both []string) error {
+	kept := readKept(dir)
+	for _, p := range both {
+		now := conflict{Mine: sides[1][p].Sha256, Theirs: sides[2][p].Sha256}
+		if was := kept[p]; was.Mine != now.Mine || was.Theirs != now.Theirs {
+			kept[p] = now
+		}
+	}
+	return writeKept(dir, kept)
 }
 
 // dropKept forgets the sides noted for a sync.
@@ -124,17 +161,13 @@ func syncKeeping(dir, side string, files []string) error {
 		if rel, err := filepath.Rel(root, abs); err == nil {
 			p = filepath.ToSlash(rel)
 		}
-		kept[p] = side
+		// Only a conflict a sync stopped over is answered; for any other file the sync asks.
+		if c, ok := kept[p]; ok {
+			c.Side = side
+			kept[p] = c
+		}
 	}
-	data, err := json.Marshal(kept)
-	if err != nil {
-		return err
-	}
-	path, err := keptPath(root)
-	if err != nil {
-		return err
-	}
-	if err := walk.WriteFile(path, data); err != nil {
+	if err := writeKept(root, kept); err != nil {
 		return err
 	}
 	return runSync(root)
@@ -320,8 +353,8 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 
 // settleMedia combines two sides' media with the version they both came from, path by path: what one
 // side changed is taken from it. A path both changed is kept as ours when it's the render, which is made
-// again, or the side kept notes for it; any other is listed in both.
-func settleMedia(base, ours, theirs map[string]asset, render string, kept map[string]string) (map[string]asset, []string) {
+// again, or the side kept for that very conflict; any other is listed in both.
+func settleMedia(base, ours, theirs map[string]asset, render string, kept map[string]conflict) (map[string]asset, []string) {
 	settled := maps.Clone(ours)
 	var both []string
 	paths := slices.Sorted(maps.Keys(base))
@@ -330,16 +363,20 @@ func settleMedia(base, ours, theirs map[string]asset, render string, kept map[st
 	slices.Sort(paths)
 	for _, p := range slices.Compact(paths) {
 		b, o, t := base[p].Sha256, ours[p].Sha256, theirs[p].Sha256
+		side := ""
+		if c := kept[p]; c.Mine == o && c.Theirs == t {
+			side = c.Side
+		}
 		switch {
 		case o == t || t == b:
 		case o == b && t == "":
 			delete(settled, p)
 		case o == b:
 			settled[p] = theirs[p]
-		case p == render || kept[p] == "mine":
-		case kept[p] == "theirs" && t == "":
+		case p == render || side == "mine":
+		case side == "theirs" && t == "":
 			delete(settled, p)
-		case kept[p] == "theirs":
+		case side == "theirs":
 			settled[p] = theirs[p]
 		default:
 			both = append(both, p)
