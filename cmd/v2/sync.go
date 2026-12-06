@@ -195,11 +195,32 @@ func recordMerged(dir string, site []branchSummary) error {
 		if branchConfig(dir, b.Name, "merged") != "" {
 			continue
 		}
+		// Versions saved here and never pushed weren't merged. The branch stays open here, so they stay
+		// within reach: a sync on it moves them to main, unsaved, for a new branch.
+		if n := unpushed(dir, b.Name, int(b.LatestN), b.Commit); n > 0 {
+			fmt.Printf("%s was merged on v2.video as V%d without %s, saved here and never pushed. To keep that work, run `v2 switch %s` and `v2 sync`: they move it to main, unsaved, for a new branch\n", b.Name, int(b.MergedAs), versionName(b.Name, tagOf(n)), b.Name)
+			continue
+		}
 		if _, err := gitx.Run(dir, "config", "branch."+b.Name+".v2merged", tagOf(int(b.MergedAs))); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// unpushed is the newest version of branch name saved here when v2.video's newest, latest with commit,
+// doesn't hold it, or 0: this folder has work on the branch the site doesn't.
+func unpushed(dir, name string, latest int, commit string) int {
+	here, err := newestOn(dir, branchRefs+name+"/")
+	if err != nil || here == 0 {
+		return 0
+	}
+	ref := branchRefs + name + "/" + tagOf(here)
+	// A site newest this folder hasn't fetched is a version pushed from somewhere else, after this one.
+	if here > latest || (hasRef(dir, commit+"^{commit}") && !holds(dir, commit, ref)) {
+		return here
+	}
+	return 0
 }
 
 // syncMain brings main's newer versions on v2.video into a folder on main, under its own versions saved

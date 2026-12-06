@@ -86,6 +86,11 @@ func mergeOnSite(dir, name string, yes bool) error {
 	case b.Proposal == nil:
 		return fmt.Errorf("nothing merged: %s isn't proposed yet. Someone on it asks for a merge first, with `v2 propose` on that branch", name)
 	}
+	// A merge takes v2.video's newest; versions saved here after it would be left out, and the branch
+	// closed on them.
+	if n := unpushed(dir, name, int(b.LatestN), b.Commit); n > 0 {
+		return fmt.Errorf("nothing merged: %s here was saved and never pushed, and a merge takes v2.video's newest, %s. Run `v2 switch %s` and `v2 push`, then `v2 merge %s` again", versionName(name, tagOf(n)), versionName(name, tagOf(int(b.LatestN))), name, name)
+	}
 	here, err := mainLikeSite(dir, l, videoID)
 	if err != nil {
 		return err

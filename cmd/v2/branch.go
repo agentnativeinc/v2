@@ -195,8 +195,13 @@ func runBranch(dir string, args []string) error {
 		return fmt.Errorf("nothing made: new branches start from main, and this folder is on %s. Run `v2 switch main` first", on)
 	}
 	for _, b := range siteBranches(dir) {
-		if b.Name == name && b.MergedAs == 0 {
+		switch {
+		case b.Name != name:
+		case b.MergedAs == 0:
 			return fmt.Errorf("nothing made: there is a branch called %s on v2.video already, by %s; `v2 switch %s` works on it, or give yours another name", name, b.By, name)
+		default:
+			// v2.video keeps the name for the merged branch, so a new one of that name could never be pushed.
+			return fmt.Errorf("nothing made: %s was merged on v2.video as main's V%d already; give the new branch another name", name, int(b.MergedAs))
 		}
 	}
 	if err := refuseSync(dir, "made"); err != nil {
