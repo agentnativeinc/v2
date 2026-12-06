@@ -665,8 +665,8 @@ func TestStoppedRestoreFinishesItsSave(t *testing.T) {
 		}
 		mediaIs(t, dir, "v1")
 		clean(t, dir)
-		if tags := git(t, dir, "tag", "--list"); tags != "v1\nv2\nv3\n" {
-			t.Fatalf("stopped at %s: tags %q", at, tags)
+		if tags := git(t, dir, "tag", "--list"); tags != "v1\nv2\nv3\n" || git(t, dir, "rev-parse", "v3^") != git(t, dir, "rev-parse", "v2^{commit}") {
+			t.Fatalf("stopped at %s: tags %q, or v3 isn't on v2", at, tags)
 		}
 	}
 }

@@ -165,7 +165,7 @@ func syncFolder(dir string) error {
 // stopped, since then they are only the files it partly moved, and running it again finishes the move.
 func syncUnsaved(dir string) ([]string, error) {
 	if stoppedMove(dir) == "sync" {
-		return nil, nil
+		return nil, refuseUnmoved(dir, "finish `v2 sync`", "sync")
 	}
 	return unsaved(dir)
 }
@@ -456,10 +456,7 @@ func syncFromMain(dir, branch string) error {
 	}
 	if here == 0 {
 		// No versions of its own yet: the branch starts from main's newest instead.
-		if err := startMove(dir, "sync"); err != nil {
-			return err
-		}
-		if err := moveTo(dir, tipRef, "sync"); err != nil {
+		if err := moveTo(dir, tipRef, "sync", "sync"); err != nil {
 			return err
 		}
 		if _, err := gitx.Run(dir, "reset", "-q", tipRef); err != nil {
@@ -549,10 +546,7 @@ func newerVersions(site []siteVersion, shared int) ([]siteVersion, error) {
 // fetched under syncRefs, and makes them its versions under refs. The errors call them names.
 func moveToSite(dir, refs string, newer []siteVersion, names string) error {
 	tip := newer[len(newer)-1]
-	if err := startMove(dir, "sync"); err != nil {
-		return err
-	}
-	if err := moveTo(dir, syncRefs+tip.tag(), "bring in "+names); err != nil {
+	if err := moveTo(dir, syncRefs+tip.tag(), "bring in "+names, "sync"); err != nil {
 		return err
 	}
 	// HEAD moves before the versions are made: a run stopped in between is finished by running it again.
@@ -609,10 +603,7 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 	}
 	if !mine {
 		// The work here is only a new render of the edit before the site's versions; theirs replaces it.
-		if err := startMove(dir, "sync"); err != nil {
-			return fail(err)
-		}
-		if err := moveTo(dir, tip.Commit, "bring in "+names); err != nil {
+		if err := moveTo(dir, tip.Commit, "bring in "+names, "sync"); err != nil {
 			return fail(err)
 		}
 		if _, err := gitx.Run(dir, "reset", "-q", tip.Commit); err != nil {

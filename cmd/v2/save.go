@@ -168,8 +168,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, "add", commitFile); err != nil {
 		return "", err
 	}
-	commit := append(fallbackIdentity(dir), "commit", "-q", "-m", version+": "+in.message, "-m", describe(in.changes))
-	if _, err := gitx.Run(dir, commit...); err != nil {
+	if _, err := gitx.Run(dir, saveCommit(dir, version, in)...); err != nil {
 		return "", err
 	}
 	if _, err := gitx.Run(dir, "update-ref", versionRefs(dir)+version, "HEAD", ""); err != nil {
@@ -184,6 +183,31 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	fmt.Printf("saved %s (%d files, %d binaries)\n", versionName(currentBranch(dir), version), len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
+}
+
+// saveCommit is the git command that commits version. A save stopped after its commit and before its
+// tag left that commit on HEAD with no number; this one takes its place, so no version is saved on
+// top of a commit that isn't one.
+func saveCommit(dir, version string, in saveInput) []string {
+	commit := append(fallbackIdentity(dir), "commit", "-q", "-m", version+": "+in.message, "-m", describe(in.changes))
+	if stoppedSave(dir, version) {
+		return append(commit, "--amend")
+	}
+	return commit
+}
+
+// stoppedSave says whether HEAD is the commit of a save of version that was stopped before its tag:
+// its record names version, and its one parent is the newest version.
+func stoppedSave(dir, version string) bool {
+	refs := versionRefs(dir)
+	n, err := newestOn(dir, refs)
+	if err != nil || n == 0 {
+		return false
+	}
+	line, err := gitx.Run(dir, "rev-list", "--parents", "-n", "1", "HEAD")
+	parents := strings.Fields(line)
+	info, infoErr := commitAt(dir, "HEAD")
+	return err == nil && infoErr == nil && info.Version == version && len(parents) == 2 && sameCommit(dir, refs, n, parents[1])
 }
 
 // unversioned says whether HEAD isn't the newest version of the branch the folder is on: a merge a

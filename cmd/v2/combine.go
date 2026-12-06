@@ -541,7 +541,10 @@ func undoMove(dir string) error {
 	if err := settleOwn(dir); err != nil {
 		return err
 	}
-	if err := moveTo(dir, "HEAD", "undo the sync"); err != nil {
+	if err := refuseUnmoved(dir, "undo the sync", "sync --undo"); err != nil {
+		return err
+	}
+	if err := moveTo(dir, "HEAD", "undo the sync", "sync"); err != nil {
 		return err
 	}
 	if err := dropRefs(dir, syncRefs); err != nil {
