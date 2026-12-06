@@ -71,7 +71,7 @@ func TestPushIntoAFolder(t *testing.T) {
 		t.Fatalf("a blank folder name should stop the push before it uploads, got %d pushes", pushes)
 	}
 	out := mustRun(t, proj, env, "push", "--folder", "Clients")
-	if !strings.Contains(out, "pushed v1-v2: https://site.test/v/demo\nmade the folder Clients and moved this video into it") {
+	if !strings.Contains(out, "pushed v1: https://site.test/v/demo\nmade the folder Clients and moved this video into it") {
 		t.Fatalf("push --folder: %s", out)
 	}
 	if out := mustRun(t, proj, env, "push", "--folder", "Clients"); !strings.Contains(out, "already in Clients") {

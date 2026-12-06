@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,18 @@ type comment struct {
 	Drawing   string  `json:"drawing,omitempty"` // the frame with the user's marks, a PNG in .v2/comments
 	CreatedAt string  `json:"created_at"`
 	DoneIn    string  `json:"done_in,omitempty"` // the version that fixed it, or "you" when ticked on the page
+	// Branch is the branch of Version, "" for main: a branch's v3 isn't main's.
+	Branch string `json:"branch,omitempty"`
+}
+
+// on says whether c is on branch.
+func (c comment) on(branch string) bool {
+	return cmp.Or(c.Branch, "main") == branch
+}
+
+// commentOn is the position of comment id on branch in cs, or -1.
+func commentOn(cs []comment, id, branch string) int {
+	return slices.IndexFunc(cs, func(c comment) bool { return c.ID == id && c.on(branch) })
 }
 
 // commentIndex is the position of comment id in cs, or -1.
@@ -112,7 +125,7 @@ func checkResolves(dir string, ids []string) error {
 	for _, id := range ids {
 		var open bool
 		if localCommentID.MatchString(id) {
-			i := commentIndex(cs, id)
+			i := commentOn(cs, id, currentBranch(dir))
 			open = i >= 0 && cs[i].DoneIn == ""
 		} else {
 			open = siteErr != nil || slices.ContainsFunc(site, func(c siteComment) bool { return c.ID == id })
@@ -124,7 +137,8 @@ func checkResolves(dir string, ids []string) error {
 	return nil
 }
 
-// settleComments runs after a save: comments already done are deleted, the ones it fixed are marked.
+// settleComments runs after a save: the branch's comments already done are deleted, the ones it fixed
+// are marked.
 func settleComments(dir, version string, resolves []string) error {
 	if err := queueSiteResolves(dir, version, resolves); err != nil {
 		return err
@@ -133,8 +147,13 @@ func settleComments(dir, version string, resolves []string) error {
 	if err != nil || cs == nil {
 		return err
 	}
+	branch := currentBranch(dir)
 	var kept []comment
 	for _, c := range cs {
+		if !c.on(branch) {
+			kept = append(kept, c)
+			continue
+		}
 		if c.DoneIn != "" {
 			removeDrawing(dir, c)
 			continue
@@ -158,7 +177,7 @@ func resolveInLast(dir, last string, ids []string) error {
 	push := false
 	for _, id := range ids {
 		on := ""
-		if i := commentIndex(cs, id); i >= 0 {
+		if i := commentOn(cs, id, currentBranch(dir)); i >= 0 {
 			on, cs[i].DoneIn = cs[i].Version, last
 		} else {
 			push = true
@@ -197,7 +216,8 @@ func runComments(dir string) error {
 	if err != nil {
 		return err
 	}
-	open := slices.DeleteFunc(cs, func(c comment) bool { return c.DoneIn != "" })
+	branch := currentBranch(dir)
+	open := slices.DeleteFunc(cs, func(c comment) bool { return c.DoneIn != "" || !c.on(branch) })
 	site, err := siteComments(dir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: couldn't read comments from v2.video, so this list may be short: %v\n", err)

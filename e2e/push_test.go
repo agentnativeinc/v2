@@ -118,8 +118,12 @@ func checkFirstPush(t *testing.T, site *fakeSite) {
 	if codeIn(1)["src/a.txt"] != sum([]byte("x")) || codeIn(1)["README.md"] == "" {
 		t.Fatalf("v2's code: %v", codeIn(1))
 	}
+	// .v2/config.json holds the render command an agent runs, so the site shows it with the code.
+	if codeIn(1)[".v2/config.json"] != sum([]byte(`{"render": "out/final.mp4"}`)) {
+		t.Fatalf("v2's code has no .v2/config.json: %v", codeIn(1))
+	}
 	for path := range codeIn(1) {
-		if strings.HasPrefix(path, ".v2/") || strings.HasPrefix(path, "out/") {
+		if strings.HasPrefix(path, ".v2/") && path != ".v2/config.json" || strings.HasPrefix(path, "out/") {
 			t.Fatalf("%s isn't code", path)
 		}
 	}
@@ -387,18 +391,22 @@ func TestPushListsAtMostAThousandCodeFiles(t *testing.T) {
 	}
 	var push struct {
 		Versions []struct {
-			Files []struct{ Source string }
+			Files []struct{ Path, Source string }
 		}
 	}
 	recode(t, site.pushes[0], &push)
-	n := 0
+	var n int
+	var runs []string
 	for _, f := range push.Versions[0].Files {
-		if f.Source == "code" {
+		switch {
+		case f.Path == "AGENTS.md" || f.Path == "CLAUDE.md" || f.Path == ".v2/config.json": // can run commands: always sent
+			runs = append(runs, f.Path)
+		case f.Source == "code":
 			n++
 		}
 	}
-	if n != 1000 {
-		t.Fatalf("listed %d code files", n)
+	if n != 1000 || len(runs) == 0 {
+		t.Fatalf("listed %d code files, and %v", n, runs)
 	}
 }
 
@@ -713,5 +721,23 @@ func TestPublishAndUnpublish(t *testing.T) {
 		if code != 0 || !strings.Contains(out, step.want) || state != step.state {
 			t.Fatalf("%s: exit %d, site has %q: %s", step.cmd, code, state, out)
 		}
+	}
+}
+
+// The owner's versions the site already has need none of their media again: a folder without an old
+// version's file still pushes its next version.
+func TestPushNeedsNoMediaOfVersionsTheSiteHas(t *testing.T) {
+	site, env := cloneSite(t)
+	proj, clip, _ := pushedProject(t, env)
+	must(t, os.Remove(objectPath(proj, sum(clip))))
+	calls := len(site.argsOf["cli:missingBlobs"])
+	put(t, proj, "src/edit.txt", "third")
+	save(t, proj, "-m", "third", "--change", "third")
+	mustRun(t, proj, env, "push")
+	if asked(site, calls, sum(clip)) {
+		t.Fatal("the push asked the site about v1's clip, which it already has")
+	}
+	if last := lastOf(site.pushes[len(site.pushes)-1]["versions"]); last["n"] != 3.0 || last["poster"] == nil {
+		t.Fatalf("v3 went without its poster: %v", last)
 	}
 }

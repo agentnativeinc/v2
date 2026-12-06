@@ -392,6 +392,15 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	untouched("init")
 	plant(links...)
 	put(t, proj, "notes.txt", "x")
+	// A link where a saved file belongs couldn't be cloned back, so save refuses it and writes through nothing.
+	refused(t, proj, []string{"save", "-m", "second", "--prompt", "p", "--change", "notes"}, "the symlink AGENTS.md points outside the project")
+	untouched("refused save")
+	// Nothing inside .v2 is git's, so those four are left where they are and the save goes through.
+	for _, l := range links[4:] {
+		must(t, os.Remove(filepath.Join(proj, l)))
+	}
+	mustRun(t, proj, nil, "init")
+	plant(links[:4]...)
 	save(t, proj, "-m", "second", "--change", "notes")
 	untouched("save")
 	// A link in place of a tracked file is unsaved work that restore refuses to lose, so plant only in .v2.

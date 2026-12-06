@@ -51,6 +51,8 @@ type versionView struct {
 // about each render, is kept for as long as the server runs.
 type diffServer struct {
 	dir, objects string
+	refs         string             // where the versions of the branch the server started on live
+	branch       string             // that branch
 	views        *memo[versionView] // by version
 	probes       *memo[media.Info]  // by render sha256, like posters and peaks
 	posters      *memo[[]byte]
@@ -69,7 +71,8 @@ func runDiff(dir string, port int, open bool) error {
 		return err
 	}
 	project := filepath.Base(abs)
-	s := &diffServer{dir: dir, objects: objectsDir(dir)}
+	s := &diffServer{dir: dir, objects: objectsDir(dir), refs: versionRefs(dir), branch: currentBranch(dir)}
+	fetchRenders(dir, s.refs)
 	s.views = newMemo(s.loadView)
 	s.probes = newMemo(func(sum string) (media.Info, error) { return media.Probe(store.Path(s.objects, sum)), nil })
 	s.posters = newMemo(func(sum string) ([]byte, error) {
@@ -138,7 +141,7 @@ func localOnly(next http.Handler) http.Handler {
 }
 
 func (s *diffServer) loadViews() ([]versionView, error) {
-	versions, err := listVersions(s.dir)
+	versions, err := versionsUnder(s.dir, s.refs)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +157,7 @@ func (s *diffServer) loadViews() ([]versionView, error) {
 }
 
 func (s *diffServer) loadView(v string) (versionView, error) {
-	info, err := commitAt(s.dir, v)
+	info, err := commitAt(s.dir, s.refs+v)
 	if err != nil {
 		return versionView{}, err
 	}
@@ -162,7 +165,7 @@ func (s *diffServer) loadView(v string) (versionView, error) {
 	if info.Render == "" {
 		return view, nil
 	}
-	assets, err := assetsAt(s.dir, v)
+	assets, err := assetsAt(s.dir, s.refs+v)
 	if err != nil {
 		return versionView{}, err
 	}
@@ -186,7 +189,7 @@ func (s *diffServer) findVideo(w http.ResponseWriter, r *http.Request) (versionV
 	}
 	view, err := s.views.get(v)
 	if err != nil {
-		if versions, listErr := listVersions(s.dir); listErr == nil && !slices.Contains(versions, v) {
+		if versions, listErr := versionsUnder(s.dir, s.refs); listErr == nil && !slices.Contains(versions, v) {
 			http.NotFound(w, r)
 		} else {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -1,6 +1,6 @@
 ---
 name: verify-v2
-description: Verification skill for the v2 CLI. Builds the real v2 binary, drives it the way a user does (init, save, log, restore, push, clone) in a throwaway home with scripts/verify.sh, and captures a transcript, git state and file hashes as proof. Also says how to run the e2e suite and the release-binary compatibility check. Use it to prove a v2 change works, to reproduce a bug, or before opening a pull request.
+description: Verification skill for the v2 CLI. Builds the real v2 binary, drives it the way a user does (init, save, log, restore, branch, switch, sync, merge, push, clone, propose) in a throwaway home with scripts/verify.sh, and captures a transcript, git state and file hashes as proof. Also says how to run the e2e suite and the release-binary compatibility check. Use it to prove a v2 change works, to reproduce a bug, or before opening a pull request.
 ---
 
 # Verify v2
@@ -10,9 +10,9 @@ v2 is a CLI. A verification run builds the binary once, then runs each command t
 ## Safety: read this first
 
 - `V2_SERVER` picks the backend and `V2_SITE` the site the printed links point at (`cmd/v2/api.go`, `envOr`). **When `V2_SERVER` is unset, v2 talks to production.**
-- Never run `login`, `logout`, `push`, `clone`, `publish`, `unpublish`, `folders`, `comments`, `people`, `review` or `update` against the default. `scripts/verify.sh run` refuses them unless `V2_SERVER` is set to a backend that isn't production. Use one only when a maintainer gives you its URL. If nobody has, verify offline and report the network part as not verified.
+- Never run `login`, `logout`, `push`, `clone`, `publish`, `unpublish`, `folders`, `comments`, `people`, `review`, `propose` or `update` against the default. `scripts/verify.sh run` refuses them unless `V2_SERVER` is set to a backend that isn't production. Use one only when a maintainer gives you its URL. If nobody has, verify offline and report the network part as not verified.
 - Never run the v2 binary directly with your own `HOME`. Your real login lives in the OS user config folder under it, and a test could read, overwrite or sign it out. `scripts/verify.sh run` always sets `HOME` to `$V2_VERIFY_DIR/home`.
-- Offline commands (`init`, `save`, `log`, `restore`, `import`, `diff --no-open`) need no backend. With `V2_SERVER` unset, the script points them at a dead local address, so a stray call fails at once instead of reaching production.
+- Offline commands (`init`, `save`, `log`, `restore`, `import`, `diff --no-open`, and `branch`, `switch`, `sync` and `merge` in a folder never pushed) need no backend. With `V2_SERVER` unset, the script points them at a dead local address, so a stray call fails at once instead of reaching production.
 
 ## Setup
 
