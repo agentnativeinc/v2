@@ -725,3 +725,147 @@ func asked(site *fakeSite, from int, hash string) bool {
 	}
 	return false
 }
+
+// A version whose tree holds a path git won't check out is refused by v2, naming the path, before git
+// fails halfway through writing the folder: by clone, by sync bringing in main, and by switch bringing
+// in a branch. The paths git does check out still clone.
+func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
+	site, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	versions := site.pushes[len(site.pushes)-1]["versions"].([]any)
+	v2Version := versions[1].(map[string]any)
+	pushed := map[string]any{"commit": v2Version["commit"], "bundle": v2Version["bundle"]}
+	clone := func(p, mode string) (string, int) {
+		t.Helper()
+		v2Version["commit"], v2Version["bundle"] = pushed["commit"], pushed["bundle"]
+		forgePath(t, site, owner, v2Version, p, mode)
+		where := t.TempDir()
+		out, code := v2(t, where, alice, "clone", "alice/demo", filepath.Join(where, "again"))
+		if code == 1 && exists(filepath.Join(where, "again")) {
+			t.Fatalf("%q: a refused clone left a folder", p)
+		}
+		return out, code
+	}
+	for _, c := range []struct{ path, mode string }{
+		{".GIT/hooks/post-checkout", "100755"},
+		{"src/.git", "100644"},
+		{".g\u200cit/config", "100644"},
+		{"\ufeff.git/config", "100644"},
+		{".git\u200d/config", "100644"},
+		{"git~1/config", "100644"},
+		{"GIT~1", "100644"},
+		{".git . /config", "100644"},
+		{".git::$INDEX_ALLOCATION/config", "100644"},
+		{".git:stream", "100644"},
+		{"src\\.git\\config", "100644"},
+		{".gitmodules", "120000"},
+		{"src/.GitModules", "120000"},
+		{".gitmodules/x", "120000"},
+		{"gi7eba~1", "120000"},
+		{"GITMOD~4", "120000"},
+		{".gitmodules ..", "120000"},
+		{"src/./a.txt", "100644"},
+		{"src/../a.txt", "100644"},
+		{".", "100644"},
+		{strings.Repeat("a", 256), "100644"},
+	} {
+		if out, code := clone(c.path, c.mode); code != 1 || !strings.Contains(out, "v2: git won't check out") || !strings.Contains(out, "refusing to clone it") {
+			t.Fatalf("%q (%s): exit %d: %s", c.path, c.mode, code, out)
+		}
+	}
+	for _, c := range []struct{ path, mode string }{
+		{".gitmodules", "100644"},
+		{".github/workflows/ci.yml", "100644"},
+		{".gitx", "100644"},
+		{"a.git/config", "100644"},
+		{".git~1/config", "100644"},
+		{"git~2/config", "100644"},
+		{".g\u200bit/config", "100644"},
+		{"src\\a.txt", "100644"},
+		{"...", "100644"},
+		{".gitmodules.bak", "120000"},
+		{"gi7eba~1x", "120000"},
+		{strings.Repeat("a", 255), "100644"},
+	} {
+		if out, code := clone(c.path, c.mode); code != 0 {
+			t.Fatalf("%q (%s) is checked out by git, but: exit %d: %s", c.path, c.mode, code, out)
+		}
+	}
+
+	// Sync bringing in main's V3, and switch bringing in a branch.
+	v2Version["commit"], v2Version["bundle"] = pushed["commit"], pushed["bundle"]
+	sam := person(t, site, "Sam")
+	dir := filepath.Join(t.TempDir(), "demo")
+	mustRun(t, filepath.Dir(dir), sam, "clone", "alice/demo", dir)
+	put(t, owner, "src/edit.txt", "third")
+	save(t, owner, "-m", "third", "--change", "third")
+	mustRun(t, owner, alice, "push")
+	forgePath(t, site, owner, lastOf(site.pushes[len(site.pushes)-1]["versions"]), "git~1/config", "100644")
+	refusedAs(t, dir, sam, []string{"sync"}, `v3: git won't check out "git~1/config"`)
+
+	mustRun(t, dir, sam, "branch", "new-intro")
+	put(t, dir, "src/ending.txt", "my ending")
+	save(t, dir, "-m", "my ending", "--change", "new ending")
+	mustRun(t, dir, sam, "push")
+	forgePath(t, site, dir, lastOf(site.branch("new-intro").versions), ".GIT/config", "100644")
+	if out, code := v2(t, owner, alice, "switch", "new-intro"); code != 1 || !strings.Contains(out, `v1: git won't check out ".GIT/config"`) || git(t, owner, "branch", "--list", "new-intro") != "" {
+		t.Fatalf("switch: exit %d: %s", code, out)
+	}
+}
+
+// forgePath makes version v on the fake site hold one more file, at p with mode, the way someone calling
+// the site's API directly could: git's plumbing builds the tree and checks no name in it. dir has the
+// versions v's bundle builds on.
+func forgePath(t *testing.T, site *fakeSite, dir string, v map[string]any, p, mode string) {
+	t.Helper()
+	repo := t.TempDir()
+	git(t, repo, "init", "-q", "--bare")
+	git(t, repo, "fetch", "-q", dir, "+refs/*:refs/*")
+	bundle := filepath.Join(t.TempDir(), "forged.bundle")
+	must(t, os.WriteFile(bundle, site.stored[v["bundle"].(string)], 0o644))
+	ref := strings.Fields(git(t, repo, "bundle", "list-heads", bundle))[1]
+	git(t, repo, "fetch", "-q", "--no-tags", bundle, "+"+ref+":"+ref)
+	put(t, repo, "blob", "x")
+	blob := strings.TrimSpace(git(t, repo, "hash-object", "-w", filepath.Join(repo, "blob")))
+	tree := withPath(t, repo, strings.TrimSpace(git(t, repo, "rev-parse", ref+"^{tree}")), p, mode, blob)
+	parent := strings.TrimSpace(git(t, repo, "rev-parse", ref+"^"))
+	forged := strings.TrimSpace(git(t, repo, "commit-tree", tree, "-p", parent, "-m", "forged"))
+	git(t, repo, "update-ref", ref, forged)
+	git(t, repo, "bundle", "create", bundle, ref, "^"+parent)
+	data, err := os.ReadFile(bundle)
+	must(t, err)
+	site.stored[sum(data)], site.blobs[sum(data)] = data, true
+	v["commit"], v["bundle"] = forged, sum(data)
+}
+
+// withPath is tree with object at p, as mode, made with mktree, which takes any name.
+func withPath(t *testing.T, repo, tree, p, mode, object string) string {
+	t.Helper()
+	name, rest, deeper := strings.Cut(p, "/")
+	var entries []string
+	sub := ""
+	if tree != "" {
+		for e := range strings.SplitSeq(git(t, repo, "ls-tree", "-z", tree), "\x00") {
+			if e == "" {
+				continue
+			}
+			if _, n, _ := strings.Cut(e, "\t"); n == name {
+				if deeper && strings.Contains(e, " tree ") {
+					sub = strings.Fields(e)[2]
+				}
+				continue
+			}
+			entries = append(entries, e)
+		}
+	}
+	kind := "blob"
+	if deeper {
+		object, mode, kind = withPath(t, repo, sub, rest, mode, object), "040000", "tree"
+	}
+	entries = append(entries, mode+" "+kind+" "+object+"\t"+name)
+	mk := exec.Command("git", "-C", repo, "mktree", "-z")
+	mk.Stdin = strings.NewReader(strings.Join(entries, "\x00") + "\x00")
+	out, err := mk.Output()
+	must(t, err)
+	return strings.TrimSpace(string(out))
+}
