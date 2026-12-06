@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
@@ -208,8 +209,9 @@ var installFields = []string{"version", "resolved", "integrity", "checksum", "re
 // quote it opens is closed, every flow bracket too, and nothing starts a block, anchor, alias, tag or
 // complex key. A quote or indicator counts where a value can start: at the start, after ": " or "- ",
 // or in brackets after "{", "[" or ",". Inside a plain value (platform's, ^14 || ^15) it is a letter.
-// yarn's own format (`version "1.0.0"`) can't continue a quoted value on the next line.
-func oneLine(s string) bool {
+// yarn's own format (`version "1.0.0"`) can't continue a quoted value on the next line. It returns s
+// without its comment, as YAML reads it.
+func oneLine(s string) (string, bool) {
 	brackets := 0
 	start := true // a value can start here
 	for i := 0; i < len(s); i++ {
@@ -218,15 +220,15 @@ func oneLine(s string) bool {
 		case c == ' ' || c == '\t':
 		case c == '-' && start && (i+1 == len(s) || s[i+1] == ' '):
 		case c == '#' && (i == 0 || s[i-1] == ' '):
-			return brackets == 0
+			return strings.TrimRight(s[:i], " \t"), brackets == 0
 		case start && (c == '"' || c == '\''):
 			end := closeQuote(s, i)
 			if end < 0 {
-				return false
+				return "", false
 			}
 			i, start = end, false
 		case start && strings.IndexByte("|>&*!?%@`", c) >= 0:
-			return false
+			return "", false
 		case c == '{' || c == '[':
 			brackets++
 			start = true
@@ -241,7 +243,7 @@ func oneLine(s string) bool {
 			start = false
 		}
 	}
-	return brackets == 0
+	return s, brackets == 0
 }
 
 // closeQuote is the index of the quote that closes the one at s[open], or -1: a double-quoted value
@@ -262,34 +264,44 @@ func closeQuote(s string, open int) int {
 }
 
 // indentedLock reads yarn's lockfile (indent 0) or pnpm's (indent 2 under "packages:"): each package is a
-// line ending in ":" at that indent, and its fields are the lines below it indented further.
+// line ending in ":" at that indent, and its fields are the lines below it, two further in, each named
+// in plain letters. Any other line in the packages (one it can't place, so can't be sure what the
+// package manager reads there) makes the review show the full diff instead.
 func indentedLock(text, section string, indent int) (map[string]lockPackage, bool) {
 	out := map[string]lockPackage{}
 	inSection := section == ""
 	key := ""
+	nested := false // the field above opens a block, so deeper lines are its own
 	for line := range strings.Lines(text) {
 		line = strings.TrimRight(line, "\r\n")
-		trimmed := strings.TrimLeft(line, " ")
-		depth := len(line) - len(trimmed)
+		depth := len(line) - len(strings.TrimLeft(line, " "))
 		// Lines are read one at a time, so a value that goes on past its line (a quote or bracket left
-		// open, a block) could hold lines that look like fields and aren't, or the reverse: the review
-		// shows the full diff instead.
-		if !oneLine(trimmed) {
+		// open, a block) could hold lines that look like fields and aren't, or the reverse.
+		trimmed, ok := oneLine(line[depth:])
+		if !ok {
 			return nil, false
 		}
 		switch {
-		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+		case trimmed == "":
 		case section != "" && depth == 0:
-			inSection, key = line == section, ""
+			inSection, key = trimmed == section, ""
+			if name, _, _ := strings.Cut(trimmed, ":"); !inSection && strings.Trim(name, `"'`)+":" == section {
+				return nil, false // packages written some other way, on this line
+			}
 		case !inSection:
 		case depth == indent && strings.HasSuffix(trimmed, ":"):
-			key = strings.TrimSuffix(trimmed, ":")
+			key, nested = strings.TrimSuffix(trimmed, ":"), false
 			out[key] = lockPackage{fields: map[string]string{}}
-		case depth <= indent:
-			key = ""
-		case key != "" && depth == indent+2:
+		case depth > indent+2 && nested:
+		case key == "" || depth != indent+2:
+			return nil, false
+		default:
 			field, value, _ := strings.Cut(trimmed, " ")
 			field, value = strings.TrimSuffix(field, ":"), strings.Trim(value, `"`)
+			if field == "" || strings.ContainsFunc(field, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' }) {
+				return nil, false
+			}
+			nested = value == ""
 			if slices.Contains(installFields, field) {
 				// A value on the lines below, or one YAML reads another way (|, >, an anchor, a tag),
 				// isn't the value on this line: the review shows the full diff instead.
