@@ -132,6 +132,25 @@ func (b pushBuild) addData(data []byte) string {
 	return sum
 }
 
+// bundle is version n's git bundle, commit under ref: it packs what the previous version's bundle
+// didn't carry, prev being that version (main's version a branch starts from, for its first). A
+// branch version's is a whole pack, so the site can check what it holds (fullBundle), and its first
+// version's carries its whole tree (snapshotBundle), so that check reads nothing of main's history.
+// Main's stays as release binaries send it.
+func (b pushBuild) bundle(n int, ref, prev, commit string) (string, error) {
+	switch {
+	case b.branch != "" && n == 1:
+		return snapshotBundle(b.dir, prev, commit, ref)
+	case b.branch != "":
+		return fullBundle(b.dir, prev, commit, ref)
+	}
+	args := []string{"bundle", "create", "-", ref}
+	if prev != "" {
+		args = append(args, "^"+prev)
+	}
+	return gitx.Run(b.dir, args...)
+}
+
 // version builds v's payload: its saved details, media, code, git bundle and, when it has a
 // render, the render's shape, poster and, for a big render, a 1080p copy.
 func (b pushBuild) version(v, prev string) (pushVersion, error) {
@@ -157,19 +176,7 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	if err != nil {
 		return pushVersion{}, err
 	}
-	// The bundle packs v's commits, minus what the previous version's bundle carried. A branch
-	// version's is a whole pack, so the site can check what it holds (fullBundle); main's stays as
-	// release binaries send it.
-	var bundle string
-	if b.branch != "" {
-		bundle, err = fullBundle(b.dir, prev, strings.TrimSpace(commit), ref)
-	} else {
-		bundleArgs := []string{"bundle", "create", "-", ref}
-		if prev != "" {
-			bundleArgs = append(bundleArgs, "^"+prev)
-		}
-		bundle, err = gitx.Run(b.dir, bundleArgs...)
-	}
+	bundle, err := b.bundle(n, ref, prev, strings.TrimSpace(commit))
 	if err != nil {
 		return pushVersion{}, err
 	}

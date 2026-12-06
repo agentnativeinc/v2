@@ -103,6 +103,42 @@ func fullBundle(repo, parent, commit, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return packed(repo, parent, commit, ref, objects)
+}
+
+// snapshotBundle is a git bundle of commit, on parent, as ref, whose pack holds commit and its whole
+// tree: it needs nothing of parent's but parent itself, which every folder of the video has. A branch's
+// first version is sent this way, so v2.video can check that bundle without reading main's history,
+// however long that history is and whatever it holds.
+func snapshotBundle(repo, parent, commit, ref string) (string, error) {
+	parent, err := gitx.Run(repo, "rev-parse", parent+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	tree, err := gitx.Run(repo, "rev-parse", commit+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	// -t lists the folders too; a submodule's commit lives in another repository, so it is left out.
+	rows, err := gitx.Run(repo, "ls-tree", "-r", "-t", "-z", commit)
+	if err != nil {
+		return "", err
+	}
+	var objects strings.Builder
+	objects.WriteString(commit + "\n" + strings.TrimSpace(tree) + "\n")
+	// Each row is "<mode> <type> <object>\t<path>", as every git since 2.25 writes it.
+	for row := range strings.SplitSeq(rows, "\x00") {
+		meta, _, ok := strings.Cut(row, "\t")
+		if fields := strings.Fields(meta); ok && len(fields) == 3 && fields[1] != "commit" {
+			objects.WriteString(fields[2] + "\n")
+		}
+	}
+	return packed(repo, strings.TrimSpace(parent), commit, ref, objects.String())
+}
+
+// packed is a bundle of commit on parent as ref, carrying these objects, one name per line, whole:
+// `git bundle create` makes a thin pack, which the site can't check without the objects it leaves out.
+func packed(repo, parent, commit, ref, objects string) (string, error) {
 	pack, err := gitx.RunInput(repo, objects, "pack-objects", "--stdout", "-q")
 	if err != nil {
 		return "", err
