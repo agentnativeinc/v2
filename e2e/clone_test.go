@@ -592,7 +592,8 @@ func retag(t *testing.T, dir string) {
 	git(t, dir, "tag", "-f", "v1")
 }
 
-// A link committed in v1, which a later version deletes, must not make a clone write outside the project or into .git.
+// A link in the version a clone writes must not make it write outside the project or into .git. Save
+// refuses one, so only an older v2 could have left it: git commits it here the same way.
 func TestCloneRefusesSymlinks(t *testing.T) {
 	for _, c := range []struct{ name, target, want string }{
 		{"escape", "../../.zshrc", "points outside the project"},
@@ -605,10 +606,8 @@ func TestCloneRefusesSymlinks(t *testing.T) {
 			put(t, dir, "src/a.txt", "a")
 			save(t, dir, "-m", "one", "--change", "one")
 			must(t, os.Symlink(c.target, filepath.Join(dir, "src", c.name)))
+			refused(t, dir, []string{"save", "-m", "two", "--prompt", "p", "--change", "two"}, "nothing saved", c.want)
 			retag(t, dir)
-			put(t, dir, "src/b.txt", "b")
-			must(t, os.Remove(filepath.Join(dir, "src", c.name)))
-			save(t, dir, "-m", "two", "--change", "two")
 			mustRun(t, dir, env, "push")
 			refusedClone(t, site, env, c.want)
 		})
@@ -769,6 +768,7 @@ func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
 		{"src/../a.txt", "100644"},
 		{".", "100644"},
 		{strings.Repeat("a", 256), "100644"},
+		{strings.Repeat("\u3042", 256), "100644"},
 	} {
 		if out, code := clone(c.path, c.mode); code != 1 || !strings.Contains(out, "v2: git won't check out") || !strings.Contains(out, "refusing to clone it") {
 			t.Fatalf("%q (%s): exit %d: %s", c.path, c.mode, code, out)
@@ -799,6 +799,10 @@ func TestCloneRefusesPathsGitWontCheckOut(t *testing.T) {
 	}
 	if out, code := clone("near.txt", "120000", strings.Repeat("d/", 511)+"x"); code != 0 {
 		t.Fatalf("a 1023-byte target: exit %d: %s", code, out)
+	}
+	// A ".." after a name would be resolved through whatever that name points at.
+	if out, code := clone("through.txt", "120000", "up/../src/a.txt"); code != 1 || !strings.Contains(out, "v2: the symlink through.txt points outside the project") {
+		t.Fatalf("a target with .. in the middle: exit %d: %s", code, out)
 	}
 
 	// Sync bringing in main's V3, and switch bringing in a branch.
@@ -887,8 +891,9 @@ func TestCloneKeepsRelativeLinksAndLongNames(t *testing.T) {
 	newProject(t, proj)
 	put(t, proj, "CLAUDE.md", "house style")
 	must(t, os.Symlink("./CLAUDE.md", filepath.Join(proj, "GEMINI.md")))
-	// 91 Japanese characters: 273 bytes, 91 UTF-16 units. The Mac holds it and git checks it out.
-	jp := strings.Repeat("あ", 91)
+	put(t, proj, "docs/logo.md", "a logo")
+	must(t, os.Symlink("../docs/logo.md", filepath.Join(proj, "src", "logo.md")))
+	jp := longestName(t, proj)
 	put(t, proj, "src/"+jp, "notes")
 	put(t, proj, "src/edit.txt", "first")
 	save(t, proj, "-m", "first cut", "--change", "first version")
@@ -901,6 +906,9 @@ func TestCloneKeepsRelativeLinksAndLongNames(t *testing.T) {
 	if got, err := os.Readlink(filepath.Join(dir, "GEMINI.md")); err != nil || got != "./CLAUDE.md" {
 		t.Fatalf("GEMINI.md came back as %q, %v", got, err)
 	}
+	if got, err := os.Readlink(filepath.Join(dir, "src/logo.md")); err != nil || got != "../docs/logo.md" {
+		t.Fatalf("src/logo.md came back as %q, %v", got, err)
+	}
 	if read(t, filepath.Join(dir, "src/"+jp)) != "notes" {
 		t.Fatal("the long name didn't come back")
 	}
@@ -908,7 +916,7 @@ func TestCloneKeepsRelativeLinksAndLongNames(t *testing.T) {
 
 	// And a sync brings in a version that adds another of each.
 	must(t, os.Symlink("./CLAUDE.md", filepath.Join(proj, "COPILOT.md")))
-	put(t, proj, "src/"+jp+"2", "more notes")
+	put(t, proj, "more/"+jp, "more notes")
 	save(t, proj, "-m", "second", "--change", "second version")
 	mustRun(t, proj, alice, "push")
 	site.project = siteProject(t, site, true)
@@ -916,7 +924,7 @@ func TestCloneKeepsRelativeLinksAndLongNames(t *testing.T) {
 	if got, err := os.Readlink(filepath.Join(dir, "COPILOT.md")); err != nil || got != "./CLAUDE.md" {
 		t.Fatalf("COPILOT.md came back as %q, %v", got, err)
 	}
-	if read(t, filepath.Join(dir, "src/"+jp+"2")) != "more notes" {
+	if read(t, filepath.Join(dir, "more/"+jp)) != "more notes" {
 		t.Fatal("the long name a sync brings in didn't come back")
 	}
 	clean(t, dir)
@@ -979,6 +987,22 @@ func forgeOlder(t *testing.T, site *fakeSite, dir string, v map[string]any, late
 		x["commit"], x["bundle"] = forged, sum(data)
 		parent = forged
 	}
+}
+
+// longestName is the longest file name of Japanese characters this computer holds: 255 of them on the
+// Mac (765 bytes, 255 UTF-16 units), 85 on Linux (255 bytes). v2 used to refuse every name over 255
+// bytes, so on a Mac this is a name a user had and couldn't save or clone.
+func longestName(t *testing.T, dir string) string {
+	t.Helper()
+	for n := 255; n > 0; n-- {
+		name := strings.Repeat("\u3042", n)
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err == nil {
+			must(t, os.Remove(filepath.Join(dir, name)))
+			return name
+		}
+	}
+	t.Fatal("this computer holds no name of Japanese characters")
+	return ""
 }
 
 // tagOfVersion is the version tag dir holds commit as, like "v1".

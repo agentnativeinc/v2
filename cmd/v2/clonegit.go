@@ -177,8 +177,17 @@ func (c *cloner) fetchHistory(versions []siteVersion, from, into string) error {
 		if strings.TrimSpace(got) != v.Commit {
 			return versionError{v.N, fmt.Errorf("V%d's history is commit %s, not %s as the site says", v.N, strings.TrimSpace(got), v.Commit)}
 		}
-		if err := c.checkTree(ref, v.tag()); err != nil {
-			return versionError{v.N, err}
+		// Only the newest version is written into the folder. A path v2 won't write, left in an older
+		// version by an older v2, must not keep the folder from being cloned at all; moveTo checks that
+		// version instead, if anyone ever moves the folder to it.
+		if v.N == versions[len(versions)-1].N {
+			why, err := refusedTree(c.dir, ref)
+			if err != nil {
+				return versionError{v.N, err}
+			}
+			if why != "" {
+				return versionError{v.N, fmt.Errorf("%s: %s; refusing to clone it", v.tag(), why)}
+			}
 		}
 	}
 	return nil
@@ -211,40 +220,90 @@ func (c *cloner) gitMedia(versions []siteVersion, into string) ([]need, error) {
 // file, would be read as the user's own.
 var v2Records = []string{assetsFile, commitFile, configFile, ".v2/ignore"}
 
-// checkTree refuses a version that tracks other files in .v2, or whose symlinks leave the project or
-// reach into .git or .v2. A clean relative target can't climb back out through another link. ref is
-// version tag's commit.
-func (c *cloner) checkTree(ref, tag string) error {
-	entries, err := lsTree(c.dir, ref)
+// maxTarget is the longest symlink target a folder holds: PATH_MAX - 1 on the Mac, where every folder
+// may be cloned again. Past it the filesystem refuses the link and git stops halfway through writing
+// the folder. docs/decisions.md says why this number and not Linux's larger one.
+const maxTarget = 1023
+
+// refusedTree says why v2 won't write rev's tree into a folder, or "" when it will: a path git won't
+// check out, a file in .v2 that isn't one of v2's own records, or a symlink that doesn't stay inside
+// the project. This is the one rule, which save, clone, sync, switch, restore and the site's
+// proof.ts refused() all read. docs/decisions.md lists it.
+func refusedTree(dir, rev string) (string, error) {
+	entries, err := lsTree(dir, rev)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, e := range entries {
 		if gitWontCheckOut(e.path, e.mode == "120000") {
-			return fmt.Errorf("%s: git won't check out %q; refusing to clone it", tag, e.path)
+			return fmt.Sprintf("git won't check out %q", e.path), nil
 		}
 		// On exFAT the Mac writes ._name next to each of v2's records, and v0.9.2 saved them.
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
 		if strings.EqualFold(top, ".v2") && !slices.Contains(v2Records, e.path) && !macFile {
-			return fmt.Errorf("%s: %s is inside .v2, where only v2's own records belong; refusing to clone it", tag, e.path)
+			return fmt.Sprintf("%s is inside .v2, where only v2's own records belong", e.path), nil
 		}
 		if e.mode != "120000" {
 			continue
 		}
-		target, err := gitx.Run(c.dir, "cat-file", "blob", e.object)
+		target, err := gitx.Run(dir, "cat-file", "blob", e.object)
 		if err != nil {
-			return err
+			return "", err
 		}
-		inside := filepath.Join(path.Dir(e.path), target)
-		if path.IsAbs(target) || path.Clean(target) != target || inside == ".." || strings.HasPrefix(inside, "../") {
-			return fmt.Errorf("%s: the symlink %s points outside the project; refusing to clone it", tag, e.path)
-		}
-		if top, _, _ := strings.Cut(inside, "/"); strings.EqualFold(top, ".git") || strings.EqualFold(top, ".v2") {
-			return fmt.Errorf("%s: the symlink %s points into .git or .v2; refusing to clone it", tag, e.path)
+		if why := refusedLink(e.path, target); why != "" {
+			return why, nil
 		}
 	}
-	return nil
+	return "", nil
+}
+
+// refusedLink says why v2 won't write the symlink at p pointing at target, or "". A target of "./x",
+// "a//b" or "../assets/x" is the plain in-project link anyone writes, so it is read the way the folder
+// reads it. A ".." only leads: there it climbs out of the link's own folder, whose every name is a
+// real folder in the tree, while later it would be resolved through whatever the names before it point
+// at, which may be another link, somewhere v2 never looked.
+func refusedLink(p, target string) string {
+	if len(target) > maxTarget {
+		return fmt.Sprintf("the symlink %s points at a path of %d bytes, more than the %d a folder holds", p, len(target), maxTarget)
+	}
+	outside := fmt.Sprintf("the symlink %s points outside the project", p)
+	leading := true
+	for _, name := range strings.Split(target, "/") {
+		switch name {
+		case "", ".":
+		case "..":
+			if !leading {
+				return outside
+			}
+		default:
+			leading = false
+		}
+	}
+	inside := path.Join(path.Dir(p), target)
+	if path.IsAbs(target) || inside == ".." || strings.HasPrefix(inside, "../") {
+		return outside
+	}
+	if top, _, _ := strings.Cut(inside, "/"); strings.EqualFold(top, ".git") || strings.EqualFold(top, ".v2") {
+		return fmt.Sprintf("the symlink %s points into .git or .v2", p)
+	}
+	return ""
+}
+
+// tooLongName says whether name is longer than a filesystem holds: 255 UTF-16 code units, which is
+// what the Mac's APFS, HFS+ and exFAT count (measured, docs/decisions.md). Bytes that aren't UTF-8
+// count one unit each.
+func tooLongName(name string) bool {
+	units := 0
+	for _, r := range name {
+		if units++; r > 0xffff {
+			units++
+		}
+		if units > 255 {
+			return true
+		}
+	}
+	return false
 }
 
 // gitWontCheckOut says whether git refuses to check out a file at p (a symlink when link), as
@@ -254,7 +313,7 @@ func (c *cloner) checkTree(ref, tag string) error {
 func gitWontCheckOut(p string, link bool) bool {
 	for {
 		name, rest, deeper := strings.Cut(p, "/")
-		if name == "" || name == "." || name == ".." || len(name) > 255 || hfsDot(p, "git") || ntfsDotGit(p) ||
+		if name == "" || name == "." || name == ".." || tooLongName(name) || hfsDot(p, "git") || ntfsDotGit(p) ||
 			link && (hfsDot(p, "gitmodules") || ntfsDot(p, "gitmodules", "gi7eba")) {
 			return true
 		}

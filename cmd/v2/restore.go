@@ -296,6 +296,15 @@ func firstTen(lines []string) []string {
 // moveTo puts the folder in rev's state exactly, media included. what names the move in its errors,
 // like "restore v1", and again is the command that finishes it ("restore v1").
 func moveTo(dir, rev, what, again string) error {
+	// Before anything is written: an older v2 could save a path this one won't write, and git would stop
+	// halfway through the folder.
+	why, err := refusedTree(dir, rev)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		return fmt.Errorf("can't %s: %s", what, why)
+	}
 	current, err := readAssets(dir)
 	if err != nil {
 		return err

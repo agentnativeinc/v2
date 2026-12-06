@@ -131,6 +131,19 @@ func saveVersion(dir string, in saveInput) (string, error) {
 		_, _ = gitx.Run(dir, "reset", "-q")
 		return "", fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
 	}
+	// Nothing is saved that a clone couldn't bring back: the same rule clone, sync and switch read.
+	staged, err := gitx.Run(dir, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	why, err := refusedTree(dir, strings.TrimSpace(staged))
+	if err != nil {
+		return "", err
+	}
+	if why != "" {
+		_, _ = gitx.Run(dir, "reset", "-q")
+		return "", fmt.Errorf("nothing saved: %s; v2 couldn't bring it back into a folder, so change it and save again", why)
+	}
 	status, err := gitx.Run(dir, "status", "--porcelain")
 	if err != nil {
 		return "", err
