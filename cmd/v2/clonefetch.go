@@ -203,7 +203,7 @@ func fetchMissing(dir, what string, target map[string]asset, render string) erro
 	if err != nil {
 		return fmt.Errorf("can't %s, nothing was changed: %s isn't in this folder yet and comes from v2.video: %w", what, needs[0].path, err)
 	}
-	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	c := newCloner(l, videoID, dir)
 	return c.fetch(what, needs)
 }
 

@@ -105,7 +105,7 @@ func mergeOnSite(dir, name string, yes bool) error {
 		return fmt.Errorf("nothing merged: v2.video couldn't check the merge pushed with %s's newest version (%s). Someone on it needs to push again", name, b.Ready.Check.Why)
 	}
 
-	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	c := newCloner(l, videoID, dir)
 	into, err := c.fetchBranch(name)
 	if into != "" {
 		defer func() { _ = dropRefs(dir, into) }()

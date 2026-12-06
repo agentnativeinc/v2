@@ -34,8 +34,8 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 	if err != nil {
 		return undo(err)
 	}
-	// refuseClash normally stops a sync here before any media is downloaded. This is the gate that
-	// holds whatever reached it: nothing is combined while one side's media would be dropped unasked.
+	// refuseClash normally stops a sync before any media is downloaded. This check catches the rest:
+	// nothing is combined while one side's media would be dropped unasked.
 	if err := noteClash(dir, sides, both, theirs); err != nil {
 		return undo(err)
 	}
@@ -195,13 +195,9 @@ func syncKeeping(dir, side string, files []string) error {
 	}
 	kept := readKept(root)
 	for _, p := range files {
-		// A path is from the folder the command runs in, like any other.
-		abs, err := filepath.Abs(filepath.Join(dir, p))
+		p, err := projectPath(dir, root, p)
 		if err != nil {
 			return err
-		}
-		if rel, err := filepath.Rel(root, abs); err == nil {
-			p = filepath.ToSlash(rel)
 		}
 		// Only a conflict a sync stopped over is answered; for any other file the sync asks.
 		if c, ok := kept[p]; ok {
@@ -213,6 +209,18 @@ func syncKeeping(dir, side string, files []string) error {
 		return err
 	}
 	return runSync(root)
+}
+
+// projectPath is p, given from the folder dir the command runs in, as a path in the project at root.
+func projectPath(dir, root, p string) (string, error) {
+	abs, err := filepath.Abs(filepath.Join(dir, p))
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(root, abs); err == nil {
+		p = filepath.ToSlash(rel)
+	}
+	return p, nil
 }
 
 // halfway is the file that says a sync's git merge started and v2's records and media aren't
@@ -254,9 +262,10 @@ func unmerged(dir string) bool {
 	return out != ""
 }
 
-// abandon puts the folder back on HEAD after a sync stopped before git said it was merging, so v2
-// had placed no media yet, only maybe fetched some into temporary files. The folder had nothing unsaved when the sync started, so every change
-// in it came from the merge: files go back to HEAD's, and files only the owner's version at tip has go.
+// abandon puts the folder back on HEAD after a sync stopped before git said it was merging. v2 had
+// placed no media yet, and may have fetched some into temporary files. The folder had nothing unsaved
+// when the sync started, so every change in it came from the merge: files go back to HEAD's, and files
+// only the owner's version at tip has are removed.
 func abandon(dir, tip string) error {
 	added, err := gitx.Run(dir, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", tip)
 	if err != nil {
@@ -365,12 +374,12 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if err != nil {
 		return fmt.Errorf("%s, but couldn't note that it's done: %w", said, err)
 	}
-	if !render && unversioned(dir) {
-		fmt.Printf("%s: nothing to render. Run `v2 save` and `v2 push` so v2.video has it\n", said)
-		return nil
-	}
 	if !render {
-		fmt.Printf("%s: nothing to render or save\n", said)
+		if unversioned(dir) {
+			fmt.Printf("%s: nothing to render. Run `v2 save` and `v2 push` so v2.video has it\n", said)
+		} else {
+			fmt.Printf("%s: nothing to render or save\n", said)
+		}
 		return nil
 	}
 	// The command isn't printed: the newest version's commit.json may be a collaborator's, merged in.
@@ -714,13 +723,9 @@ func keepFiles(dir string, paths []string) error {
 	}
 	_, deleted := clashes(root, sideOf(root))
 	for i, p := range paths {
-		// A path is from the folder the command runs in, like any other.
-		abs, err := filepath.Abs(filepath.Join(dir, p))
+		paths[i], err = projectPath(dir, root, p)
 		if err != nil {
 			return err
-		}
-		if rel, err := filepath.Rel(root, abs); err == nil {
-			paths[i] = filepath.ToSlash(rel)
 		}
 		if deleted[paths[i]] == "" {
 			return fmt.Errorf("nothing changed: %s isn't a file in this folder that one side deleted and the other changed", paths[i])

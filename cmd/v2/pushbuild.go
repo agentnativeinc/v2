@@ -192,8 +192,7 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 			return pushVersion{}, err
 		}
 		pv.Parents = strings.Fields(line)[1:]
-	}
-	if b.branch != "" {
+	} else {
 		if pv.Proof, err = b.proofOf(b.dir, ref); err != nil {
 			return pushVersion{}, err
 		}

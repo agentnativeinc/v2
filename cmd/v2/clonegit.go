@@ -19,8 +19,8 @@ import (
 	"github.com/agentnativeinc/v2/internal/walk"
 )
 
-// rebuild makes the folder from plan, after checking that each of merges that was merged from a branch
-// on v2.video is that branch's newest version, as `v2 merge` reviews it.
+// rebuild makes the folder from plan. First it checks each version in merges that v2.video merged
+// from a branch, the way `v2 merge` reviews it (checkMerges).
 func (c *cloner) rebuild(plan clonePlan, merges []siteVersion) error {
 	if _, err := gitx.Run(c.dir, "init", "-q"); err != nil {
 		return err

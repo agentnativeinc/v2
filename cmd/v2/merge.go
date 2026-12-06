@@ -110,6 +110,15 @@ func checkVersions(name string, versions []siteVersion) error {
 	return nil
 }
 
+// pushedVersions is b's versions, refused unless each was pushed with v2 (see checkVersions).
+func (b siteBranch) pushedVersions(name string) ([]siteVersion, error) {
+	versions := make([]siteVersion, 0, len(b.Versions))
+	for _, v := range b.Versions {
+		versions = append(versions, v.siteVersion)
+	}
+	return versions, checkVersions(name, versions)
+}
+
 // sameMerge fails unless the commit at merged is the merge of a branch's versions 1..upTo that v2
 // builds when it pushes them (ready.go): rebuilt here from those versions, fetched under into, as main's
 // version n on parent, it must have the same files and commit.json, and parent as its only parent.
@@ -134,7 +143,7 @@ func sameMerge(dir, into string, upTo, n int, merged, parent string) error {
 	if err != nil {
 		return err
 	}
-	rebuilt, err := b.merge(repo, 0, upTo, strings.TrimSpace(want), n)
+	rebuilt, err := b.merge(repo, upTo, strings.TrimSpace(want), n)
 	if err != nil {
 		return err
 	}
@@ -199,11 +208,8 @@ func (c *cloner) fetchBranch(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	versions := make([]siteVersion, 0, len(b.Versions))
-	for _, v := range b.Versions {
-		versions = append(versions, v.siteVersion)
-	}
-	if err := checkVersions(name, versions); err != nil {
+	versions, err := b.pushedVersions(name)
+	if err != nil {
 		return "", err
 	}
 	into := "refs/v2/merging/" + name + "/"

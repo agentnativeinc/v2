@@ -184,7 +184,7 @@ func runClone(address, dir string) error {
 		return err
 	}
 
-	c := &cloner{l: l, videoID: p.VideoID, dir: part, objects: objectsDir(part), skipped: map[string]bool{}, placed: map[string]string{}}
+	c := newCloner(l, p.VideoID, part)
 	// Only the owner and collaborators can see which branches were merged, so only their clones check
 	// those merges.
 	var merges []siteVersion

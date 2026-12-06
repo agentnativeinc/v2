@@ -76,8 +76,8 @@ func sameCommit(dir, refs string, n int, commit string) bool {
 	return err == nil && strings.TrimSpace(mine) == commit
 }
 
-// siteSide names the side a sync over the folder's own work brings in, in git's marks and what sync
-// says; a sync of main into a branch names it "main".
+// siteSide is what git's markers and sync's messages call the side a sync over the folder's own work
+// brings in. A sync of main into a branch calls its side "main".
 const siteSide = "v2.video"
 
 // sideOf names the side the sync under way brings in.
@@ -124,7 +124,7 @@ func syncFolder(dir string) error {
 	if err != nil {
 		return err
 	}
-	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	c := newCloner(l, videoID, dir)
 	if branch == "main" {
 		return syncMain(dir, c)
 	}
@@ -159,6 +159,10 @@ func syncFolder(dir string) error {
 		return err
 	}
 	return syncFromMain(dir, branch)
+}
+
+func newCloner(l login, videoID, dir string) *cloner {
+	return &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
 }
 
 // syncUnsaved is the folder's unsaved changes as a sync sees them: none while a move a sync began is
@@ -297,11 +301,8 @@ func syncOwn(dir string, c *cloner, branch string, b siteBranch) error {
 	if fork, _ := strconv.Atoi(branchConfig(dir, branch, "fork")); fork != int(b.Fork) {
 		return fmt.Errorf("nothing changed: %s on v2.video is another branch, made by %s from main's V%d, and this folder's is from V%d. Make a branch with another name for this work: `v2 switch main`, then `v2 branch <name>`", branch, b.By, int(b.Fork), fork)
 	}
-	versions := make([]siteVersion, 0, len(b.Versions))
-	for _, v := range b.Versions {
-		versions = append(versions, v.siteVersion)
-	}
-	if err := checkVersions(branch, versions); err != nil {
+	versions, err := b.pushedVersions(branch)
+	if err != nil {
 		return err
 	}
 	refs := branchRefs + branch + "/"
@@ -447,7 +448,7 @@ func bringMain(dir string, c *cloner, upTo int) error {
 				return err
 			}
 		}
-		here = int(newer[len(newer)-1].N)
+		here = int(tip.N)
 	}
 	// Main moves to the newest tag even with nothing newer: a run stopped after the tags were written
 	// and before main moved is finished here.
@@ -790,10 +791,11 @@ func gitPath(dir, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if path := strings.TrimSpace(out); !filepath.IsAbs(path) {
-		return filepath.Join(dir, path), nil
+	path := strings.TrimSpace(out)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
 	}
-	return strings.TrimSpace(out), nil
+	return path, nil
 }
 
 // startOwn notes, before anything changes, what a sync over the folder's own work will change.

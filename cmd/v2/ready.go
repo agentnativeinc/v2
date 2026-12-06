@@ -74,7 +74,7 @@ func (b pushBuild) addReady(head siteHead, fork int, payload []pushVersion) erro
 	if err != nil {
 		return err
 	}
-	commit, err := b.merge(repo, 0, newest.N, head.Commit, base+1)
+	commit, err := b.merge(repo, newest.N, head.Commit, base+1)
 	if err != nil {
 		return err
 	}
@@ -91,8 +91,7 @@ func (b pushBuild) addReady(head siteHead, fork int, payload []pushVersion) erro
 }
 
 // fullBundle is a git bundle of commit, on parent, as ref, whose pack holds every object commit adds
-// whole: none is a delta against an object outside it. `git bundle create` makes a thin pack, which the
-// site can't check without the objects it leaves out.
+// whole: none is a delta against an object outside it.
 func fullBundle(repo, parent, commit, ref string) (string, error) {
 	parent, err := gitx.Run(repo, "rev-parse", parent+"^{commit}")
 	if err != nil {
@@ -155,19 +154,19 @@ func (b pushBuild) readyRepo() (string, error) {
 	return repo, os.WriteFile(filepath.Join(repo, ".git", "objects", "info", "alternates"), []byte(filepath.Join(b.gitDir, "objects")+"\n"), 0o644)
 }
 
-// merge builds main's version n as the site makes it from a branch's versions after since, up to upTo:
+// merge builds main's version n as the site makes it from a branch's versions up to upTo:
 // upTo's files on parent, with a commit.json that has the number n, their prompts, their change-log
 // lines, and from: upTo. Like the site, it leaves out change maps, which compare each version with
 // the one before it. Its author and dates are upTo's, so every push builds the same commit. It is made
 // in repo, an empty repository that borrows this folder's objects, because its tag, v<n>, is one of
 // this folder's own here. It returns the commit, tagged there. The versions are read at b.refs+tag.
-func (b pushBuild) merge(repo string, since, upTo int, parent string, n int) (string, error) {
+func (b pushBuild) merge(repo string, upTo int, parent string, n int) (string, error) {
 	merged, err := commitAt(b.dir, b.refs+tagOf(upTo))
 	if err != nil {
 		return "", err
 	}
 	merged.Version, merged.Prompts, merged.Changes = tagOf(n), nil, nil
-	for i := since + 1; i <= upTo; i++ {
+	for i := 1; i <= upTo; i++ {
 		info, err := commitAt(b.dir, b.refs+tagOf(i))
 		if err != nil {
 			return "", err

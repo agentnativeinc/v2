@@ -466,15 +466,12 @@ func switchToSite(dir, name string) error {
 	if err := refuseUnsaved(dir, "switch to "+name, "switch "+name); err != nil {
 		return err
 	}
-	versions := make([]siteVersion, 0, len(b.Versions))
-	for _, v := range b.Versions {
-		versions = append(versions, v.siteVersion)
-	}
-	if err := checkVersions(name, versions); err != nil {
+	versions, err := b.pushedVersions(name)
+	if err != nil {
 		return err
 	}
 	refs := branchRefs + name + "/"
-	c := &cloner{l: l, videoID: videoID, dir: dir, objects: objectsDir(dir), skipped: map[string]bool{}, placed: map[string]string{}}
+	c := newCloner(l, videoID, dir)
 	if err := c.fetchHistory(versions, refs, refs); err != nil {
 		return err
 	}
@@ -587,7 +584,7 @@ func mergeHere(dir, name string, yes, resuming bool) error {
 	if err != nil {
 		return err
 	}
-	commit, err := b.merge(repo, 0, upTo, parent, here+1)
+	commit, err := b.merge(repo, upTo, parent, here+1)
 	if err != nil {
 		return err
 	}

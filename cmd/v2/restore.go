@@ -158,25 +158,17 @@ func unmoved(dir string, revs []string) ([]string, error) {
 			return nil, err
 		}
 	}
-	files, err := walk.Scan(dir, store.Hash) // hash only; nothing is stored
+	onDisk, err := diskMedia(dir)
 	if err != nil {
 		return nil, err
 	}
-	onDisk := map[string]string{}
-	for _, f := range files {
-		if f.Binary {
-			onDisk[f.Path] = f.Sha256
-		}
-	}
 	isMedia := maps.Clone(onDisk)
 	for _, m := range media {
-		for p := range m {
-			isMedia[p] = ""
-		}
+		maps.Copy(isMedia, m)
 	}
 	var dirty []string
 	for _, p := range slices.Sorted(maps.Keys(isMedia)) {
-		dirty = appendUnmoved(dirty, p, onDisk[p], media, func(m map[string]asset) string { return m[p].Sha256 })
+		dirty = appendUnmoved(dirty, p, onDisk[p].Sha256, media, func(m map[string]asset) string { return m[p].Sha256 })
 	}
 	paths, err := changedText(dir)
 	if err != nil {
