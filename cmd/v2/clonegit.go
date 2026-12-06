@@ -107,15 +107,19 @@ func checkout(dir, tip string) error {
 	return nil
 }
 
-// bringIn fetches main's versions as into+tag, checks those merged from a branch (fetched as ref(n)),
-// and fetches their media.
-func (c *cloner) bringIn(versions []siteVersion, into string, ref func(n int) string) error {
+// bringHistory fetches main's versions as into+tag and checks those merged from a branch (fetched as
+// ref(n)). It downloads only their history, so a sync can read what they hold and stop, over media
+// both sides changed, before any media comes down.
+func (c *cloner) bringHistory(versions []siteVersion, into string, ref func(n int) string) error {
 	if err := c.fetchHistory(versions, "refs/tags/", into); err != nil {
 		return err
 	}
-	if err := checkMerges(c, versions, ref); err != nil {
-		return err
-	}
+	return checkMerges(c, versions, ref)
+}
+
+// bringMedia fetches the media of main's versions, already fetched as into+tag, so restore and diff
+// work on all of them.
+func (c *cloner) bringMedia(versions []siteVersion, into string) error {
 	media, err := c.gitMedia(versions, into)
 	if err != nil {
 		return err

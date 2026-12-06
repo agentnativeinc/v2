@@ -271,9 +271,16 @@ func syncMain(dir string, c *cloner) error {
 			return err
 		}
 	}
-	if err := stuckOn(c, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
+	if err := stuckOn(c, c.bringHistory(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
 		return err
 	}
+	if err := refuseClash(dir, tip.Commit, siteSide+"'s "+span(newer), len(dirty) > 0); err != nil {
+		return err
+	}
+	if err := stuckOn(c, c.bringMedia(newer, syncRefs)); err != nil {
+		return err
+	}
+	sayCameIn(dir, span(newer), credit(newBy(newer)), sharedRef("refs/tags/", shared), refsOf(newer, syncRefs))
 	if here > shared || len(dirty) > 0 || !holds(dir, tip.Commit, "HEAD") {
 		return combineOwn(dir, "refs/tags/", shared, here, newer, span(newer), len(dirty) > 0)
 	}
@@ -315,6 +322,10 @@ func syncOwn(dir string, c *cloner, branch string, b siteBranch) error {
 		return err
 	}
 	tip := newer[len(newer)-1]
+	names := versionName(branch, strings.ToLower(span(newer)))
+	if err := refuseClash(dir, tip.Commit, siteSide+"'s "+names, len(dirty) > 0); err != nil {
+		return err
+	}
 	media, err := c.gitMedia([]siteVersion{tip}, syncRefs)
 	if err != nil {
 		return err
@@ -322,7 +333,7 @@ func syncOwn(dir string, c *cloner, branch string, b siteBranch) error {
 	if err := c.fetch("media", media); err != nil {
 		return err
 	}
-	names := versionName(branch, strings.ToLower(span(newer)))
+	sayCameIn(dir, names, credit(newBy(newer)), sharedRef(refs, shared), refsOf(newer, syncRefs))
 	// Work of this folder's own is what the site's newest doesn't hold: versions saved here, unsaved
 	// changes, and a merge an earlier sync committed with nothing to render, which has no number.
 	if here > shared || len(dirty) > 0 || !holds(dir, tip.Commit, "HEAD") {
@@ -417,7 +428,15 @@ func bringMain(dir string, c *cloner, upTo int) error {
 		newer = slices.DeleteFunc(newer, func(v siteVersion) bool { return int(v.N) > upTo })
 	}
 	if len(newer) > 0 {
-		if err := stuckOn(c, c.bringIn(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
+		if err := stuckOn(c, c.bringHistory(newer, syncRefs, fetchedAs("refs/tags/", shared))); err != nil {
+			return err
+		}
+		tip := newer[len(newer)-1]
+		// A sync refuses unsaved work before it brings main in (saveFirst), so HEAD is the folder's side.
+		if err := refuseClash(dir, tip.Commit, fmt.Sprintf("main's V%d", int(tip.N)), false); err != nil {
+			return err
+		}
+		if err := stuckOn(c, c.bringMedia(newer, syncRefs)); err != nil {
 			return err
 		}
 		for _, v := range newer {
@@ -451,6 +470,14 @@ func syncFromMain(dir, branch string) error {
 		return nil
 	}
 	if err := saveFirst(dir); err != nil {
+		return err
+	}
+	// Before saying anything came in: a sync with no site behind it, or one whose main was already
+	// here, reaches its only clash check in combine below, too late for the line above it.
+	if err := refuseClash(dir, tipRef, fmt.Sprintf("main's V%d", main), false); err != nil {
+		return err
+	}
+	if err := sayMainCameIn(dir, main); err != nil {
 		return err
 	}
 	here, err := newestOn(dir, versionRefs(dir))
@@ -506,6 +533,106 @@ func whoseMerges(dir string, newer []siteVersion) string {
 		return ""
 	}
 	return " (" + strings.Join(merged, ", ") + ", merged on v2.video)"
+}
+
+// sayCameIn says, in one line, what a sync brought in: the versions under the name the sync calls
+// them ("new-intro v2-v3", "main's V3"), who saved them (by, "" when nobody is named), what was asked
+// for in them, and which files changed. from is the version this folder already had that they build
+// on, or "" when it had none of them; refs are the versions themselves, oldest first.
+func sayCameIn(dir, names, by, from string, refs []string) {
+	var asked []string
+	for _, ref := range refs {
+		info, err := commitAt(dir, ref)
+		switch {
+		case err != nil:
+		case len(info.Prompts) > 0:
+			asked = append(asked, info.Prompts...)
+		case len(info.Changes) > 0:
+			asked = append(asked, describe(info.Changes))
+		case info.Message != "":
+			asked = append(asked, info.Message)
+		}
+	}
+	whose, what := "", ""
+	if by != "" {
+		whose = ", by " + by
+	}
+	if len(asked) > 0 {
+		what = ": " + strings.Join(asked, "; ")
+	}
+	fmt.Printf("%s came in%s%s. Files changed: %s\n", names, whose, what, orNone(filesChanged(dir, from, refs[len(refs)-1])))
+}
+
+// sayMainCameIn says what main's versions in this folder, up to V upTo, bring that the branch the
+// folder is on doesn't hold yet.
+func sayMainCameIn(dir string, upTo int) error {
+	numbers, err := numbersUnder(dir, "refs/tags/")
+	if err != nil {
+		return err
+	}
+	from, first, last := "", 0, 0
+	var refs []string
+	for _, n := range numbers {
+		if n > upTo {
+			break
+		}
+		ref := "refs/tags/" + tagOf(n)
+		if holds(dir, "HEAD", ref) { // a version the folder's own work already builds on
+			from = ref
+			continue
+		}
+		if first == 0 {
+			first = n
+		}
+		last, refs = n, append(refs, ref)
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	names := fmt.Sprintf("main's V%d", first)
+	if last > first {
+		names = fmt.Sprintf("main's V%d-V%d", first, last)
+	}
+	sayCameIn(dir, names, "", from, refs)
+	return nil
+}
+
+// filesChanged lists what changed between versions from and to, the way `v2 log` does: the text
+// files, then the media added, changed or removed. from is "" when to is the folder's first version.
+func filesChanged(dir, from, to string) []string {
+	lines, err := recipeChanges(dir, to, from)
+	if err != nil {
+		return nil
+	}
+	was := map[string]asset{}
+	if from != "" {
+		if was, err = assetsAt(dir, from); err != nil {
+			return lines
+		}
+	}
+	now, err := assetsAt(dir, to)
+	if err != nil {
+		return lines
+	}
+	return firstTen(append(lines, assetChanges(was, now)...))
+}
+
+// refsOf names the versions, fetched under into, by their full refs, oldest first.
+func refsOf(versions []siteVersion, into string) []string {
+	refs := make([]string, 0, len(versions))
+	for _, v := range versions {
+		refs = append(refs, into+v.tag())
+	}
+	return refs
+}
+
+// sharedRef names the version this folder and v2.video both have under refs, or "" when they share
+// none: then everything coming in is new.
+func sharedRef(refs string, shared int) string {
+	if shared == 0 {
+		return ""
+	}
+	return refs + tagOf(shared)
 }
 
 // fetchedAs names version n's commit during a sync of the versions under refs, of a folder whose
