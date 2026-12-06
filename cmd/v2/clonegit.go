@@ -246,7 +246,7 @@ func refusedTree(dir, rev string) (string, error) {
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
 		if strings.EqualFold(top, ".v2") && !slices.Contains(v2Records, e.path) && !macFile {
-			return fmt.Sprintf("%s is inside .v2, where only v2's own records belong", e.path), nil
+			return e.path + " is inside .v2, where only v2's own records belong", nil
 		}
 		if e.mode != "120000" {
 			continue
@@ -273,7 +273,7 @@ func refusedLink(p, target string) string {
 	}
 	outside := fmt.Sprintf("the symlink %s points outside the project", p)
 	leading := true
-	for _, name := range strings.Split(target, "/") {
+	for name := range strings.SplitSeq(target, "/") {
 		switch name {
 		case "", ".":
 		case "..":

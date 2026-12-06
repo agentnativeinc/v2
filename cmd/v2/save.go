@@ -123,33 +123,8 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, "add", "-A"); err != nil {
 		return "", err
 	}
-	nested, err := nestedRepos(dir)
-	if err != nil {
+	if err := checkStaged(dir); err != nil {
 		return "", err
-	}
-	if len(nested) > 0 {
-		_, _ = gitx.Run(dir, "reset", "-q")
-		return "", fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
-	}
-	dropped, err := untrackV2(dir)
-	if err != nil {
-		return "", err
-	}
-	if len(dropped) > 0 {
-		fmt.Fprintf(os.Stderr, "warning: these aren't saved any more, because a folder can't be cloned with anything but v2's own records in .v2:\n  %s\nThey stay in your folder.\n", strings.Join(firstTen(dropped), "\n  "))
-	}
-	// Nothing is saved that a clone couldn't bring back: the same rule clone, sync and switch read.
-	staged, err := gitx.Run(dir, "write-tree")
-	if err != nil {
-		return "", err
-	}
-	why, err := refusedTree(dir, strings.TrimSpace(staged))
-	if err != nil {
-		return "", err
-	}
-	if why != "" {
-		_, _ = gitx.Run(dir, "reset", "-q")
-		return "", fmt.Errorf("nothing saved: %s; v2 couldn't bring it back into a folder, so change it and save again", why)
 	}
 	status, err := gitx.Run(dir, "status", "--porcelain")
 	if err != nil {
@@ -355,6 +330,41 @@ func storeMedia(dir string, files []walk.File) (map[string]asset, error) {
 		assets[f.Path] = asset{f.Sha256, f.Size, source}
 	}
 	return assets, nil
+}
+
+// checkStaged holds the staged files to the same rule clone, sync and switch read, so nothing is
+// saved that a clone couldn't bring back, and refuses a folder git would save as a pointer to another
+// repository. What an older v2 tracked inside .v2 is dropped instead of refused: the file stays in
+// the folder, and the next save makes a version that comes back.
+func checkStaged(dir string) error {
+	nested, err := nestedRepos(dir)
+	if err != nil {
+		return err
+	}
+	if len(nested) > 0 {
+		_, _ = gitx.Run(dir, "reset", "-q")
+		return fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
+	}
+	dropped, err := untrackV2(dir)
+	if err != nil {
+		return err
+	}
+	if len(dropped) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: these aren't saved any more, because a folder can't be cloned with anything but v2's own records in .v2:\n  %s\nThey stay in your folder.\n", strings.Join(firstTen(dropped), "\n  "))
+	}
+	staged, err := gitx.Run(dir, "write-tree")
+	if err != nil {
+		return err
+	}
+	why, err := refusedTree(dir, strings.TrimSpace(staged))
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		_, _ = gitx.Run(dir, "reset", "-q")
+		return fmt.Errorf("nothing saved: %s; v2 couldn't bring it back into a folder, so change it and save again", why)
+	}
+	return nil
 }
 
 // nestedRepos lists staged folders that are git repositories of their own:

@@ -949,8 +949,8 @@ func TestCloneWorksWhenOnlyOldHistoryHasARefusedPath(t *testing.T) {
 	site, alice := cloneSite(t)
 	owner, _, _ := pushedProject(t, alice)
 	versions := site.pushes[len(site.pushes)-1]["versions"].([]any)
-	v1, v2nd := versions[0].(map[string]any), versions[1].(map[string]any)
-	forgeOlder(t, site, owner, v1, []map[string]any{v2nd}, ".v2/notes.md", "100644")
+	v1, newest := versions[0].(map[string]any), versions[1].(map[string]any)
+	forgeOlder(t, site, owner, v1, []map[string]any{newest}, ".v2/notes.md", "100644")
 	site.project = siteProject(t, site, true)
 
 	where := t.TempDir()
@@ -1021,7 +1021,7 @@ func longestName(t *testing.T, dir string) string {
 // tagOfVersion is the version tag dir holds commit as, like "v1".
 func tagOfVersion(t *testing.T, dir, commit string) string {
 	t.Helper()
-	for _, line := range strings.Split(git(t, dir, "tag", "--list", "--format=%(refname:short) %(objectname)"), "\n") {
+	for line := range strings.SplitSeq(git(t, dir, "tag", "--list", "--format=%(refname:short) %(objectname)"), "\n") {
 		if tag, object, ok := strings.Cut(strings.TrimSpace(line), " "); ok && object == commit {
 			return tag
 		}

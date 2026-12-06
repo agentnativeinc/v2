@@ -82,15 +82,18 @@ func TestOwnerSyncsWithAMergedVersion(t *testing.T) {
 		return
 	}
 	// A release binary reads the folder, and clones the video with the merged version.
-	withoutAgents := func(files map[string]string) map[string]string {
+	// Its restore writes AGENTS.md and its own block of .gitignore, which lists what that release
+	// stored outside git: both are the release's own, not what v3 holds.
+	theirsNotV3s := func(files map[string]string) map[string]string {
 		files = maps.Clone(files)
 		delete(files, "AGENTS.md")
+		delete(files, ".gitignore")
 		return files
 	}
 	if out, code := runBin(t, old, owner, env, "restore", "v3"); code != 0 {
 		t.Fatalf("release restore v3: exit %d: %s", code, out)
 	}
-	sameFiles(t, "the release's restore of v3", withoutAgents(snapshot(t, owner)), withoutAgents(v3))
+	sameFiles(t, "the release's restore of v3", theirsNotV3s(snapshot(t, owner)), theirsNotV3s(v3))
 	clone := filepath.Join(t.TempDir(), "demo")
 	if out, code := runBin(t, old, filepath.Dir(clone), env, "clone", "alice/demo", clone); code != 0 {
 		t.Fatalf("release clone: exit %d: %s", code, out)
