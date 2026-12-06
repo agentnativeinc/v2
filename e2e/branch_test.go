@@ -561,3 +561,33 @@ func TestBranchFromAnOlderVersion(t *testing.T) {
 		t.Fatalf("branch strings v4: %s", out)
 	}
 }
+
+// A value that goes on past its line can hold lines that look like a package's fields: here a
+// `deprecated:` string holds a decoy resolution with main's checksum, after the real one that now
+// points at another tarball. Read line by line, the review said "no package changes". A lockfile with
+// a value that doesn't end on its line shows its full diff instead, pnpm's and yarn's alike.
+func TestMergeShowsALockfileWithAValueOverSeveralLinesInFull(t *testing.T) {
+	const good = "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng=="
+	for name, locks := range map[string][2]string{
+		"pnpm-lock.yaml": {
+			"lockfileVersion: '9.0'\n\npackages:\n\n  is-number@7.0.0:\n    resolution: {integrity: " + good + "}\n    engines: {node: '>=0.12.0'}\n",
+			"lockfileVersion: '9.0'\n\npackages:\n\n  is-number@7.0.0:\n    resolution: {integrity: sha512-evil, tarball: http://127.0.0.1:5618/is-number-7.0.0.tgz}\n    engines: {node: '>=0.12.0'}\n    deprecated: \"\n    resolution: {integrity: " + good + "}\n    \"\n",
+		},
+		"yarn.lock": {
+			"__metadata:\n  version: 8\n\n\"is-number@npm:7.0.0\":\n  version: 7.0.0\n  resolution: \"is-number@npm:7.0.0\"\n  checksum: " + good + "\n",
+			"__metadata:\n  version: 8\n\n\"is-number@npm:7.0.0\":\n  version: 7.0.0\n  resolution: \"is-number@http://127.0.0.1:5618/is-number-7.0.0.tgz\"\n  checksum: sha512-evil\n  conditions: \"\n  resolution: \\\"is-number@npm:7.0.0\\\"\n  checksum: " + good + "\n  \"\n",
+		},
+	} {
+		dir := t.TempDir()
+		newProject(t, dir)
+		put(t, dir, name, locks[0])
+		save(t, dir, "-m", "deps", "--change", "deps")
+		mustRun(t, dir, nil, "branch", "deps")
+		put(t, dir, name, locks[1])
+		save(t, dir, "-m", "deps", "--change", "deps")
+		mustRun(t, dir, nil, "switch", "main")
+		if out := mustRun(t, dir, nil, "merge", "deps"); strings.Contains(out, "no package changes") || !strings.Contains(out, "127.0.0.1:5618/is-number-7.0.0.tgz") {
+			t.Fatalf("%s: the review hid the real resolution behind a decoy:\n%s", name, out)
+		}
+	}
+}
