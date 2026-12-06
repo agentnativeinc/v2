@@ -707,3 +707,114 @@ func TestMergeReadsOrShowsEveryPnpmPackageLine(t *testing.T) {
 		}
 	}
 }
+
+// An older v2 knows nothing about branches, so in a folder on one its save would tag the branch's
+// work as main's next version, and its restore would put main's files on the branch and save that as
+// main's next version too. Both are refused, offline and signed out, however the old binary is
+// started, and neither main nor the branch gains a version. On main, and in a folder that never had a
+// branch, the old binary works as before.
+func TestOldBinaryCantSaveOrRestoreOnABranch(t *testing.T) {
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		t.Skip("set V2_OLD_BIN to a release binary")
+	}
+	oldRefused := func(dir string, args ...string) {
+		t.Helper()
+		refs := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/", "refs/heads/")
+		out, code := runBin(t, old, dir, gitIdentity, args...)
+		if code == 0 {
+			t.Fatalf("old %v: want a refusal, got exit 0: %s", args, out)
+		}
+		if !strings.Contains(out, "nothing saved") || !strings.Contains(out, "too old") {
+			t.Fatalf("old %v: output should say nothing was saved and v2 is too old:\n%s", args, out)
+		}
+		if after := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/", "refs/heads/"); after != refs {
+			t.Fatalf("old %v moved the versions from %q to %q", args, refs, after)
+		}
+	}
+	oldWorks := func(dir string, args ...string) string {
+		t.Helper()
+		out, code := runBin(t, old, dir, gitIdentity, args...)
+		if code != 0 {
+			t.Fatalf("old %v: exit %d: %s", args, code, out)
+		}
+		return out
+	}
+	oldSave := []string{"save", "-m", "old one", "--prompt", "make it", "--change", "whole video"}
+
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "main one")
+	save(t, dir, "-m", "main one", "--change", "first")
+	mustRun(t, dir, nil, "branch", "new-intro")
+	put(t, dir, "src/edit.txt", "branch one")
+	save(t, dir, "-m", "branch one", "--change", "intro")
+
+	// On the branch: a save of the folder's own changes, and a restore of one of main's versions.
+	put(t, dir, "src/edit.txt", "branch two, unsaved")
+	oldRefused(dir, oldSave...)
+	mustRun(t, dir, nil, "save", "-m", "branch two", "--prompt", "more", "--change", "more intro")
+	oldRefused(dir, "restore", "v1")
+
+	// The new v2 still saves on the branch, and the branch's versions are its own.
+	put(t, dir, "src/edit.txt", "branch three")
+	save(t, dir, "-m", "branch three", "--change", "outro")
+	if out := mustRun(t, dir, nil, "branch"); out != "  main (v1)\n* new-intro (v3)\n" {
+		t.Fatalf("branch list after the old binary's tries:\n%s", out)
+	}
+
+	// On main, nothing changed for the old binary: it saves and restores as it always did.
+	mustRun(t, dir, nil, "switch", "main")
+	if log := oldWorks(dir, "log"); !strings.Contains(log, "main one") || strings.Contains(log, "branch one") {
+		t.Fatalf("old log on main:\n%s", log)
+	}
+	put(t, dir, "src/edit.txt", "main two by the old v2")
+	if out := oldWorks(dir, oldSave...); !strings.Contains(out, "saved v2") {
+		t.Fatalf("old save on main: %s", out)
+	}
+	if out := oldWorks(dir, "restore", "v1"); !strings.Contains(out, "saved as v3") {
+		t.Fatalf("old restore on main: %s", out)
+	}
+
+	// A folder that never had a branch is untouched: the old binary saves and restores there too.
+	plain := t.TempDir()
+	newProject(t, plain)
+	put(t, plain, "src/edit.txt", "one")
+	save(t, plain, "-m", "one", "--change", "first")
+	put(t, plain, "src/edit.txt", "two")
+	if out := oldWorks(plain, oldSave...); !strings.Contains(out, "saved v2") {
+		t.Fatalf("old save in a folder with no branches: %s", out)
+	}
+	if out := oldWorks(plain, "restore", "v1"); !strings.Contains(out, "saved as v3") {
+		t.Fatalf("old restore in a folder with no branches: %s", out)
+	}
+}
+
+// What keeps an older v2 off a branch is the folder's own git hook, so a branch command refuses while
+// git is set to run hooks from somewhere else, or while a pre-commit hook v2 didn't write is in the
+// way: a branch nothing guards is a branch an older v2 can take into main.
+func TestBranchRefusesWithoutItsOwnGitHook(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	put(t, dir, "src/edit.txt", "one")
+	save(t, dir, "-m", "main one", "--change", "first")
+	hook := filepath.Join(dir, ".git/hooks/pre-commit")
+
+	put(t, dir, ".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
+	refused(t, dir, []string{"branch", "new-intro"}, "pre-commit", "Move it somewhere else")
+	must(t, os.Remove(hook))
+
+	git(t, dir, "config", "core.hooksPath", "../somewhere-else")
+	refused(t, dir, []string{"branch", "new-intro"}, "core.hooksPath", "Unset that setting")
+	if exists(hook) {
+		t.Fatal("a refused branch wrote the hook anyway")
+	}
+	git(t, dir, "config", "--unset", "core.hooksPath")
+
+	mustRun(t, dir, nil, "branch", "new-intro")
+	fi, err := os.Stat(hook)
+	must(t, err)
+	if fi.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("git skips a hook it can't run, and v2 wrote %v", fi.Mode())
+	}
+}
