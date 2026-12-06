@@ -643,3 +643,30 @@ func TestSwitchBackAfterAStoppedSwitch(t *testing.T) {
 	}
 	refused(t, dir, []string{"switch", "new-intro"}, "nothing switched: `v2 switch main` was stopped before it finished, so the files are partly moved; run `v2 switch main` again to finish it")
 }
+
+// A restore stopped after the files moved and before its version was saved finishes on a rerun,
+// wherever the save stopped.
+func TestStoppedRestoreFinishesItsSave(t *testing.T) {
+	for _, at := range []string{"add -A", "commit -q", "update-ref refs/tags/v3"} {
+		dir := t.TempDir()
+		newProject(t, dir)
+		put(t, dir, "src/edit.txt", "one")
+		writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<12)
+		save(t, dir, "-m", "one", "--change", "c")
+		put(t, dir, "src/edit.txt", "two")
+		put(t, dir, "src/new.txt", "two only")
+		writeRandom(t, filepath.Join(dir, "assets/a.mov"), 1<<12)
+		save(t, dir, "-m", "two", "--change", "c")
+		if _, code := v2(t, dir, stopAt(t, gitIdentity, at, false), "restore", "v1"); code == 0 {
+			t.Fatalf("%s: the restore wasn't stopped", at)
+		}
+		if out, code := v2(t, dir, gitIdentity, "restore", "v1"); code != 0 || !strings.Contains(out, "restored v1 (saved as v3)") {
+			t.Fatalf("stopped at %s, restore v1 again: exit %d: %s", at, code, out)
+		}
+		mediaIs(t, dir, "v1")
+		clean(t, dir)
+		if tags := git(t, dir, "tag", "--list"); tags != "v1\nv2\nv3\n" {
+			t.Fatalf("stopped at %s: tags %q", at, tags)
+		}
+	}
+}
