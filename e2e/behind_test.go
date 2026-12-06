@@ -391,7 +391,7 @@ func TestOwnerSyncStoppedIsUndone(t *testing.T) {
 	if out, code := v2(t, owner, env, "restore", "v1"); code != 1 || !strings.Contains(out, "`v2 sync` was stopped before it finished") {
 		t.Fatalf("restore after a stop: exit %d: %s", code, out)
 	}
-	if out, code := v2(t, owner, env, "save", "-m", "x", "--prompt", "x", "--change", "x"); code != 1 || !strings.Contains(out, "Run `v2 sync`") {
+	if out, code := v2(t, owner, env, "save", "-m", "x", "--prompt", "x", "--change", "x"); code != 1 || !strings.Contains(out, "`v2 sync` was stopped before it finished; run `v2 sync` again to finish it") {
 		t.Fatalf("save after a stop: exit %d: %s", code, out)
 	}
 	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3 from v2.video. Your changes and theirs are both in the files now.") {
