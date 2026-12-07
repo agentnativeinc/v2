@@ -40,10 +40,19 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseMain(dir, "saved"); err != nil {
+		return "", err
+	}
 	if in.message == "" || len(in.changes) == 0 {
 		return "", errors.New(`save needs -m "<one-line title>" and at least one --change "<when> <what changed>", e.g. --change "0:04-0:09 new b-roll"`)
 	}
 	if err := checkResolves(dir, in.resolves); err != nil {
+		return "", err
+	}
+	if err := refuseStopped(dir); err != nil {
+		return "", err
+	}
+	if _, err := refuseBehind(dir, "saved", "save", true); err != nil {
 		return "", err
 	}
 	return saveVersion(dir, in)
@@ -101,6 +110,9 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := refuseUnfinished(dir, filepath.ToSlash(render), assets); err != nil {
+		return "", err
+	}
 	if err := writeJSON(filepath.Join(dir, assetsFile), assets); err != nil {
 		return "", err
 	}
@@ -111,19 +123,14 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, "add", "-A"); err != nil {
 		return "", err
 	}
-	nested, err := nestedRepos(dir)
-	if err != nil {
+	if err := checkStaged(dir); err != nil {
 		return "", err
-	}
-	if len(nested) > 0 {
-		_, _ = gitx.Run(dir, "reset", "-q")
-		return "", fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
 	}
 	status, err := gitx.Run(dir, "status", "--porcelain")
 	if err != nil {
 		return "", err
 	}
-	if status == "" && !in.replay {
+	if status == "" && !in.replay && !unversioned(dir) {
 		return "", nothingChanged(dir, in, cfg, assets)
 	}
 
@@ -135,10 +142,14 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if assemble == "" && render != "" && !in.replay {
 		fmt.Fprintf(os.Stderr, "warning: no assembly command recorded; set \"assemble\" in %s or pass --assemble\n", configFile)
 	}
+	prompts, err := carriedPrompts(dir)
+	if err != nil {
+		return "", err
+	}
 	info := commitInfo{
 		Version:  version,
 		Message:  in.message,
-		Prompts:  in.prompts,
+		Prompts:  append(prompts, in.prompts...),
 		Model:    in.model,
 		Changes:  in.changes,
 		Assemble: assemble,
@@ -152,25 +163,77 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, "add", commitFile); err != nil {
 		return "", err
 	}
-	commit := append(fallbackIdentity(dir), "commit", "-q", "-m", version+": "+in.message, "-m", describe(in.changes))
-	if _, err := gitx.Run(dir, commit...); err != nil {
+	if _, err := gitx.Run(dir, saveCommit(dir, version, in)...); err != nil {
 		return "", err
 	}
-	if _, err := gitx.Run(dir, "tag", version); err != nil {
+	if _, err := gitx.Run(dir, "update-ref", versionRefs(dir)+version, "HEAD", ""); err != nil {
+		return "", err
+	}
+	if err := dropCarry(dir); err != nil {
 		return "", err
 	}
 	if err := settleComments(dir, version, in.resolves); err != nil {
 		return "", fmt.Errorf("saved %s, but the comments weren't updated: %w", version, err)
 	}
-	fmt.Printf("saved %s (%d files, %d binaries)\n", version, len(files), len(assets))
+	fmt.Printf("saved %s (%d files, %d binaries)\n", versionName(currentBranch(dir), version), len(files), len(assets))
 	tellToPush(dir)
 	return version, nil
 }
 
-// tellToPush says to push when the project has a link. An agent in a new session knows of the link
+// saveCommit is the git command that commits version. A save stopped after its commit and before its
+// tag left that commit on HEAD with no number; this one takes its place, so no version is saved on
+// top of a commit that isn't one.
+func saveCommit(dir, version string, in saveInput) []string {
+	commit := append(fallbackIdentity(dir), "commit", "-q", "-m", version+": "+in.message, "-m", describe(in.changes))
+	if stoppedSave(dir, version) {
+		return append(commit, "--amend")
+	}
+	return commit
+}
+
+// stoppedSave says whether HEAD is the commit of a save of version that was stopped before its tag:
+// its record names version, and its one parent is the newest version.
+func stoppedSave(dir, version string) bool {
+	refs := versionRefs(dir)
+	n, err := newestOn(dir, refs)
+	if err != nil || n == 0 {
+		return false
+	}
+	line, err := gitx.Run(dir, "rev-list", "--parents", "-n", "1", "HEAD")
+	parents := strings.Fields(line)
+	info, infoErr := commitAt(dir, "HEAD")
+	return err == nil && infoErr == nil && info.Version == version && len(parents) == 2 && sameCommit(dir, refs, n, parents[1])
+}
+
+// unversioned says whether HEAD isn't the newest version of the branch the folder is on: a merge a
+// sync committed with nothing to render. Push sends only versions, so a save makes it one.
+func unversioned(dir string) bool {
+	refs := versionRefs(dir)
+	n, err := newestOn(dir, refs)
+	if err != nil || n == 0 {
+		return false
+	}
+	_, err = gitx.Run(dir, "diff", "--quiet", refs+tagOf(n), "HEAD")
+	return err != nil
+}
+
+// refuseMain refuses, in a collaborator's folder on main, a command that would add to main or leave
+// work there only a save on main could keep: only the video's owner adds to main, by merging branches.
+// done finishes its message ("saved").
+func refuseMain(dir, done string) error {
+	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
+		return fmt.Errorf("nothing %s: %s; `v2 propose` on it asks the owner to merge it", done, ownersMain)
+	}
+	return nil
+}
+
+// ownersMain is the rule refuseMain keeps, and what a collaborator does instead.
+const ownersMain = "on this video only its owner adds to main, by merging branches. Make a branch for your work with `v2 branch <name>` (unsaved changes come along) and save there"
+
+// tellToPush says to push when the project has a link and the folder is on main. An agent in a new session knows of the link
 // only from this line, and treated softer wording as something to offer the user.
 func tellToPush(dir string) {
-	if gitx.Config(dir, "v2.video") != "" {
+	if gitx.Config(dir, "v2.video") != "" && currentBranch(dir) == "main" {
 		fmt.Println("this project has a link on v2.video, which the user asked for earlier: run `v2 push` now so it shows this version, don't ask first")
 	}
 }
@@ -206,7 +269,7 @@ func nothingChanged(dir string, in saveInput, cfg config, assets map[string]asse
 // one is already on the site. A flag the config already holds can't be fixed by setting it: the
 // agent must drop it instead.
 func refuseUnrecorded(dir, last, render, assemble string, cfg config) error {
-	info, err := commitAt(dir, last)
+	info, err := commitAt(dir, versionRefs(dir)+last)
 	if err != nil {
 		return err
 	}
@@ -267,6 +330,41 @@ func storeMedia(dir string, files []walk.File) (map[string]asset, error) {
 		assets[f.Path] = asset{f.Sha256, f.Size, source}
 	}
 	return assets, nil
+}
+
+// checkStaged holds the staged files to the same rule clone, sync and switch read, so nothing is
+// saved that a clone couldn't bring back, and refuses a folder git would save as a pointer to another
+// repository. What an older v2 tracked inside .v2 is dropped instead of refused: the file stays in
+// the folder, and the next save makes a version that comes back.
+func checkStaged(dir string) error {
+	nested, err := nestedRepos(dir)
+	if err != nil {
+		return err
+	}
+	if len(nested) > 0 {
+		_, _ = gitx.Run(dir, "reset", "-q")
+		return fmt.Errorf("nothing saved: %s has its own git repository (a starter ran git init there), so its files wouldn't be saved; delete %s/.git and save again", nested[0], nested[0])
+	}
+	dropped, err := untrackV2(dir)
+	if err != nil {
+		return err
+	}
+	if len(dropped) > 0 {
+		fmt.Fprintf(os.Stderr, "warning: these aren't saved any more, because a folder can't be cloned with anything but v2's own records in .v2:\n  %s\nThey stay in your folder.\n", strings.Join(firstTen(dropped), "\n  "))
+	}
+	staged, err := gitx.Run(dir, "write-tree")
+	if err != nil {
+		return err
+	}
+	why, err := refusedTree(dir, strings.TrimSpace(staged))
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		_, _ = gitx.Run(dir, "reset", "-q")
+		return fmt.Errorf("nothing saved: %s; v2 couldn't bring it back into a folder, so change it and save again", why)
+	}
+	return nil
 }
 
 // nestedRepos lists staged folders that are git repositories of their own:

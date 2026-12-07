@@ -4,7 +4,7 @@ package main
 // keyed by sha256.
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -19,10 +19,24 @@ import (
 
 var heading = regexp.MustCompile(`(?m)^#\s+(.+)$`)
 
-func runPush(dir string) error {
+// runPush uploads every saved version of the branch the folder is on, then files the video in the
+// folder called *folder when it isn't nil.
+func runPush(dir string, folder *string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
+	}
+	branch := currentBranch(dir)
+	if err := refuseMain(dir, "pushed"); err != nil {
+		return err
+	}
+	head, err := refuseBehind(dir, "pushed", "push", false)
+	if err != nil {
+		return err
+	}
+	videoID := gitx.Config(dir, "v2.video")
+	if branch != "main" && videoID == "" {
+		return fmt.Errorf("nothing pushed: %s goes on the video's page, and main isn't on v2.video yet. Run `v2 switch main` and `v2 push`, then switch back and push %s", branch, branch)
 	}
 	l, err := readLogin()
 	if err != nil {
@@ -33,7 +47,7 @@ func runPush(dir string) error {
 		return err
 	}
 	if len(versions) == 0 {
-		return errors.New("nothing to push; save a version first")
+		return fmt.Errorf("nothing to push; save a version on %s first", branch)
 	}
 	tmp, err := os.MkdirTemp("", "v2push")
 	if err != nil {
@@ -46,26 +60,28 @@ func runPush(dir string) error {
 	}
 	gitDir = strings.TrimSpace(gitDir)
 
-	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}}
-	var payload []pushVersion
-	prev := ""
-	// Rebuilds every version's bundle and poster on each push; skip versions the site has if pushes get slow.
-	for _, v := range versions {
-		pv, err := b.version(v, prev)
-		if err != nil {
-			return err
-		}
-		payload = append(payload, pv)
-		prev = v
+	b := pushBuild{dir: dir, objects: objectsDir(dir), tmp: tmp, gitDir: gitDir, refs: versionRefs(dir), blobs: map[string]blobSource{}, code: map[string]pushFile{}, noCopy: map[string]bool{}, stored: map[int]string{}}
+	if branch != "main" {
+		b.branch = branch
 	}
-
-	videoID := gitx.Config(dir, "v2.video")
+	payload, fork, err := b.payload(head, versions)
+	if err != nil {
+		return err
+	}
 	forkOf := gitx.Config(dir, "v2.forkOf")
 	args, err := pushArgs(dir, l, payload, videoID, forkOf)
 	if err != nil {
 		return err
 	}
-	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf)
+	// A branch's files are counted as the video owner's, so storage calls name the video.
+	ownerFiles := ""
+	if b.branch != "" {
+		if err := b.addBranch(l, videoID, fork, payload, args); err != nil {
+			return err
+		}
+		ownerFiles = videoID
+	}
+	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf, ownerFiles)
 	if err != nil {
 		return err
 	}
@@ -77,31 +93,100 @@ func runPush(dir string) error {
 			return err
 		}
 	}
-	if err := uploadMissing(l, missing, b.blobs, gitDir); err != nil {
+	if err := uploadMissing(l, missing, b.blobs, gitDir, ownerFiles); err != nil {
 		return err
 	}
 
 	var out struct {
-		VideoID string    `json:"videoId"`
-		URL     string    `json:"url"`
-		Pushed  []float64 `json:"pushed"` // the site sends every number as a float: [1.0, 2.0]
+		VideoID string  `json:"videoId"`
+		URL     string  `json:"url"`
+		Pushed  []whole `json:"pushed"`
 	}
 	if err := l.call("mutation", "cli:push", args, &out); err != nil {
 		return err
 	}
-	// Kept in .git/config: never part of a version, so restoring one can't lose it.
-	if _, err := gitx.Run(dir, "config", "v2.video", out.VideoID); err != nil {
+	if err := rememberPush(dir, out.VideoID, branch); err != nil {
 		return err
 	}
 	if err := sendSiteResolves(dir, l, out.VideoID); err != nil {
 		return fmt.Errorf("pushed, but the fixed comments are still open on the site, the next push retries them: %w", err)
 	}
-	if len(out.Pushed) == 0 {
-		fmt.Printf("already up to date: %s\n", l.Site+out.URL)
+	sayPushed(l.Site+out.URL, out.Pushed, branch)
+	if folder == nil {
 		return nil
 	}
-	fmt.Printf("pushed v%g-v%g: %s\n", out.Pushed[0], out.Pushed[len(out.Pushed)-1], l.Site+out.URL)
+	if err := moveToFolder(l, out.VideoID, folder); err != nil {
+		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
+	}
 	return nil
+}
+
+// payload builds every version to push, and returns it with the main version a branch started from.
+// head is the branch's newest version on v2.video, if the site answered.
+func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int, error) {
+	fork := 0
+	prev := ""
+	if b.branch != "" {
+		// A branch's first version builds on main's version it started from.
+		fork, _ = strconv.Atoi(branchConfig(b.dir, b.branch, "fork"))
+		prev = "refs/tags/" + tagOf(fork)
+	}
+	if err := b.findStored(head, versions); err != nil {
+		return nil, 0, err
+	}
+	var payload []pushVersion
+	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
+	for _, v := range versions {
+		pv, err := b.version(v, prev)
+		if err != nil {
+			return nil, 0, err
+		}
+		payload = append(payload, pv)
+		prev = b.refs + v
+	}
+	return payload, fork, nil
+}
+
+// addBranch names the branch and the main version it started from in args, and adds to the newest
+// version the merge it makes on main.
+func (b pushBuild) addBranch(l login, videoID string, fork int, payload []pushVersion, args map[string]any) error {
+	head, _, err := askHead(context.Background(), l, videoID, "main")
+	if err != nil {
+		return err
+	}
+	// A branch on v2.video builds on main's version there that it started from, so that version has to
+	// be on the site, and only the video's owner sends main's versions.
+	if fork > int(head.N) {
+		return fmt.Errorf("nothing pushed: %s starts from main's V%d, which isn't on v2.video yet. Run `v2 switch main` and `v2 push` to send it, then switch back and push %s again", b.branch, fork, b.branch)
+	}
+	if err := b.addReady(head, fork, payload); err != nil {
+		return err
+	}
+	args["branch"] = map[string]any{"name": b.branch, "fork": fork}
+	return nil
+}
+
+// rememberPush keeps the video's id, and that branch is on it, in .git/config: never part of a
+// version, so restoring one can't lose it.
+func rememberPush(dir, videoID, branch string) error {
+	if _, err := gitx.Run(dir, "config", "v2.video", videoID); err != nil || branch == "main" {
+		return err
+	}
+	_, err := gitx.Run(dir, "config", "branch."+branch+".v2video", "true")
+	return err
+}
+
+// sayPushed names the versions the site took, of branch.
+func sayPushed(link string, pushed []whole, branch string) {
+	if len(pushed) == 0 {
+		fmt.Printf("already up to date: %s\n", link)
+		return
+	}
+	first, last := tagOf(int(pushed[0])), tagOf(int(pushed[len(pushed)-1]))
+	if first != last {
+		first += "-" + last
+	}
+	fmt.Printf("pushed %s: %s\n", versionName(branch, first), link)
 }
 
 // pushArgs is cli:push's arguments: the project it updates, or the title of a new one and the
@@ -124,8 +209,8 @@ func pushArgs(dir string, l login, payload []pushVersion, videoID, forkOf string
 }
 
 // missingBlobs returns the hashes the site doesn't have, after sharing a fork's blobs from the
-// project forkOf when share is set.
-func missingBlobs(l login, hashes []string, share bool, forkOf string) ([]string, error) {
+// project forkOf when share is set. With ownerFiles, it asks about the files of that video's owner.
+func missingBlobs(l login, hashes []string, share bool, forkOf, ownerFiles string) ([]string, error) {
 	if share {
 		for batch := range slices.Chunk(hashes, blobBatch) {
 			if err := l.call("mutation", "cli:shareBlobs", l.authed(map[string]any{"from": forkOf, "hashes": batch}), nil); err != nil {
@@ -136,7 +221,7 @@ func missingBlobs(l login, hashes []string, share bool, forkOf string) ([]string
 	var missing []string
 	for batch := range slices.Chunk(hashes, blobBatch) {
 		var some []string
-		if err := l.call("query", "cli:missingBlobs", l.authed(map[string]any{"hashes": batch}), &some); err != nil {
+		if err := l.call("query", "cli:missingBlobs", fileArgs(l, ownerFiles, map[string]any{"hashes": batch}), &some); err != nil {
 			return nil, err
 		}
 		missing = append(missing, some...)

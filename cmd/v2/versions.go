@@ -20,15 +20,31 @@ func tagOf(n int) string {
 	return "v" + strconv.Itoa(n)
 }
 
-// listVersions returns v1, v2, ... in number order (git sorts v10 before v2).
+// listVersions returns the versions of the branch the folder is on, v1, v2, ... in number order (git
+// sorts v10 before v2).
 func listVersions(dir string) ([]string, error) {
-	out, err := gitx.Run(dir, "tag", "--list", "v*")
+	return versionsUnder(dir, versionRefs(dir))
+}
+
+// versionsUnder is the versions under refs, like listVersions.
+func versionsUnder(dir, refs string) ([]string, error) {
+	numbers, err := numbersUnder(dir, refs)
+	versions := make([]string, 0, len(numbers))
+	for _, n := range numbers {
+		versions = append(versions, tagOf(n))
+	}
+	return versions, err
+}
+
+// numbersUnder is the numbers of the vN refs under prefix, in order.
+func numbersUnder(dir, prefix string) ([]int, error) {
+	out, err := gitx.Run(dir, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil {
 		return nil, err
 	}
 	var numbers []int
-	for tag := range strings.FieldsSeq(out) {
-		if m := versionTag.FindStringSubmatch(tag); m != nil {
+	for ref := range strings.FieldsSeq(out) {
+		if m := versionTag.FindStringSubmatch(strings.TrimPrefix(ref, prefix)); m != nil {
 			// A number too big for int (a tag no save would ever make) is skipped, not read as 0:
 			// a fake v0 would make every later command that opens it fail on a tag that doesn't exist.
 			if n, err := strconv.Atoi(m[1]); err == nil {
@@ -37,11 +53,7 @@ func listVersions(dir string) ([]string, error) {
 		}
 	}
 	slices.Sort(numbers)
-	var versions []string
-	for _, n := range numbers {
-		versions = append(versions, tagOf(n))
-	}
-	return versions, nil
+	return numbers, nil
 }
 
 func nextVersion(dir string) (string, error) {

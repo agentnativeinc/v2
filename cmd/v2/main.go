@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"strings"
 
 	"github.com/agentnativeinc/v2/internal/media"
 	"github.com/agentnativeinc/v2/internal/platform"
@@ -49,18 +51,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 				return runInit(".")
 			},
 		},
-		&cobra.Command{
-			Use:   "clone <address> [dir]",
-			Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
-			Args:  cobra.RangeArgs(1, 2),
-			RunE: func(_ *cobra.Command, args []string) error {
-				dir := ""
-				if len(args) == 2 {
-					dir = args[1]
-				}
-				return runClone(args[0], dir)
-			},
-		},
+		cloneCmd(),
 		importCmd(),
 		saveCmd(),
 		diffCmd(),
@@ -88,17 +79,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runLogout() },
 		},
-		&cobra.Command{
-			Use:   "push",
-			Short: "Upload every saved version to v2.video (private) and print its link",
-			Args:  cobra.NoArgs,
-			RunE: func(*cobra.Command, []string) error {
-				if err := media.Need(); err != nil {
-					return err
-				}
-				return runPush(".")
-			},
-		},
+		pushCmd(),
 		&cobra.Command{
 			Use:   "publish",
 			Short: "Make this project public on v2.video, so anyone with its link can watch it",
@@ -107,16 +88,44 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 		},
 		&cobra.Command{
 			Use:   "unpublish",
-			Short: "Make this project private again: only you can watch it",
+			Short: "Make this project private again: only you and the people you added can watch it",
 			Args:  cobra.NoArgs,
 			RunE:  func(*cobra.Command, []string) error { return runVisibility(".", "private") },
 		},
+		peopleCmd(),
+		&cobra.Command{
+			Use:   "review [vN]",
+			Short: "Let clients watch a pushed version (the latest if none is given)",
+			Args:  cobra.MaximumNArgs(1),
+			RunE:  func(_ *cobra.Command, args []string) error { return runReview(".", args) },
+		},
+		foldersCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
-			Short: "Bring the folder back to version N exactly (saved as a new version)",
+			Short: "Bring the folder back to version N of the branch it is on exactly (saved as a new version)",
 			Args:  cobra.ExactArgs(1),
 			RunE:  func(_ *cobra.Command, args []string) error { return runRestore(".", args[0]) },
 		},
+		syncCmd(),
+		&cobra.Command{
+			Use:   "branch [name] [vN]",
+			Short: "List the branches; with a name, make that branch from main's newest version, or from main's vN, and move this folder onto it",
+			Args:  cobra.MaximumNArgs(2),
+			RunE:  func(_ *cobra.Command, args []string) error { return runBranch(".", args) },
+		},
+		&cobra.Command{
+			Use:   "switch <name>",
+			Short: "Move this folder to a branch's newest version, or to main",
+			Args:  cobra.ExactArgs(1),
+			RunE:  func(_ *cobra.Command, args []string) error { return runSwitch(".", args[0]) },
+		},
+		&cobra.Command{
+			Use:   "propose",
+			Short: "Ask the video's owner to merge the branch this folder is on into main",
+			Args:  cobra.NoArgs,
+			RunE:  func(*cobra.Command, []string) error { return runPropose(".") },
+		},
+		mergeCmd(),
 		&cobra.Command{
 			Use:   "update",
 			Short: "Replace this v2 with the latest release, checked against v2.video's signature",
@@ -131,6 +140,73 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 	}
 }
 
+func syncCmd() *cobra.Command {
+	var keep []string
+	var undo bool
+	c := &cobra.Command{
+		Use:   "sync",
+		Short: "Bring in what's newer on v2.video: main's newer versions, or on a branch its own and then main's",
+		Example: "  v2 sync --keep mine <file>...     sync, keeping your version of each media file both sides changed\n" +
+			"  v2 sync --keep theirs <file>...   sync, taking the other side's version of each of them\n" +
+			"  v2 sync --keep <file>...          in a sync under way, keep each file one side deleted and the other changed, as it is now",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(_ *cobra.Command, files []string) error {
+			if undo {
+				return undoSync(".")
+			}
+			if len(files) > 0 {
+				if len(keep) != 1 || (keep[0] != "mine" && keep[0] != "theirs") {
+					return errors.New("`v2 sync` takes files only after --keep mine or --keep theirs: `v2 sync --keep mine <file>` keeps your version of a media file both sides changed, `--keep theirs` takes the other side's")
+				}
+				return syncKeeping(".", keep[0], files)
+			}
+			if len(keep) > 0 {
+				return keepFiles(".", keep)
+			}
+			return runSync(".")
+		},
+	}
+	c.Flags().StringArrayVar(&keep, "keep", nil, "keep `<file>` (repeatable); see the three uses in the examples above")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
+	return c
+}
+
+func mergeCmd() *cobra.Command {
+	var yes bool
+	c := &cobra.Command{
+		Use:   "merge <name>",
+		Short: "On main, review a branch; with --yes after the user's yes, make the newest version the review showed main's next one",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runMerge(".", args[0], yes) },
+	}
+	c.Flags().BoolVar(&yes, "yes", false, "the user said yes to the review: merge what it showed, if nothing was pushed since")
+	return c
+}
+
+func peopleCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "people",
+		Short: "List the people added to this project on v2.video",
+		Args:  cobra.NoArgs,
+		RunE:  func(*cobra.Command, []string) error { return runPeople(".") },
+	}
+	var client bool
+	add := &cobra.Command{
+		Use:   "add <email>...",
+		Short: "Add these emails to this project: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
+		Args:  cobra.MinimumNArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
+	}
+	add.Flags().BoolVar(&client, "client", false, "add them as clients: people outside the team who watch and give feedback on versions sent for review")
+	c.AddCommand(add, &cobra.Command{
+		Use:   "remove <email>...",
+		Short: "Stop these emails from opening this project",
+		Args:  cobra.MinimumNArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleRemove(".", args) },
+	})
+	return c
+}
+
 func importCmd() *cobra.Command {
 	var as string
 	c := &cobra.Command{
@@ -140,6 +216,30 @@ func importCmd() *cobra.Command {
 		RunE:  func(_ *cobra.Command, args []string) error { return runImport(".", args, as) },
 	}
 	c.Flags().StringVar(&as, "as", "", "name to use inside assets/ (one file only)")
+	return c
+}
+
+func pushCmd() *cobra.Command {
+	var folder string
+	c := &cobra.Command{
+		Use:   "push",
+		Short: "Upload every saved version to v2.video (private) and print its link",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var to *string
+			if cmd.Flags().Changed("folder") {
+				if strings.TrimSpace(folder) == "" {
+					return errors.New("give the folder a name")
+				}
+				to = &folder
+			}
+			if err := media.Need(); err != nil {
+				return err
+			}
+			return runPush(".", to)
+		},
+	}
+	c.Flags().StringVar(&folder, "folder", "", "then put the video in your folder on v2.video with this name, making it if needed")
 	return c
 }
 
@@ -186,4 +286,19 @@ func diffCmd() *cobra.Command {
 	c.Flags().IntVar(&port, "port", 0, "port to serve on (default: any free one)")
 	c.Flags().BoolVar(&noOpen, "no-open", false, "print the address instead of opening the browser")
 	return c
+}
+
+func cloneCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "clone <address> [dir]",
+		Short: "Download a project from v2.video with all its versions (owner/slug or its link)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			dir := ""
+			if len(args) == 2 {
+				dir = args[1]
+			}
+			return runClone(args[0], dir)
+		},
+	}
 }

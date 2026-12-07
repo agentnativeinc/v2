@@ -221,16 +221,19 @@ func TestRestoreNeverWritesThroughALink(t *testing.T) {
 	newProject(t, dir)
 	pwned := filepath.Join(t.TempDir(), "PWNED")
 	evil := []byte("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfsmonitor = \"touch " + pwned + "; true\"\n")
-	must(t, os.Symlink("../.git", filepath.Join(dir, "src", "cache")))
 	put(t, dir, "src/a.txt", "a")
 	save(t, dir, "-m", "one", "--change", "one")
+	// Save refuses the link now, so only an older v2 could have left it: git commits it into v1 the same way.
+	must(t, os.Symlink("../.git", filepath.Join(dir, "src", "cache")))
+	refused(t, dir, []string{"save", "-m", "x", "--prompt", "p", "--change", "x"}, "the symlink src/cache points into .git or .v2")
 	h := storeObject(t, dir, evil)
 	put(t, dir, ".v2/assets.json", `{"src/cache/config":{"sha256":"`+h+`","size":1,"source":"derived"}}`)
 	retag(t, dir)
+	must(t, os.Remove(filepath.Join(dir, "src", "cache")))
 	put(t, dir, "src/a.txt", "b")
 	save(t, dir, "-m", "two", "--change", "two")
 
-	refused(t, dir, []string{"restore", "v1"}, "src/cache/config")
+	refused(t, dir, []string{"restore", "v1"}, "src/cache")
 	if strings.Contains(read(t, filepath.Join(dir, ".git/config")), "fsmonitor") || exists(pwned) {
 		t.Fatal("restore wrote into .git through a link")
 	}
