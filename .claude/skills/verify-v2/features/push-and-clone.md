@@ -29,7 +29,7 @@ Preconditions:
 - **Signed out.** Run `scripts/verify.sh run "$P" push`. Exit 1; output ``Error: not signed in; run `v2 login` first``.
 - **Login.** Start `scripts/verify.sh run "$P" login` in the background (it waits up to 10 minutes; `scripts/verify.sh stop` ends it). Poll `evidence/transcript.txt` until it has `approve code <CODE>`. Approve that code at the printed link while signed in as a test user. The background command then prints `Signed in as <name> (<email>)` and `exit 0`. `evidence/opened.txt` has the link the stub caught.
 - **Push.** Run `scripts/verify.sh run "$P" push`. Exit 0; output ends `pushed v1: <site>/<owner>/<project>` (several versions print as `pushed v1-v3: ...`). Run it again: exit 0, `already up to date: ...`.
-- **Clone back.** Run `scripts/verify.sh run "$V2_VERIFY_DIR/work" clone <owner>/<project> copy`. Exit 0; `cloned 1 version(s) into copy`. Then `scripts/verify.sh snap "$P" pushed`, `scripts/verify.sh snap "$V2_VERIFY_DIR/work/copy" cloned`, and `scripts/verify.sh same pushed cloned`: exit 0 proves the round trip. `cloned.txt` has tag `v1`.
+- **Clone back.** Run `scripts/verify.sh run "$V2_VERIFY_DIR/work" clone <owner>/<project> copy`. Exit 0; `cloned 1 version(s) into copy` (`cloned <N> version(s)` for a project with N versions). Then `scripts/verify.sh snap "$P" pushed`, `scripts/verify.sh snap "$V2_VERIFY_DIR/work/copy" cloned`, and `scripts/verify.sh same pushed cloned`: exit 0 proves the round trip. `cloned.txt` has tag `v1`.
 - **Logout.** Run `scripts/verify.sh run "$P" logout`. Exit 0 and it prints nothing; a following `push` is refused as signed out.
 
 ## Gotchas
