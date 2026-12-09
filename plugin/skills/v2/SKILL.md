@@ -45,7 +45,13 @@ When you finish what the user asked and the video changed: render it, run `v2 sa
 
 If it runs out of time, the version is still saved on this computer: say so and give the link again when the user is back.
 
-## 6. If something blocks v2
+## 6. Run each v2 command on its own
 
-- `v2 init` and `v2 save` write to the `.git` folder inside the project. If a sandbox blocks that, ask to run the command with permission. Never point git at a folder outside the project.
+Run every `v2` command as one command by itself: `v2 init`, then `v2 save ...`, then `v2 push`. Never join it to another command with `&&`, `;` or a pipe, and never put `cd`, an env var or a wrapper in front of it. Type it as `v2`, not as a full path, whenever `v2` is on the PATH. The user may have approved `v2 save` and `v2 push` once for good, and that approval only matches the command on its own.
+
+## 7. If something blocks v2
+
+- `v2 init` and `v2 save` write to the `.git` folder inside the project, and `v2 push` needs the network. A sandbox can block either one: the command fails with "Operation not permitted", "read-only", or a network error. When that happens you must run the same command again and ask the user for permission to run it outside the sandbox. A block is never a reason to skip v2 or to report "not saved": only the user's no is. Never point git at a folder outside the project.
+- If the user says no to a `v2` command, cancels it, or tells you to go on without it: don't ask again in this session, and still make the video.
+- Whenever you made or changed a video and it did not end up saved and pushed, for any reason (the user said no, a block, an error, no sign-in), the last line of your reply must say so in plain words. Never end as if the work were saved. Say what did not happen ("Not saved in v2" or "Saved on this computer, not pushed to v2.video"), and the fix: the exact commands the user can run in this folder, or that you will run them if they allow it next time.
 - When a command says a newer v2 is out, or this one is too old, run `v2 update` and read the guide again.
