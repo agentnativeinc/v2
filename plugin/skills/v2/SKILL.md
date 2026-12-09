@@ -21,13 +21,15 @@ It works on Mac and Linux, puts `v2` in `~/.local/bin` and needs no password. If
 
 Run `v2 guide` and read all of it before any other `v2` command. It has the rules for where files go and how to save, push, compare, go back, handle comments, people, folders and branches. If `guide` is an unknown command, run `v2 update` and try again; if it still is, the same text is the `v2` section of `AGENTS.md` in any v2 project.
 
-## 3. Set up the folder
+## 3. Set up the folder, after the video is made
 
 Work in the folder you were started in (`pwd`).
 
 - It has a `.v2` directory: it is already set up.
-- It doesn't: run `v2 init` there before you start the work. Do this in an empty folder too, and whatever the folder is called.
-- Only when it is the home folder itself, Desktop, Documents, Downloads, or a code project that isn't the video: make a new folder inside it for the video and run `v2 init` in that.
+- It doesn't: make the video first, then set v2 up. Lay your files out the way the guide says from the start: the render in `out/`, the edit in `src/`, scripts in `scripts/<tool>/`, media you generate in `assets/generated/`. Leave the user's own files where they are. Once the video is rendered, run `v2 init` there. It works in a folder that already has files and keeps them all. Then save and push (step 4). Do this in an empty folder too, and whatever the folder is called.
+- Only when it is the home folder itself, Desktop, Documents, Downloads, or a code project that isn't the video: make a new folder inside it for the video, work in that, and run `v2 init` in it once the video is rendered.
+
+`v2 init` comes last so that the user always gets their video, even if they don't allow v2 to run. `v2 import` only works after `v2 init`.
 
 Never make the project anywhere else: not in `~/Movies`, not in a temp or scratch folder.
 
