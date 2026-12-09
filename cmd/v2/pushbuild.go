@@ -176,12 +176,21 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	if err != nil {
 		return pushVersion{}, err
 	}
-	bundle, err := b.bundle(n, ref, prev, strings.TrimSpace(commit))
-	if err != nil {
-		return pushVersion{}, err
+	commit = strings.TrimSpace(commit)
+	// A version the site has needs none of its media, nor on main its bundle: the site keeps it as it is,
+	// and a bundle rebuilt after git repacks the folder has new bytes. A branch's version still sends its
+	// bundle, which the site checks again when the last check failed.
+	stored := b.stored[n] == commit
+	bundle := ""
+	if !stored || b.branch != "" {
+		data, err := b.bundle(n, ref, prev, commit)
+		if err != nil {
+			return pushVersion{}, err
+		}
+		bundle = b.addData([]byte(data))
 	}
 	pv := pushVersion{
-		N: n, Commit: strings.TrimSpace(commit), Bundle: b.addData([]byte(bundle)), Title: info.Message,
+		N: n, Commit: commit, Bundle: bundle, Title: info.Message,
 		Prompts: info.Prompts, Model: info.Model, SavedAt: info.SavedAt, Readme: readme,
 		Changes: info.Changes, Assemble: info.Assemble, Render: info.Render, Files: []pushFile{},
 	}
@@ -203,8 +212,6 @@ func (b pushBuild) version(v, prev string) (pushVersion, error) {
 	if pv.Changes == nil {
 		pv.Changes = []change{}
 	}
-	// A version the site has needs none of its media: the site keeps it as it is.
-	stored := b.stored[n] == pv.Commit
 	for path, a := range assets {
 		pv.Files = append(pv.Files, pushFile{Path: path, Sha256: a.Sha256, Size: a.Size, Source: a.Source})
 		if stored {

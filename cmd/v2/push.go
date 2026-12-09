@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
@@ -42,6 +43,7 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
+	head = headAgain(l, videoID, branch, head)
 	versions, err := listVersions(dir)
 	if err != nil {
 		return err
@@ -121,6 +123,25 @@ func runPush(dir string, folder *string) error {
 	return nil
 }
 
+// headAgainWait caps the push's second ask for the site's newest version: long enough for a slow site,
+// short of the minute a site that never answers would cost every push.
+const headAgainWait = 15 * time.Second
+
+// headAgain is head, the site's newest version, which tells the versions the site has. A site that didn't
+// answer within refuseBehind's short wait is asked again for longer, since without it every version's
+// files are made and sent again.
+func headAgain(l login, videoID, branch string, head siteHead) siteHead {
+	if head.Commit != "" || videoID == "" {
+		return head
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), headAgainWait)
+	defer cancel()
+	if h, ok, err := askHead(ctx, l, videoID, branch); err == nil && ok {
+		return h
+	}
+	return head
+}
+
 // payload builds every version to push, and returns it with the main version a branch started from.
 // head is the branch's newest version on v2.video, if the site answered.
 func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int, error) {
@@ -135,7 +156,6 @@ func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int
 		return nil, 0, err
 	}
 	var payload []pushVersion
-	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
 	for _, v := range versions {
 		pv, err := b.version(v, prev)
 		if err != nil {

@@ -79,7 +79,7 @@ type fakeSite struct {
 	folders    []string          // the account's folder names, in the order made
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
-	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
+	stallHead  int               // hold this many cli:head calls until the caller gives up, like a site that doesn't answer
 	checking   int               // answer this many cli:merge calls with checking, as the site does while it checks a merge just pushed
 	owner      bool              // cli:clone answers the owner from the pushes and merges so far, not from project
 	gone       map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
@@ -185,7 +185,8 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req) // a bad body leaves no version, which is refused below
 	f.calls = append(f.calls, req.Path)
 	f.argsOf[req.Path] = append(f.argsOf[req.Path], req.Args)
-	if req.Path == "cli:head" && f.stallHead {
+	if req.Path == "cli:head" && f.stallHead > 0 {
+		f.stallHead--
 		f.mu.Unlock()
 		<-r.Context().Done()
 		f.mu.Lock()
@@ -566,16 +567,36 @@ func (f *fakeSite) has(ver map[string]any) bool {
 // ownerVersions is main's versions as cli:clone answers them: the owner's last push, then the merges
 // made on the site since.
 func (f *fakeSite) ownerVersions() []map[string]any {
-	var versions []map[string]any
-	if len(f.pushes) > 0 {
-		versions = cloneShaped(f.pushes[len(f.pushes)-1]["versions"])
-	}
+	versions := cloneShaped(f.kept())
 	for _, m := range f.merges {
-		if v, ok := m["version"].(map[string]any); ok && m["mainN"].(float64) > float64(len(versions)) {
+		v, ok := m["version"].(map[string]any)
+		switch n := int(m["mainN"].(float64)); {
+		case !ok:
+		case n > len(versions):
 			versions = append(versions, v)
+		default: // the owner's push of a merged version leaves it as the merge made it
+			versions[n-1] = v
 		}
 	}
 	return versions
+}
+
+// kept is main's versions as the site keeps them from the owner's pushes: each as first pushed, since the
+// site leaves a version it has as it is.
+func (f *fakeSite) kept() []any {
+	kept := []any{}
+	for _, push := range f.pushes {
+		for _, v := range push["versions"].([]any) {
+			n := int(v.(map[string]any)["n"].(float64))
+			switch {
+			case n > len(kept):
+				kept = append(kept, v)
+			case kept[n-1].(map[string]any)["commit"] != v.(map[string]any)["commit"]:
+				kept[n-1] = v
+			}
+		}
+	}
+	return kept
 }
 
 // ownerView is what cli:clone answers from the pushes and merges so far.

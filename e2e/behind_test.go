@@ -252,7 +252,7 @@ func releaseClones(t *testing.T, env []string, merged string, files map[string]s
 func TestSaveDoesNotWaitForASilentSite(t *testing.T) {
 	site, env := cloneSite(t)
 	proj, _, _ := pushedProject(t, env)
-	site.stallHead = true
+	site.stallHead = 1
 	put(t, proj, "src/edit.txt", "third")
 	start := time.Now()
 	if out := mustRun(t, proj, env, "save", "-m", "third", "--prompt", "make it", "--change", "third"); !strings.Contains(out, "saved v3") {
