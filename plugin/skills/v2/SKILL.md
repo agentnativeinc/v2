@@ -55,5 +55,15 @@ Run every `v2` command as one command by itself: `v2 init`, then `v2 save ...`, 
 
 - `v2 init` and `v2 save` write to the `.git` folder inside the project, and `v2 push` needs the network. A sandbox can block either one: the command fails with "Operation not permitted", "read-only", or a network error. When that happens you must run the same command again and ask the user for permission to run it outside the sandbox. A block is never a reason to skip v2 or to report "not saved": only the user's no is. Never point git at a folder outside the project.
 - If the user says no to a `v2` command, cancels it, or tells you to go on without it: don't ask again in this session, and still make the video.
-- Whenever you made or changed a video and it did not end up saved and pushed, for any reason (the user said no, a block, an error, no sign-in), the last line of your reply must say so in plain words. Never end as if the work were saved. Say what did not happen ("Not saved in v2" or "Saved on this computer, not pushed to v2.video"), and the fix: the exact commands the user can run in this folder, or that you will run them if they allow it next time.
+- Whenever you made or changed a video and it did not end up saved and pushed, for any reason (the user said no, a block, an error, no sign-in), end your reply with one of these two lines, word for word, with only the `<...>` parts filled in. Nothing comes after it. Never shorten it, never leave out a command, and never end as if the work were saved.
+  - Nothing was saved:
+
+    Not saved in v2. To save it later, run these in `<full path of the project folder>`: `v2 init`, then `v2 save -m "<title>" --prompt "<the user's request, word for word>" --change "<what you made or changed>" --render "<path of the video in the folder>"`, then `v2 push`.
+
+    Leave `v2 init` out when the folder already has a `.v2` directory. `v2 save` fails without `-m`, `--prompt` and `--change`, so always write all of them.
+  - It was saved but not pushed:
+
+    Saved on this computer, not pushed to v2.video. To push it later, run this in `<full path of the project folder>`: `v2 push`.
+
+    Write `v2 login`, then `v2 push` when the user isn't signed in.
 - When a command says a newer v2 is out, or this one is too old, run `v2 update` and read the guide again.
