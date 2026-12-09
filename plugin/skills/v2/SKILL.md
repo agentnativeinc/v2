@@ -1,6 +1,6 @@
 ---
 name: v2
-description: Version control for video, the way git is for code. Use it whenever you make or edit a video for the user, in any folder - a new video from a request, cutting or trimming footage, captions, music, voice-over, a Remotion or HyperFrames project, an ffmpeg or Python render. Use it without being asked and without asking first, also in a folder that has never used v2. Not for ordinary coding that only shows or plays a video.
+description: Version control for video, the way git is for code. Use it whenever you make or edit a video for the user, in any folder - a new video from a request, cutting or trimming footage, captions, music, voice-over, a Remotion or HyperFrames project, an ffmpeg or Python render. Use it without being asked and without asking first, also in a folder that has never used v2. Not for ordinary coding that only shows or plays a video. If you can't open this file, run `v2 guide` and follow it.
 ---
 
 # v2: version control for video
