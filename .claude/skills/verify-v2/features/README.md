@@ -7,7 +7,7 @@ This folder is the maintained source for verifying what a v2 user can do. Read t
 - `scripts/verify.sh build` has built `$V2_VERIFY_DIR/bin/v2` from the code you are verifying.
 - `scripts/verify.sh doctor` exits 0.
 - Each journey uses a new project folder under `$V2_VERIFY_DIR/work/`, written `P` below (`P="$V2_VERIFY_DIR/work/<name>"`).
-- Network journeys also need `V2_SERVER` (and, for readable links, `V2_SITE`) set to a non-production backend a maintainer gave you.
+- Network journeys also need `V2_SERVER` (and, for readable links, `V2_SITE`) set to a non-production backend a maintainer gave you, running site code as new as the build (see [push-and-clone.md](./push-and-clone.md)).
 
 ## Driving conventions
 
@@ -36,7 +36,7 @@ Each feature file starts with an H1 and one paragraph on what the user sees, the
 - [Restore a version](./restore.md): `v2 restore vN` brings files back byte for byte as a new version, and reads across a release binary.
 - [Push and clone](./push-and-clone.md): sign in, upload versions, and download them again. Needs a non-production backend.
 - [Folders on v2.video](./folders.md): list the account's folders, file the pushed video in one by name, take it out, or push into one. Needs a non-production backend.
-- [People and review](./people.md): add collaborators and clients, send versions for review, list and remove people, and read others' comments. Needs a backend with the feature.
+- [People and review](./people.md): add collaborators and clients, send versions for review, list and remove people, make the video public or private, and read others' comments. Needs a backend with the feature.
 - [Branches](./branches.md): `v2 branch`, `switch`, `sync`, `propose` and `merge` (review, then `--yes`), offline and with a collaborator on a backend, and a release binary on a video with branches.
 
-Not mapped yet: `v2 import`, `v2 diff` (the browser page), `v2 publish`/`unpublish`, `v2 update`.
+Not mapped yet: `v2 import`, `v2 diff` (the browser page), `v2 update`.
