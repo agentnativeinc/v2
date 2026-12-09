@@ -79,7 +79,7 @@ type fakeSite struct {
 	folders    []string          // the account's folder names, in the order made
 	filed      map[string]string // videoId -> the folder it's in
 	notOwner   bool              // the video belongs to another account, as when signed in as someone else
-	stallHead  bool              // hold cli:head until the caller gives up, like a site that doesn't answer
+	stallHead  int               // hold this many cli:head calls until the caller gives up, like a site that doesn't answer
 	checking   int               // answer this many cli:merge calls with checking, as the site does while it checks a merge just pushed
 	owner      bool              // cli:clone answers the owner from the pushes and merges so far, not from project
 	gone       map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
@@ -185,7 +185,8 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(body, &req) // a bad body leaves no version, which is refused below
 	f.calls = append(f.calls, req.Path)
 	f.argsOf[req.Path] = append(f.argsOf[req.Path], req.Args)
-	if req.Path == "cli:head" && f.stallHead {
+	if req.Path == "cli:head" && f.stallHead > 0 {
+		f.stallHead--
 		f.mu.Unlock()
 		<-r.Context().Done()
 		f.mu.Lock()

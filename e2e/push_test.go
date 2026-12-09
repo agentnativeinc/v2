@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -739,5 +740,58 @@ func TestPushNeedsNoMediaOfVersionsTheSiteHas(t *testing.T) {
 	}
 	if last := lastOf(site.pushes[len(site.pushes)-1]["versions"]); last["n"] != 3.0 || last["poster"] == nil {
 		t.Fatalf("v3 went without its poster: %v", last)
+	}
+}
+
+// A version the site has goes up once. Git's routine cleanup repacks the folder, which changes the bytes of
+// a bundle that holds several commits, like the first version of a folder with history, so the next push
+// may send only the new version's files.
+func TestPushAfterARepackUploadsOnlyTheNewVersion(t *testing.T) {
+	site, env := cloneSite(t)
+	proj := t.TempDir()
+	git(t, proj, "init", "-q")
+	for i := range 6 {
+		var text strings.Builder
+		for line := range 3000 {
+			fmt.Fprintf(&text, "%d row %d of the script\n", i%3, line)
+		}
+		put(t, proj, "script.txt", text.String())
+		git(t, proj, "add", "-A")
+		git(t, proj, "commit", "-qm", "draft "+strconv.Itoa(i))
+	}
+	newProject(t, proj)
+	save(t, proj, "-m", "first cut", "--change", "first version")
+	mustRun(t, proj, env, "push")
+	git(t, proj, "gc", "-q", "--aggressive", "--prune=now")
+	pushesOnlyTheNewVersion(t, site, proj, env)
+}
+
+// A push that can't tell at once which versions the site has asks again before it builds anything, so the
+// 1080p copy a version went up without stays unmade, rather than uploaded for a version the site keeps as it is.
+func TestPushToASlowSiteUploadsOnlyTheNewVersion(t *testing.T) {
+	site, env := cloneSite(t)
+	proj := twoBigRenders(t)
+	mustRun(t, proj, ffmpegWithout(t, env, "libx264", "libopenh264"), "push")
+	site.stallHead = 1
+	pushesOnlyTheNewVersion(t, site, proj, env)
+}
+
+// pushesOnlyTheNewVersion saves a version in proj, pushes it, and fails the test for any upload that isn't
+// one of its files.
+func pushesOnlyTheNewVersion(t *testing.T, site *fakeSite, proj string, env []string) {
+	t.Helper()
+	before := maps.Clone(site.uploads)
+	put(t, proj, "src/edit.txt", "new")
+	save(t, proj, "-m", "new", "--change", "new")
+	mustRun(t, proj, env, "push")
+	newest := lastOf(site.pushes[len(site.pushes)-1]["versions"])
+	mine := []any{newest["bundle"], newest["poster"], newest["preview"]}
+	for _, f := range newest["files"].([]any) {
+		mine = append(mine, f.(map[string]any)["sha256"])
+	}
+	for sha := range site.uploads {
+		if _, had := before[sha]; !had && !slices.Contains(mine, any(sha)) {
+			t.Errorf("the push uploaded %s, which isn't a file of v%v", sha, newest["n"])
+		}
 	}
 }
