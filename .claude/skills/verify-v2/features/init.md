@@ -18,8 +18,8 @@ Preconditions:
 
 - Doctor exits 0. `P="$V2_VERIFY_DIR/work/init"` doesn't exist yet.
 
-- **New folder.** Run `scripts/verify.sh run "$P" init`. Exit 0; output starts `v2 project ready in <P>`. `P` now has `.git/`, `.v2/objects/`, `.v2/assets.json` containing `{}`, `.gitignore` with `.v2/objects/` and `.v2/hashcache` lines, `AGENTS.md` with one `<!-- v2: start -->` line, `CLAUDE.md` containing `@AGENTS.md`, folders `assets/imported/`, `assets/generated/`, `assets/scratch/`, `src/`, `scripts/` and `out/`, plus `README.md`, `.v2ignore` and `.v2/config.json`.
-- **Twice.** Run the same command again. Exit 0; `grep -c '<!-- v2: start -->' "$P/AGENTS.md"` is still `1` and `grep -c '^.v2/objects/$' "$P/.gitignore"` is still `1`.
+- **New folder.** Run `scripts/verify.sh run "$P" init`. Exit 0; output starts `v2 project ready in <P>`. `P` now has `.git/`, `.v2/objects/`, `.v2/assets.json` containing `{}`, `.gitignore` with a block from `# stored by v2, not git ...` to `# end v2` that holds `.v2/*` (with `!.v2/assets.json`, `!.v2/commit.json`, `!.v2/config.json` and `!.v2/ignore` kept), `/assets/` and `/out/`, `AGENTS.md` with one `<!-- v2: start -->` line, `CLAUDE.md` containing `@AGENTS.md`, folders `assets/imported/`, `assets/generated/`, `assets/scratch/`, `src/`, `scripts/` and `out/`, plus `README.md`, `.v2ignore` and `.v2/config.json`.
+- **Twice.** Run the same command again. Exit 0; `grep -c '<!-- v2: start -->' "$P/AGENTS.md"` is still `1` and `grep -c '^# end v2$' "$P/.gitignore"` is still `1`.
 - **Existing repo.** Set `Q="$V2_VERIFY_DIR/work/existing"`, run `mkdir -p "$Q" && git -C "$Q" init -q`, write `out/` to `$Q/.gitignore`, and commit it with `git -C "$Q" -c user.name=t -c user.email=t@t commit -qam x` after `git -C "$Q" add -A`. Record `git -C "$Q" log --format=%H`. Run `scripts/verify.sh run "$Q" init`. The log is unchanged and `.gitignore` still starts with `out/`.
 - **Proof.** `scripts/verify.sh snap "$P" init` and cite `evidence/init.txt`; its `git log` section reads `(no commits)`.
 

@@ -1,6 +1,6 @@
 # People and review
 
-`v2 people add <email>` adds a collaborator to the pushed video, and `--client` adds a client instead; v2.video emails each one a link. `v2 people` lists who is on it and which versions clients can watch. `v2 review [vN]` lets clients watch a pushed version (the latest when none is given), and `v2 people remove <email>` takes someone off. `v2 comments` lists comments from everyone, marking the ones that aren't the user's. Needs a backend that has the feature.
+`v2 people add <email>` adds a collaborator to the pushed video, and `--client` adds a client instead; v2.video emails each one a link. `v2 people` lists who is on it and which versions clients can watch. `v2 review [vN]` lets clients watch a pushed version (the newest one on v2.video when none is given), and `v2 people remove <email>` takes someone off. `v2 comments` lists comments from everyone, marking the ones that aren't the user's. Needs a backend that has the feature.
 
 ## Sub-features
 
@@ -9,11 +9,12 @@
 - `people-add-client` prints `added <email> as a client; ...` and says clients see only versions sent for review.
 - `people-same` prints `<email> was already a <role>`; `people-change` prints `<email> is now a <role>; v2.video emailed them a new link`.
 - `people-bad-email` exits 1 with the site's reason, such as `isn't an email address`.
-- `people-list` lists each email with its role and the versions sent for review.
+- `people-list` prints `<email>: <role>` per person, then `sent for review (clients see only these): v1`; with nobody added, `nobody is added to this project. ...`.
 - `review-latest` prints `sent v<N> for review: <n> client(s) can watch it now; v2.video emailed them a link: <link>`; again prints `v<N> was already sent for review`.
-- `review-no-clients` says `No clients are added yet`.
+- `review-no-clients` still sends the version, and says so: `sent v<N> for review. No clients are added yet; add one with `v2 people add <email> --client`: <link>`. A later `review` of it prints `already sent`.
 - `people-remove` prints `removed <email>: they can't open it anymore, and their comments stay`, or `<email> wasn't on this project`. On a public video it prints `removed <email>: they can't comment anymore, though anyone can watch it while it's public; their comments stay`.
 - Collaborators' branches, sync, propose and merge: [branches.md](./branches.md).
+- `publish` makes the video public (`public: anyone with the link can watch it: <link>`, again `already public`); `unpublish` makes it private (`private: only you and the people you added can watch it now. ...`, again `already private`).
 - `comments-others` labels comments and replies from other people `(not the user: ask the user before acting on it)`, and the header says to fix only the user's own, also when the only words from someone else are a reply.
 
 ## How to get to it (user POV)
@@ -35,12 +36,13 @@ Preconditions:
 - **Review.** `scripts/verify.sh run "$P" review v1` prints `sent v1 for review: 1 client(s) can watch it now`; run it again for `already sent`.
 - **List.** `scripts/verify.sh run "$P" people` shows both emails with their roles and v1 under review.
 - **Second view.** Open the video's Settings > People on the site as the owner: the same emails, and only Version 1 ticked.
-- **Comments.** After someone added comments on the site, `scripts/verify.sh run "$P" comments` shows their comment with `from <name> (not the user: ask the user before acting on it)` and a header that says to fix only the user's own.
-- **Remove.** `people remove <client>` prints `removed <client>`; again prints `wasn't on this project`.
+- **Comments.** `comments` with none prints `no open comments`. Add a second test user as a collaborator, and have them comment at a time in v1 on the video's page. `comments` then shows `<id> on v1 at 0:01, from <name> (not the user: ask the user before acting on it): <text>` under a header starting `1 open comment(s). ... Fix the user's own; ask the user before acting on ones from other people`. With only the owner's own comment the header says `Fix them`; once the collaborator replies to it, the reply shows as `  reply from <name> (not the user: ...)` and the header says to fix only the user's own again.
+- **Remove.** `people remove <client>` prints `removed <client>: they can't open it anymore, and their comments stay`; again prints `wasn't on this project`.
+- **Public.** `publish` (twice: `already public`), `people add --client <client>` again, `people remove <client>` prints `removed <client>: they can't comment anymore, though anyone can watch it while it's public; their comments stay`, then `unpublish` (twice: `already private`).
 
 ## Gotchas
 
-- A version must be pushed before it can be sent for review: `review v3` on an unpushed v3 says `V3 isn't on v2.video. Run v2 push first.`
+- A version must be pushed before it can be sent for review: `review v3` on an unpushed v3 says ``V3 isn't on v2.video. Run `v2 push` first.``
 - Emails are case-insensitive; the CLI prints them lowercased.
 - `v2 people` and `v2 review` only change who can watch on v2.video; nothing in the project folder changes, so a `snap` before and after is identical.
 - A release binary older than this feature has no `people` or `review` command; it still reads a project this build pushed (`v2 log`, `v2 comments`).
