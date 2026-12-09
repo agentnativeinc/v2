@@ -1,0 +1,14 @@
+{
+  "name": "v2",
+  "description": "Save, compare and share versions of a video you make with your agent, with the v2 CLI and v2.video.",
+  "homepage": "https://v2.video",
+  "repository": "https://github.com/Agent-Native-Inc/v2",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "versions",
+    "remotion",
+    "ffmpeg"
+  ],
+  "hooks": "./claude/hooks.json"
+}

@@ -51,6 +51,15 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 				return runInit(".")
 			},
 		},
+		&cobra.Command{
+			Use:   "guide",
+			Short: "Print how an agent uses v2, for this version",
+			Args:  cobra.NoArgs,
+			RunE: func(*cobra.Command, []string) error {
+				_, err := os.Stdout.WriteString(agentsSection)
+				return err
+			},
+		},
 		cloneCmd(),
 		importCmd(),
 		saveCmd(),

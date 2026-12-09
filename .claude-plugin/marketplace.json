@@ -1,0 +1,11 @@
+{
+  "name": "v2",
+  "owner": { "name": "Agent Native" },
+  "plugins": [
+    {
+      "name": "v2",
+      "source": "./plugin",
+      "description": "Save, compare and share versions of a video you make with your agent, with the v2 CLI and v2.video."
+    }
+  ]
+}
