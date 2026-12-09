@@ -776,6 +776,22 @@ func TestPushToASlowSiteUploadsOnlyTheNewVersion(t *testing.T) {
 	pushesOnlyTheNewVersion(t, site, proj, env)
 }
 
+// A site that never answers the question of its newest version still takes the push, and holds it only briefly.
+func TestPushToASiteThatNeverAnswersHeadGoesThrough(t *testing.T) {
+	site, env := cloneSite(t)
+	proj, _, _ := pushedProject(t, env)
+	site.stallHead = 100
+	put(t, proj, "src/edit.txt", "third")
+	save(t, proj, "-m", "third", "--change", "third")
+	start := time.Now()
+	if out := mustRun(t, proj, env, "push"); !strings.Contains(out, "pushed v3") {
+		t.Fatalf("push: %s", out)
+	}
+	if took := time.Since(start); took > 40*time.Second {
+		t.Fatalf("the push waited %v on a site that never answers", took)
+	}
+}
+
 // pushesOnlyTheNewVersion saves a version in proj, pushes it, and fails the test for any upload that isn't
 // one of its files.
 func pushesOnlyTheNewVersion(t *testing.T, site *fakeSite, proj string, env []string) {

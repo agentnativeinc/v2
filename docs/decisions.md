@@ -560,5 +560,5 @@ Two outside reviewers, given only the code and docs, both said the core is right
 
 ## A push sends nothing of a version the site has (2026-12-09)
 - A push builds the bundle and media only of versions the site doesn't have. A main version the site has goes with an empty bundle, which the site ignores, as it does the rest of a version it has. A branch's version still sends its bundle: the site checks it again when the last check failed.
-- When the site doesn't answer the check before the push within its 2 seconds, the push asks again and waits, because it needs the site anyway.
+- When the site doesn't answer the check before the push within its 2 seconds, the push asks again and waits up to 15 seconds: long enough for a slow site, and a site that never answers costs a push 15 seconds, not the client's full minute.
 - **Why:** a bundle holding several commits comes out with new bytes after git repacks the folder, so a rebuilt one never matched what the site had, and a push that didn't know the site's newest version made every old version's 1080p copy again. Both went up and sat unused until cleanup. Keying on the version's commit, which the site already compares, ends both; making bundles byte-stable would have tied pushes to how git packs.

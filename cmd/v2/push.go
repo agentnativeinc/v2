@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
@@ -122,14 +123,20 @@ func runPush(dir string, folder *string) error {
 	return nil
 }
 
+// headAgainWait caps the push's second ask for the site's newest version: long enough for a slow site,
+// short of the minute a site that never answers would cost every push.
+const headAgainWait = 15 * time.Second
+
 // headAgain is head, the site's newest version, which tells the versions the site has. A site that didn't
-// answer within refuseBehind's short wait is asked again and waited for, since without it every version's
+// answer within refuseBehind's short wait is asked again for longer, since without it every version's
 // files are made and sent again.
 func headAgain(l login, videoID, branch string, head siteHead) siteHead {
 	if head.Commit != "" || videoID == "" {
 		return head
 	}
-	if h, ok, err := askHead(context.Background(), l, videoID, branch); err == nil && ok {
+	ctx, cancel := context.WithTimeout(context.Background(), headAgainWait)
+	defer cancel()
+	if h, ok, err := askHead(ctx, l, videoID, branch); err == nil && ok {
 		return h
 	}
 	return head
