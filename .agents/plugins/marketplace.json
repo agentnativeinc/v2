@@ -1,11 +1,19 @@
 {
   "name": "v2",
-  "interface": { "displayName": "v2" },
+  "interface": {
+    "displayName": "v2"
+  },
   "plugins": [
     {
       "name": "v2",
-      "source": { "source": "local", "path": "./plugin" },
-      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "source": {
+        "source": "local",
+        "path": "./plugin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
       "category": "Productivity"
     }
   ]

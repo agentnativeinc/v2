@@ -160,6 +160,16 @@ func TestUnknownCommandExits1(t *testing.T) {
 	}
 }
 
+// v2 guide prints, in any folder, the same instructions init writes into a project.
+func TestGuidePrintsTheInstructionsInitWrites(t *testing.T) {
+	dir := t.TempDir()
+	mustRun(t, dir, nil, "init")
+	guide := mustRun(t, t.TempDir(), nil, "guide")
+	if !strings.Contains(guide, "v2 save -m") || !strings.Contains(read(t, filepath.Join(dir, "AGENTS.md")), guide) {
+		t.Fatalf("guide differs from what init wrote:\n%s", guide)
+	}
+}
+
 func TestInitTeachesAgents(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "AGENTS.md", "# Alice's rules\nuse tabs")
