@@ -785,8 +785,9 @@ func pushesOnlyTheNewVersion(t *testing.T, site *fakeSite, proj string, env []st
 	save(t, proj, "-m", "new", "--change", "new")
 	mustRun(t, proj, env, "push")
 	newest := lastOf(site.pushes[len(site.pushes)-1]["versions"])
-	mine := []any{newest["bundle"], newest["poster"], newest["preview"]}
-	for _, f := range newest["files"].([]any) {
+	files := newest["files"].([]any)
+	mine := append(make([]any, 0, 3+len(files)), newest["bundle"], newest["poster"], newest["preview"])
+	for _, f := range files {
 		mine = append(mine, f.(map[string]any)["sha256"])
 	}
 	for sha := range site.uploads {

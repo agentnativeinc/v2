@@ -7,6 +7,7 @@
 - `login-code` prints a link and a code, then waits until the code is approved.
 - `push-first` uploads every version and prints the project link.
 - `push-again` uploads nothing when the backend is up to date.
+- `push-only-new` sends only the new version's files on a later push, even after git repacks the folder.
 - `push-signed-out` refuses with `not signed in; run v2 login first`.
 - `clone-roundtrip` downloads the project; its files match the pushed folder.
 - `logout` signs this computer out.
@@ -38,3 +39,14 @@ Preconditions:
 - `login` with a still-valid login prints `Already signed in as ...` and returns at once.
 - The pushed project stays on that backend after cleanup. Use a unique project name, and say in the report what you left there.
 - The transcript holds the backend URL. Keep evidence out of the repo and out of anything you publish.
+
+## A later push sends only the new version
+
+A push sends nothing of a version the backend already has: not its media, its 1080p copy or its git bundle. Git's routine cleanup (`git gc`) rewrites a bundle that spans several commits into new bytes, so a v2 that rebuilt every bundle sent old versions again.
+
+Preconditions: signed in, as in **Login** above. `Q="$V2_VERIFY_DIR/work/push-again"` is a git folder with history before `v2 init`: commit a text file of about 1 MB six times, changing every line each time (`seq 1 40000 | sed "s/^/draft $i line /"`), and give it a `README.md` starting `# <unique name>`.
+
+- **First push.** `scripts/verify.sh run "$Q" init`, `scripts/verify.sh run "$Q" save -m first --prompt p --change c`, then `scripts/verify.sh run "$Q" push`. Exit 0; `pushed v1: ...`.
+- **Repack, save, push.** `git -C "$Q" gc -q --aggressive --prune=now`, change one small file, save `v2`, and push. Exit 0; the push prints `uploading <N> file(s), 0.0 MB`, where N is v2's bundle plus its changed files, then `pushed v2: ...`. A v2 that sends v1 again prints about `0.3 MB` here: run the same steps with `V2_BIN` set to a release from before the fix to see the difference.
+- **Bytes on the wire.** The `uploading` line is v2's own count. To measure it independently, run the push with `HTTPS_PROXY` pointing at a local proxy that counts the bytes each connection sends. Go doesn't use a proxy for `localhost` or `127.0.0.1`, so a local backend's API calls bypass it; the uploads to storage still go through. Expect a few KB to storage for a one-line change, not the size of v1's bundle.
+

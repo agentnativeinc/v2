@@ -557,3 +557,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **No preview-then-confirm on an ordinary sync.** A sync that can go ahead goes ahead. Only a choice v2 can't make for the user stops it.
 - **The refusal says how to watch both:** `v2 diff` plays the versions in this folder, and the ones coming in are on v2.video. `v2 diff` takes no version arguments; it serves the page for the branch the folder is on, which after the refusal is the folder's own versions only.
 - **`--keep`'s three uses are three example lines** (`--keep mine <file>`, `--keep theirs <file>`, `--keep <file>`), since `mine|theirs` on one line read as a third thing to type.
+
+## A push sends nothing of a version the site has (2026-12-09)
+- A push builds the bundle and media only of versions the site doesn't have. A main version the site has goes with an empty bundle, which the site ignores, as it does the rest of a version it has. A branch's version still sends its bundle: the site checks it again when the last check failed.
+- When the site doesn't answer the check before the push within its 2 seconds, the push asks again and waits, because it needs the site anyway.
+- **Why:** a bundle holding several commits comes out with new bytes after git repacks the folder, so a rebuilt one never matched what the site had, and a push that didn't know the site's newest version made every old version's 1080p copy again. Both went up and sat unused until cleanup. Keying on the version's commit, which the site already compares, ends both; making bundles byte-stable would have tied pushes to how git packs.

@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// siteProject turns what the last push sent into what cli:clone returns.
+// siteProject turns what the pushes sent into what cli:clone returns.
 func siteProject(t *testing.T, f *fakeSite, mine bool) map[string]any {
 	t.Helper()
-	versions := cloneVersions(t, f.pushes[len(f.pushes)-1]["versions"])
+	versions := cloneVersions(t, f.kept())
 	return map[string]any{"videoId": "vid1", "mine": mine, "owner": "alice", "slug": "demo", "latestN": float64(len(versions)), "versions": versions}
 }
 

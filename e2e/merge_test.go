@@ -249,15 +249,13 @@ func TestAStuckMergeIsNamedUnderLaterVersions(t *testing.T) {
 	put(t, owner, "src/edit.txt", "after the merge")
 	save(t, owner, "-m", "after the merge", "--change", "after the merge")
 	mustRun(t, owner, alice, "push")
-	for _, v := range site.pushes[len(site.pushes)-1]["versions"].([]any) {
-		if v := v.(map[string]any); v["n"] == 3.0 { // the header names the right commits, but the pack after it is junk
-			data := site.stored[v["bundle"].(string)]
-			at := bytes.Index(data, []byte("\n\n")) + 2
-			junk := append(slices.Clone(data[:at]), bytes.Repeat([]byte("junk"), len(data))...)
-			site.stored[sum(junk)], site.blobs[sum(junk)] = junk, true
-			v["bundle"] = sum(junk)
-		}
-	}
+	// V3 is the merge's: the header names the right commits, but the pack after it is junk.
+	v := site.merges[0]["version"].(map[string]any)
+	data := site.stored[v["bundle"].(string)]
+	at := bytes.Index(data, []byte("\n\n")) + 2
+	junk := append(slices.Clone(data[:at]), bytes.Repeat([]byte("junk"), len(data))...)
+	site.stored[sum(junk)], site.blobs[sum(junk)] = junk, true
+	v["bundle"] = sum(junk)
 	where := t.TempDir()
 	out, code := v2(t, where, alice, "clone", "alice/demo", filepath.Join(where, "again"))
 	if code != 1 || !strings.Contains(out, "V3 was merged on v2.video from the branch new-intro") || strings.Contains(out, "V4 was merged") {

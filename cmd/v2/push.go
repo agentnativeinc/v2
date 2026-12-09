@@ -42,6 +42,7 @@ func runPush(dir string, folder *string) error {
 	if err != nil {
 		return err
 	}
+	head = headAgain(l, videoID, branch, head)
 	versions, err := listVersions(dir)
 	if err != nil {
 		return err
@@ -121,6 +122,19 @@ func runPush(dir string, folder *string) error {
 	return nil
 }
 
+// headAgain is head, the site's newest version, which tells the versions the site has. A site that didn't
+// answer within refuseBehind's short wait is asked again and waited for, since without it every version's
+// files are made and sent again.
+func headAgain(l login, videoID, branch string, head siteHead) siteHead {
+	if head.Commit != "" || videoID == "" {
+		return head
+	}
+	if h, ok, err := askHead(context.Background(), l, videoID, branch); err == nil && ok {
+		return h
+	}
+	return head
+}
+
 // payload builds every version to push, and returns it with the main version a branch started from.
 // head is the branch's newest version on v2.video, if the site answered.
 func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int, error) {
@@ -135,7 +149,6 @@ func (b pushBuild) payload(head siteHead, versions []string) ([]pushVersion, int
 		return nil, 0, err
 	}
 	var payload []pushVersion
-	// Rebuilds every version's bundle on each push; skip versions the site has if pushes get slow.
 	for _, v := range versions {
 		pv, err := b.version(v, prev)
 		if err != nil {
