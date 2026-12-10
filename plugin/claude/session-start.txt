@@ -1,1 +1,0 @@
-If this session makes or edits a video, load the v2 skill first and follow it. Otherwise ignore this and do not mention v2.

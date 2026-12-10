@@ -2,13 +2,26 @@
   "name": "v2",
   "description": "Version control for video. Your agent saves every version of a video it makes or edits, with the v2 CLI and v2.video.",
   "homepage": "https://v2.video",
-  "repository": "https://github.com/Agent-Native-Inc/v2",
+  "repository": "https://github.com/agentnativeinc/v2",
   "license": "MIT",
   "keywords": [
     "video",
+    "video-editing",
+    "version-control",
     "versions",
+    "git",
     "remotion",
-    "ffmpeg"
+    "hyperframes",
+    "ffmpeg",
+    "motion-graphics",
+    "captions",
+    "voiceover",
+    "review",
+    "collaboration",
+    "v2"
+  ],
+  "commands": [
+    "./commands/login.md"
   ],
   "hooks": "./claude/hooks.json"
 }
