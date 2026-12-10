@@ -60,6 +60,7 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 				return err
 			},
 		},
+		setupCmd(),
 		cloneCmd(),
 		importCmd(),
 		saveCmd(),
