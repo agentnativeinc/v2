@@ -1181,3 +1181,124 @@ func TestSetupRecognizesCuratedCodexPlugin(t *testing.T) {
 		t.Fatalf("did not expect duplicate install or marketplace upgrade for openai-curated, log=%q", read(t, codexLog))
 	}
 }
+
+func TestSetupSymlinkedSkillsAllowsPluginsAndKeepsSharedFallback(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	claudeLog := filepath.Join(t.TempDir(), "claude.log")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	agyLog := filepath.Join(t.TempDir(), "agy.log")
+	writeFakeClaude(t, fakeBin)
+	writeFakeCodex(t, fakeBin)
+	writeFakeAgy(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+
+	// Case A: Empty symlinked skills/ dir still lets CLI plugins install cleanly.
+	homeA := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	must(t, os.MkdirAll(filepath.Join(homeA, "dotfiles", "skills", "other"), 0o755))
+	for _, agentRel := range []string{".claude", ".codex", ".gemini/config"} {
+		must(t, os.MkdirAll(filepath.Join(homeA, agentRel), 0o755))
+		must(t, os.Symlink(filepath.Join(homeA, "dotfiles", "skills"), filepath.Join(homeA, agentRel, "skills")))
+	}
+	envA := setupEnv(
+		homeA,
+		"PATH="+pathWithFake,
+		"FAKE_CLAUDE_LOG="+claudeLog,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_AGY_LOG="+agyLog,
+	)
+	outA := mustRun(t, homeA, envA, "setup", "--refresh")
+	if !strings.Contains(outA, "Claude Code: installed plugin") ||
+		!strings.Contains(outA, "Codex: installed plugin") ||
+		!strings.Contains(outA, "Antigravity: installed plugin") {
+		t.Fatalf("symlinked skills/ should not block plugin installs:\n%s", outA)
+	}
+
+	// User-owned v2/SKILL.md inside a symlinked skills/ dir still blocks CLI overwrite.
+	homeOwned := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, homeOwned, "dotfiles/skills/v2/SKILL.md", "MY DOTFILES SKILL\n")
+	must(t, os.MkdirAll(filepath.Join(homeOwned, ".claude"), 0o755))
+	must(t, os.Symlink(filepath.Join(homeOwned, "dotfiles", "skills"), filepath.Join(homeOwned, ".claude", "skills")))
+	outOwned := mustRun(t, homeOwned, setupEnv(homeOwned, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog), "setup")
+	if !strings.Contains(outOwned, "Claude Code: skipped") || read(t, claudeLog) != "" {
+		t.Fatalf("user-owned SKILL.md inside symlinked skills/ should skip without CLI calls:\n%s", outOwned)
+	}
+
+	// Case B: Shared ~/.agents/skills symlinked into concrete agents installs Claude plugin and preserves ~/.agents/skills/v2/SKILL.md.
+	homeB := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	mustRun(t, homeB, setupEnv(homeB), "setup")
+	must(t, os.MkdirAll(filepath.Join(homeB, ".claude"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(homeB, ".cursor"), 0o755))
+	must(t, os.Symlink(filepath.Join(homeB, ".agents", "skills"), filepath.Join(homeB, ".claude", "skills")))
+	must(t, os.Symlink(filepath.Join(homeB, ".agents", "skills"), filepath.Join(homeB, ".cursor", "skills")))
+
+	outB := mustRun(t, homeB, setupEnv(homeB, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog), "setup", "--refresh")
+	if !strings.Contains(outB, "Claude Code: installed plugin") || strings.Contains(outB, "removed extra copy") {
+		t.Fatalf("expected Claude plugin install without deleting shared .agents skill:\n%s", outB)
+	}
+	if !exists(filepath.Join(homeB, ".agents", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("shared ~/.agents/skills/v2/SKILL.md was deleted")
+	}
+}
+
+func TestSetupFailsClosedOnUnparsableConfigsAndBadCodexSibling(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	claudeLog := filepath.Join(t.TempDir(), "claude.log")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	agyLog := filepath.Join(t.TempDir(), "agy.log")
+	writeFakeClaude(t, fakeBin)
+	writeFakeCodex(t, fakeBin)
+	writeFakeAgy(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+
+	// 1. Codex per-entry TOML decode preserves v2 disabled flag despite non-table sibling entry.
+	sibHome := t.TempDir()
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, sibHome, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n\n[plugins]\n\"other@foo\" = [\"bad\"]\n")
+	sibOut := mustRun(t, sibHome, setupEnv(sibHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog), "setup")
+	if !strings.Contains(sibOut, "Codex: v2 plugin is disabled") || read(t, codexLog) != "" ||
+		exists(filepath.Join(sibHome, ".codex", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("codex sibling non-table entry bypassed disabled flag:\n%s\nlog=%q", sibOut, read(t, codexLog))
+	}
+
+	// 2. Malformed configs for Claude, Codex, and Antigravity fail closed without invoking CLIs or touching SKILL.md.
+	badHome := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	put(t, badHome, ".claude/settings.json", "{\n// comment\n\"enabledPlugins\":{\"v2@agentnativeinc\":false},\n}\n")
+	put(t, badHome, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n[broken\n")
+	put(t, badHome, ".gemini/config/config.json", "{\n\"plugins\":{\"v2\":{\"enabled\":false}},\n}\n")
+	put(t, badHome, ".gemini/config/plugins/v2/.antigravity-plugin/plugin.json", `{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}`)
+	managedSkill := "keep\n" + testSetupMarker + "\n"
+	put(t, badHome, ".gemini/config/skills/v2/SKILL.md", managedSkill)
+
+	envBad := setupEnv(
+		badHome,
+		"PATH="+pathWithFake,
+		"FAKE_CLAUDE_LOG="+claudeLog,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_AGY_LOG="+agyLog,
+	)
+	if quietOut := mustRun(t, badHome, envBad, "setup", "--refresh"); quietOut != "" {
+		t.Fatalf("expected quiet fail-closed --refresh on invalid configs, got:\n%s", quietOut)
+	}
+	outBad := mustRun(t, badHome, envBad, "setup")
+	if !strings.Contains(outBad, "Claude Code: skipped") ||
+		!strings.Contains(outBad, "Codex: skipped") ||
+		!strings.Contains(outBad, "Antigravity: skipped") {
+		t.Fatalf("expected all three agents to fail closed:\n%s", outBad)
+	}
+	if read(t, claudeLog) != "" || read(t, codexLog) != "" || read(t, agyLog) != "" {
+		t.Fatalf("invalid configs must not invoke CLIs: claude=%q codex=%q agy=%q", read(t, claudeLog), read(t, codexLog), read(t, agyLog))
+	}
+	if exists(filepath.Join(badHome, ".claude", "skills", "v2", "SKILL.md")) ||
+		exists(filepath.Join(badHome, ".codex", "skills", "v2", "SKILL.md")) ||
+		read(t, filepath.Join(badHome, ".gemini", "config", "skills", "v2", "SKILL.md")) != managedSkill {
+		t.Fatalf("invalid configs modified SKILL.md files")
+	}
+}

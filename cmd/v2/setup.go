@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -48,7 +49,14 @@ const (
 	pluginActive
 	pluginDisabled
 	pluginForeign
+	pluginInvalidConfig
 )
+
+type claudeInstalledEntry struct {
+	Scope       string `json:"scope"`
+	Version     string `json:"version"`
+	InstallPath string `json:"installPath"`
+}
 
 type claudePluginInfo struct {
 	state       pluginState
@@ -232,17 +240,20 @@ func isOurClaudePlugin(key, installPath string) bool {
 	return isOurPluginManifest(filepath.Join(installPath, ".claude-plugin", "plugin.json"))
 }
 
-func readClaudeEnabledPlugins(claudeRoot string) map[string]bool {
+func readClaudeEnabledPlugins(claudeRoot string) (map[string]bool, bool) {
 	data, err := os.ReadFile(filepath.Join(claudeRoot, "settings.json"))
 	if err != nil {
-		return nil
+		return nil, !errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, false
 	}
 
 	var settings struct {
 		EnabledPlugins map[string]json.RawMessage `json:"enabledPlugins"`
 	}
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil
+		return nil, true
 	}
 
 	enabled := make(map[string]bool, len(settings.EnabledPlugins))
@@ -253,25 +264,37 @@ func readClaudeEnabledPlugins(claudeRoot string) map[string]bool {
 		}
 	}
 
-	return enabled
+	return enabled, false
+}
+
+func readClaudeInstalledPlugins(claudeRoot string) (map[string][]claudeInstalledEntry, bool) {
+	data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "installed_plugins.json"))
+	if err != nil {
+		return nil, !errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, false
+	}
+
+	var installed struct {
+		Plugins map[string][]claudeInstalledEntry `json:"plugins"`
+	}
+	if err := json.Unmarshal(data, &installed); err != nil {
+		return nil, true
+	}
+
+	return installed.Plugins, false
 }
 
 func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
-	enabledPlugins := readClaudeEnabledPlugins(claudeRoot)
-
-	var installed struct {
-		Plugins map[string][]struct {
-			Scope       string `json:"scope"`
-			Version     string `json:"version"`
-			InstallPath string `json:"installPath"`
-		} `json:"plugins"`
-	}
-	if data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "installed_plugins.json")); err == nil {
-		_ = json.Unmarshal(data, &installed)
+	enabledPlugins, settingsInvalid := readClaudeEnabledPlugins(claudeRoot)
+	installedPlugins, installedInvalid := readClaudeInstalledPlugins(claudeRoot)
+	if settingsInvalid || installedInvalid {
+		return claudePluginInfo{state: pluginInvalidConfig}
 	}
 
-	keys := make([]string, 0, len(installed.Plugins))
-	for key := range installed.Plugins {
+	keys := make([]string, 0, len(installedPlugins))
+	for key := range installedPlugins {
 		if isV2PluginKey(key) {
 			keys = append(keys, key)
 		}
@@ -280,7 +303,7 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 
 	var disabled claudePluginInfo
 	for _, key := range keys {
-		for _, entry := range installed.Plugins[key] {
+		for _, entry := range installedPlugins[key] {
 			if entry.Scope != "user" || !isOurClaudePlugin(key, entry.InstallPath) {
 				continue
 			}
@@ -490,13 +513,28 @@ func dirFingerprint(root string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func skillSkipReason(skillPath string) (string, error) {
+func pluginBlockReason(skillPath string) (string, error) {
 	symPath, exists, err := inspectSkillPath(skillPath)
 	if err != nil {
 		return "", err
 	}
+	skillsDir := filepath.Dir(filepath.Dir(skillPath))
 	if symPath != "" {
-		return fmt.Sprintf("skipped (%s is a symlink)", symPath), nil
+		if symPath != skillsDir {
+			return fmt.Sprintf("skipped (%s is a symlink)", symPath), nil
+		}
+		got, err := os.ReadFile(skillPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return "", nil
+			}
+			return "", fmt.Errorf("read skill file: %w", err)
+		}
+		if !strings.Contains(string(got), setupMarker) {
+			return fmt.Sprintf("skipped (%s was not installed by v2 setup)", skillPath), nil
+		}
+
+		return "", nil
 	}
 	if !exists {
 		return "", nil
@@ -586,16 +624,21 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 			fmt.Printf("Claude Code: v2 plugin is disabled (run /plugin enable %s in Claude Code)\n", info.key)
 		}
 		return "", nil
+	case pluginInvalidConfig:
+		if !refresh {
+			fmt.Printf("Claude Code: skipped (could not parse Claude config under %s)\n", claudeRoot)
+		}
+		return "", nil
 	case pluginNone, pluginForeign:
 	}
 
-	skipReason, err := skillSkipReason(skillPath)
+	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
 		return "", err
 	}
-	if skipReason != "" {
+	if blockReason != "" {
 		if !refresh {
-			fmt.Printf("Claude Code: %s\n", skipReason)
+			fmt.Printf("Claude Code: %s\n", blockReason)
 		}
 		return "", nil
 	}
@@ -614,13 +657,50 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, refresh)
 }
 
-func readCodexConfig(configPath string) codexConfig {
-	var cfg codexConfig
-	if _, err := toml.DecodeFile(configPath, &cfg); err != nil {
-		return codexConfig{}
+func readCodexConfig(configPath string) (codexConfig, bool) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return codexConfig{}, !errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return codexConfig{}, false
 	}
 
-	return cfg
+	var raw struct {
+		Plugins      map[string]toml.Primitive `toml:"plugins"`
+		Marketplaces map[string]toml.Primitive `toml:"marketplaces"`
+	}
+	md, err := toml.Decode(string(data), &raw)
+	if err != nil {
+		return codexConfig{}, true
+	}
+
+	cfg := codexConfig{
+		Plugins:      make(map[string]codexPluginEntry, len(raw.Plugins)),
+		Marketplaces: make(map[string]codexMarketplaceEntry, len(raw.Marketplaces)),
+	}
+	for key, prim := range raw.Plugins {
+		var entry codexPluginEntry
+		if err := md.PrimitiveDecode(prim, &entry); err != nil {
+			if isV2PluginKey(key) {
+				return codexConfig{}, true
+			}
+			continue
+		}
+		cfg.Plugins[key] = entry
+	}
+	for key, prim := range raw.Marketplaces {
+		var entry codexMarketplaceEntry
+		if err := md.PrimitiveDecode(prim, &entry); err != nil {
+			if key == officialMarketplace {
+				return codexConfig{}, true
+			}
+			continue
+		}
+		cfg.Marketplaces[key] = entry
+	}
+
+	return cfg, false
 }
 
 func isOurCodexPlugin(marketplace, v2Dir string) bool {
@@ -691,7 +771,10 @@ func matchOurCodexPlugin(key string, ourCaches map[string]string) (string, strin
 }
 
 func inspectCodexPlugin(codexRoot string) codexPluginInfo {
-	cfg := readCodexConfig(filepath.Join(codexRoot, "config.toml"))
+	cfg, invalid := readCodexConfig(filepath.Join(codexRoot, "config.toml"))
+	if invalid {
+		return codexPluginInfo{state: pluginInvalidConfig}
+	}
 	ourCaches := findOurCodexCaches(codexRoot)
 	officialMP, hasOfficialMP := cfg.Marketplaces[officialMarketplace]
 	officialLocal := hasOfficialMP && strings.EqualFold(officialMP.SourceType, "local")
@@ -812,16 +895,21 @@ func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content stri
 			fmt.Printf("Codex: v2 plugin is disabled (enable %s in %s)\n", info.key, filepath.Join(codexRoot, "config.toml"))
 		}
 		return "", nil
+	case pluginInvalidConfig:
+		if !refresh {
+			fmt.Printf("Codex: skipped (could not parse %s)\n", filepath.Join(codexRoot, "config.toml"))
+		}
+		return "", nil
 	case pluginNone, pluginForeign:
 	}
 
-	skipReason, err := skillSkipReason(skillPath)
+	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
 		return "", err
 	}
-	if skipReason != "" {
+	if blockReason != "" {
 		if !refresh {
-			fmt.Printf("Codex: %s\n", skipReason)
+			fmt.Printf("Codex: %s\n", blockReason)
 		}
 		return "", nil
 	}
@@ -844,36 +932,42 @@ func isOurAntigravityPlugin(pluginDir string) bool {
 		isOurPluginManifest(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"))
 }
 
-func isAntigravityV2Disabled(geminiConfigRoot string) bool {
+func readAntigravityV2Disabled(geminiConfigRoot string) (bool, bool) {
 	data, err := os.ReadFile(filepath.Join(geminiConfigRoot, "config.json"))
 	if err != nil {
-		return false
+		return false, !errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return false, false
 	}
 
 	var cfg struct {
 		Plugins map[string]json.RawMessage `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return false
+		return false, true
 	}
 
 	raw, ok := cfg.Plugins["v2"]
 	if !ok {
-		return false
+		return false, false
 	}
 	var entry struct {
 		Enabled *bool `json:"enabled"`
 	}
 	if err := json.Unmarshal(raw, &entry); err != nil {
-		return false
+		return false, true
 	}
 
-	return entry.Enabled != nil && !*entry.Enabled
+	return entry.Enabled != nil && !*entry.Enabled, false
 }
 
 func inspectAntigravityPlugin(geminiConfigRoot string) pluginState {
 	pluginDir := filepath.Join(geminiConfigRoot, "plugins", "v2")
-	disabled := isAntigravityV2Disabled(geminiConfigRoot)
+	disabled, invalid := readAntigravityV2Disabled(geminiConfigRoot)
+	if invalid {
+		return pluginInvalidConfig
+	}
 	if dirExists(pluginDir) {
 		if !isOurAntigravityPlugin(pluginDir) {
 			return pluginForeign
@@ -925,16 +1019,21 @@ func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath,
 			fmt.Printf("Antigravity: skipped (%s is not the v2.video plugin)\n", filepath.Join(geminiConfigRoot, "plugins", "v2"))
 		}
 		return "", nil
+	case pluginInvalidConfig:
+		if !refresh {
+			fmt.Printf("Antigravity: skipped (could not parse %s)\n", filepath.Join(geminiConfigRoot, "config.json"))
+		}
+		return "", nil
 	case pluginNone:
 	}
 
-	skipReason, err := skillSkipReason(skillPath)
+	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
 		return "", err
 	}
-	if skipReason != "" {
+	if blockReason != "" {
 		if !refresh {
-			fmt.Printf("Antigravity: %s\n", skipReason)
+			fmt.Printf("Antigravity: %s\n", blockReason)
 		}
 		return "", nil
 	}
@@ -1111,6 +1210,53 @@ func refreshManagedSkillFile(path, content string) (bool, error) {
 	return true, nil
 }
 
+func anyTargetLinksFallback(targets []agentTarget, fallback agentTarget) bool {
+	fallbackSkillsDir := filepath.Dir(filepath.Dir(fallback.skillPath))
+	fallbackResolved, err := filepath.EvalSymlinks(fallbackSkillsDir)
+	if err != nil {
+		return false
+	}
+
+	for _, target := range targets {
+		if !anyDirExists(target.detectDirs) {
+			continue
+		}
+		targetSkillsDir := filepath.Dir(filepath.Dir(target.skillPath))
+		info, err := os.Lstat(targetSkillsDir)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(targetSkillsDir); err == nil && resolved == fallbackResolved {
+			return true
+		}
+	}
+
+	return false
+}
+
+func syncFallbackAfterConcrete(targets []agentTarget, fallback agentTarget, content string) error {
+	if anyTargetLinksFallback(targets, fallback) {
+		updated, err := refreshManagedSkillFile(fallback.skillPath, content)
+		if err != nil {
+			return err
+		}
+		if updated {
+			fmt.Printf("%s: updated (%s)\n", fallback.name, fallback.skillPath)
+		}
+		return nil
+	}
+
+	removed, err := removeManagedSkillFile(fallback.skillPath)
+	if err != nil {
+		return err
+	}
+	if removed {
+		fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
+	}
+
+	return nil
+}
+
 func refreshTarget(target agentTarget, content string) (string, error) {
 	if target.syncTarget != nil {
 		return target.syncTarget(content, true)
@@ -1141,11 +1287,8 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	}
 
 	if concreteMatched > 0 {
-		removed, err := removeManagedSkillFile(fallback.skillPath)
-		if err != nil {
+		if err := syncFallbackAfterConcrete(targets, fallback, content); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
-		} else if removed {
-			fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
 		}
 	} else {
 		updated, err := refreshManagedSkillFile(fallback.skillPath, content)
@@ -1196,13 +1339,8 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 		if _, err := setupTarget(fallback, content); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
 		}
-	} else {
-		removed, err := removeManagedSkillFile(fallback.skillPath)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
-		} else if removed {
-			fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
-		}
+	} else if err := syncFallbackAfterConcrete(targets, fallback, content); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
 	}
 
 	if pluginTip != "" {
