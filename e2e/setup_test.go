@@ -15,13 +15,20 @@ func wantSetupSkill(t *testing.T) string {
 	return strings.TrimRight(read(t, "../plugin/skills/v2/SKILL.md"), "\n") + "\n\n" + testSetupMarker + "\n"
 }
 
-func pathWithoutClaude() string {
+func pathWithoutAgentCLIs() string {
 	var kept []string
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir == "" {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(dir, "claude")); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		skip := false
+		for _, name := range []string{"claude", "codex", "agy"} {
+			if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				skip = true
+				break
+			}
+		}
+		if skip {
 			continue
 		}
 		kept = append(kept, dir)
@@ -71,11 +78,102 @@ esac
 	must(t, os.WriteFile(path, []byte(script), 0o755))
 }
 
+func writeFakeCodex(t *testing.T, dir string) {
+	t.Helper()
+	script := `#!/bin/sh
+set -eu
+echo "${CODEX_HOME:-}|$*" >> "$FAKE_CODEX_LOG"
+case "${FAKE_CODEX_MODE:-install}" in
+  fail)
+    exit 1
+    ;;
+  install)
+    case "$*" in
+      "plugin marketplace add agentnativeinc/v2")
+        mkdir -p "$CODEX_HOME/.tmp/marketplaces/agentnativeinc"
+        exit 0
+        ;;
+      "plugin add v2@agentnativeinc")
+        mkdir -p "$CODEX_HOME/plugins/cache/agentnativeinc/v2/0.0.2/skills/v2"
+        printf 'v1\n' > "$CODEX_HOME/plugins/cache/agentnativeinc/v2/0.0.2/skills/v2/SKILL.md"
+        cat > "$CODEX_HOME/config.toml" <<'TOML'
+[marketplaces.agentnativeinc]
+source_type = "git"
+source = "https://github.com/agentnativeinc/v2.git"
+
+[plugins."v2@agentnativeinc"]
+enabled = true
+TOML
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
+  bump)
+    case "$*" in
+      "plugin marketplace upgrade agentnativeinc")
+        mkdir -p "$CODEX_HOME/.tmp/marketplaces/agentnativeinc"
+        : > "$CODEX_HOME/.tmp/marketplaces/agentnativeinc/.upgraded"
+        exit 0
+        ;;
+      "plugin add v2@agentnativeinc")
+        if [ -f "$CODEX_HOME/.tmp/marketplaces/agentnativeinc/.upgraded" ]; then
+          mkdir -p "$CODEX_HOME/plugins/cache/agentnativeinc/v2/0.0.2/skills/v2"
+          printf 'v2\n' > "$CODEX_HOME/plugins/cache/agentnativeinc/v2/0.0.2/skills/v2/SKILL.md"
+        fi
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
+  noop)
+    exit 0
+    ;;
+esac
+`
+	path := filepath.Join(dir, "codex")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(path, []byte(script), 0o755))
+}
+
+func writeFakeAgy(t *testing.T, dir string) {
+	t.Helper()
+	script := `#!/bin/sh
+set -eu
+echo "${HOME:-}|$*" >> "$FAKE_AGY_LOG"
+case "${FAKE_AGY_MODE:-install}" in
+  fail)
+    exit 1
+    ;;
+  install)
+    if [ "$*" = "plugin install https://github.com/agentnativeinc/v2" ]; then
+      mkdir -p "$HOME/.gemini/config/plugins/v2/skills/v2"
+      printf 'v1\n' > "$HOME/.gemini/config/plugins/v2/skills/v2/SKILL.md"
+    fi
+    exit 0
+    ;;
+  bump)
+    if [ "$*" = "plugin install https://github.com/agentnativeinc/v2" ]; then
+      mkdir -p "$HOME/.gemini/config/plugins/v2/skills/v2"
+      printf 'v2\n' > "$HOME/.gemini/config/plugins/v2/skills/v2/SKILL.md"
+    fi
+    exit 0
+    ;;
+  noop)
+    exit 0
+    ;;
+esac
+`
+	path := filepath.Join(dir, "agy")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(path, []byte(script), 0o755))
+}
+
 func setupEnv(home string, extra ...string) []string {
 	env := make([]string, 0, 5+len(extra))
 	env = append(env,
 		"HOME="+home,
-		"PATH="+pathWithoutClaude(),
+		"PATH="+pathWithoutAgentCLIs(),
 		"XDG_CONFIG_HOME=",
 		"CLAUDE_CONFIG_DIR=",
 		"CODEX_HOME=",
@@ -291,31 +389,45 @@ func TestSetupInstallsWhenPluginInactiveOrScoped(t *testing.T) {
 		t.Fatalf("disabled_user_plugin: settings modified: %q", got)
 	}
 
-	codexCases := []struct {
-		name   string
-		config string
-	}{
-		{
-			name:   "disabled",
-			config: "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n",
-		},
-		{
-			name:   "cached_only",
-			config: "[marketplaces.agentnativeinc]\nsource_type = \"local\"\n",
-		},
+	codexCachedHome := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(codexCachedHome, ".codex", "plugins", "cache", "agentnativeinc", "v2"), 0o755))
+	put(t, codexCachedHome, ".codex/config.toml", "[marketplaces.agentnativeinc]\nsource_type = \"local\"\n")
+	codexCachedOut := mustRun(t, codexCachedHome, setupEnv(codexCachedHome), "setup")
+	if !strings.Contains(codexCachedOut, "Codex: installed") {
+		t.Fatalf("codex cached_only: expected standalone Codex skill install, got:\n%s", codexCachedOut)
+	}
+	if got := read(t, filepath.Join(codexCachedHome, ".codex", "skills", "v2", "SKILL.md")); got != want {
+		t.Fatalf("codex cached_only: installed skill mismatch")
 	}
 
-	for _, tc := range codexCases {
-		home := t.TempDir()
-		must(t, os.MkdirAll(filepath.Join(home, ".codex", "plugins", "cache", "agentnativeinc", "v2"), 0o755))
-		put(t, home, ".codex/config.toml", tc.config)
-		out := mustRun(t, home, setupEnv(home), "setup")
-		if !strings.Contains(out, "Codex: installed") {
-			t.Fatalf("codex %s: expected standalone Codex skill install, got:\n%s", tc.name, out)
-		}
-		if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != want {
-			t.Fatalf("codex %s: installed skill mismatch", tc.name)
-		}
+	codexDisabledHome := t.TempDir()
+	codexDisabledCfg := "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n"
+	must(t, os.MkdirAll(filepath.Join(codexDisabledHome, ".codex", "plugins", "cache", "agentnativeinc", "v2"), 0o755))
+	put(t, codexDisabledHome, ".codex/config.toml", codexDisabledCfg)
+	codexDisabledOut := mustRun(t, codexDisabledHome, setupEnv(codexDisabledHome), "setup")
+	if !strings.Contains(codexDisabledOut, "Codex: v2 plugin is disabled") {
+		t.Fatalf("codex disabled: expected disabled notice, got:\n%s", codexDisabledOut)
+	}
+	if exists(filepath.Join(codexDisabledHome, ".codex", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("codex disabled: did not expect standalone skill install")
+	}
+	if got := read(t, filepath.Join(codexDisabledHome, ".codex", "config.toml")); got != codexDisabledCfg {
+		t.Fatalf("codex disabled: config.toml modified: %q", got)
+	}
+
+	agyDisabledHome := t.TempDir()
+	agyDisabledCfg := `{"plugins":{"v2":{"enabled":false}}}`
+	must(t, os.MkdirAll(filepath.Join(agyDisabledHome, ".gemini", "config", "plugins", "v2"), 0o755))
+	put(t, agyDisabledHome, ".gemini/config/config.json", agyDisabledCfg)
+	agyDisabledOut := mustRun(t, agyDisabledHome, setupEnv(agyDisabledHome), "setup")
+	if !strings.Contains(agyDisabledOut, "Antigravity: v2 plugin is disabled") {
+		t.Fatalf("antigravity disabled: expected disabled notice, got:\n%s", agyDisabledOut)
+	}
+	if exists(filepath.Join(agyDisabledHome, ".gemini", "config", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("antigravity disabled: did not expect standalone skill install")
+	}
+	if got := read(t, filepath.Join(agyDisabledHome, ".gemini", "config", "config.json")); got != agyDisabledCfg {
+		t.Fatalf("antigravity disabled: config.json modified: %q", got)
 	}
 }
 
@@ -426,7 +538,7 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 
 	claudeRoot := filepath.Join(home, ".claude")
 	put(t, home, ".claude/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
-	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutClaude()
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
 	envFor := func(mode string) []string {
 		return setupEnv(home, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
 	}
@@ -521,6 +633,201 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 		t.Fatalf("offline fallback missing expected output:\n%s", offlineOut)
 	}
 	if got := read(t, filepath.Join(offlineHome, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
+		t.Fatalf("offline fallback SKILL.md mismatch")
+	}
+}
+
+func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
+	home := t.TempDir()
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	agyLog := filepath.Join(t.TempDir(), "agy.log")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	writeFakeCodex(t, fakeBin)
+	writeFakeAgy(t, fakeBin)
+
+	codexRoot := filepath.Join(home, ".codex")
+	geminiConfigRoot := filepath.Join(home, ".gemini", "config")
+	must(t, os.MkdirAll(filepath.Join(home, ".gemini", "antigravity"), 0o755))
+	put(t, home, ".codex/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
+	put(t, home, ".gemini/config/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
+
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+	envFor := func(codexMode, agyMode string) []string {
+		return setupEnv(
+			home,
+			"PATH="+pathWithFake,
+			"FAKE_CODEX_LOG="+codexLog,
+			"FAKE_CODEX_MODE="+codexMode,
+			"FAKE_AGY_LOG="+agyLog,
+			"FAKE_AGY_MODE="+agyMode,
+		)
+	}
+
+	// 1. Fresh install installs plugins directly and removes stale managed SKILL.md files.
+	out := mustRun(t, home, envFor("install", "install"), "setup")
+	if !strings.Contains(out, "Codex: installed plugin (v2@agentnativeinc), removed old skill") {
+		t.Fatalf("codex install plugin: got:\n%s", out)
+	}
+	if !strings.Contains(out, "Antigravity: installed plugin (v2), removed old skill") {
+		t.Fatalf("antigravity install plugin: got:\n%s", out)
+	}
+	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected stale standalone skills to be removed after plugin installs")
+	}
+	wantCodexInstall := codexRoot + "|plugin marketplace add agentnativeinc/v2\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
+	if got := read(t, codexLog); got != wantCodexInstall {
+		t.Fatalf("unexpected codex install calls:\n%s", got)
+	}
+	if got := read(t, agyLog); got != home+"|plugin install https://github.com/agentnativeinc/v2\n" {
+		t.Fatalf("unexpected agy install calls:\n%s", got)
+	}
+
+	// 2. Active update reports updated plugin when cached plugin files change.
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	out = mustRun(t, home, envFor("bump", "bump"), "setup")
+	if !strings.Contains(out, "Codex: updated plugin (v2@agentnativeinc)") ||
+		!strings.Contains(out, "Antigravity: updated plugin (v2)") {
+		t.Fatalf("expected updated plugins: got:\n%s", out)
+	}
+	wantCodexUpdate := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
+	if got := read(t, codexLog); got != wantCodexUpdate {
+		t.Fatalf("unexpected codex update calls:\n%s", got)
+	}
+	if got := read(t, agyLog); got != home+"|plugin install https://github.com/agentnativeinc/v2\n" {
+		t.Fatalf("unexpected agy update calls:\n%s", got)
+	}
+
+	// 3. Up-to-date plugins report already installed on setup and stay quiet on --refresh.
+	out = mustRun(t, home, envFor("noop", "noop"), "setup")
+	if !strings.Contains(out, "Codex: v2 plugin already installed") ||
+		!strings.Contains(out, "Antigravity: v2 plugin already installed") {
+		t.Fatalf("noop plugins: got:\n%s", out)
+	}
+	refreshOut := mustRun(t, home, envFor("noop", "noop"), "setup", "--refresh")
+	if strings.Contains(refreshOut, "Codex:") || strings.Contains(refreshOut, "Antigravity:") {
+		t.Fatalf("noop refresh should stay quiet:\n%s", refreshOut)
+	}
+
+	// 4. Disabled plugins never invoke codex/agy CLIs and get no standalone SKILL.md.
+	put(t, home, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n")
+	put(t, home, ".gemini/config/config.json", `{"plugins":{"v2":{"enabled":false}}}`)
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	out = mustRun(t, home, envFor("install", "install"), "setup")
+	if !strings.Contains(out, "Codex: v2 plugin is disabled") ||
+		!strings.Contains(out, "Antigravity: v2 plugin is disabled") {
+		t.Fatalf("disabled plugins: got:\n%s", out)
+	}
+	if read(t, codexLog) != "" || read(t, agyLog) != "" {
+		t.Fatalf("disabled plugins should not invoke CLIs: codex=%q agy=%q", read(t, codexLog), read(t, agyLog))
+	}
+	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatalf("disabled plugins should not create standalone skills")
+	}
+}
+
+func TestSetupCodexAndAntigravityEdgeCases(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	agyLog := filepath.Join(t.TempDir(), "agy.log")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	writeFakeCodex(t, fakeBin)
+	writeFakeAgy(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+
+	// Fallback ~/.local/bin/codex and ~/.local/bin/agy detection works when absent from PATH.
+	localHome := t.TempDir()
+	localCodexLog := filepath.Join(t.TempDir(), "local-codex.log")
+	localAgyLog := filepath.Join(t.TempDir(), "local-agy.log")
+	put(t, filepath.Dir(localCodexLog), filepath.Base(localCodexLog), "")
+	put(t, filepath.Dir(localAgyLog), filepath.Base(localAgyLog), "")
+	writeFakeCodex(t, filepath.Join(localHome, ".local", "bin"))
+	writeFakeAgy(t, filepath.Join(localHome, ".local", "bin"))
+	must(t, os.MkdirAll(filepath.Join(localHome, ".codex"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(localHome, ".gemini", "antigravity"), 0o755))
+	localOut := mustRun(t, localHome, setupEnv(
+		localHome,
+		"FAKE_CODEX_LOG="+localCodexLog,
+		"FAKE_CODEX_MODE=install",
+		"FAKE_AGY_LOG="+localAgyLog,
+		"FAKE_AGY_MODE=install",
+	), "setup")
+	if !strings.Contains(localOut, "Codex: installed plugin (v2@agentnativeinc)") ||
+		!strings.Contains(localOut, "Antigravity: installed plugin (v2)") {
+		t.Fatalf("~/.local/bin fallback failed:\n%s", localOut)
+	}
+
+	// 6. User-owned SKILL.md and symlinks never trigger CLIs and are preserved.
+	ownedHome := t.TempDir()
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	put(t, ownedHome, ".codex/skills/v2/SKILL.md", "MY CODEX SKILL\n")
+	put(t, ownedHome, ".gemini/config/skills/v2/SKILL.md", "MY AGY SKILL\n")
+	ownedOut := mustRun(t, ownedHome, setupEnv(
+		ownedHome,
+		"PATH="+pathWithFake,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_CODEX_MODE=install",
+		"FAKE_AGY_LOG="+agyLog,
+		"FAKE_AGY_MODE=install",
+	), "setup")
+	if !strings.Contains(ownedOut, "Codex: skipped") || !strings.Contains(ownedOut, "Antigravity: skipped") {
+		t.Fatalf("user-owned SKILL.md not skipped:\n%s", ownedOut)
+	}
+	if read(t, filepath.Join(ownedHome, ".codex", "skills", "v2", "SKILL.md")) != "MY CODEX SKILL\n" ||
+		read(t, filepath.Join(ownedHome, ".gemini", "config", "skills", "v2", "SKILL.md")) != "MY AGY SKILL\n" {
+		t.Fatalf("user-owned SKILL.md modified")
+	}
+	if read(t, codexLog) != "" || read(t, agyLog) != "" {
+		t.Fatalf("user-owned SKILL.md should not invoke CLIs: codex=%q agy=%q", read(t, codexLog), read(t, agyLog))
+	}
+
+	symHome := t.TempDir()
+	put(t, symHome, "dot/v2.md", "src\n")
+	must(t, os.MkdirAll(filepath.Join(symHome, ".codex", "skills", "v2"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(symHome, ".gemini", "config", "skills", "v2"), 0o755))
+	must(t, os.Symlink(filepath.Join(symHome, "dot", "v2.md"), filepath.Join(symHome, ".codex", "skills", "v2", "SKILL.md")))
+	must(t, os.Symlink(filepath.Join(symHome, "dot", "v2.md"), filepath.Join(symHome, ".gemini", "config", "skills", "v2", "SKILL.md")))
+	symOut := mustRun(t, symHome, setupEnv(
+		symHome,
+		"PATH="+pathWithFake,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_CODEX_MODE=install",
+		"FAKE_AGY_LOG="+agyLog,
+		"FAKE_AGY_MODE=install",
+	), "setup")
+	if !strings.Contains(symOut, "Codex: skipped") || !strings.Contains(symOut, "Antigravity: skipped") ||
+		read(t, filepath.Join(symHome, "dot", "v2.md")) != "src\n" {
+		t.Fatalf("symlink SKILL.md not preserved:\n%s", symOut)
+	}
+	if read(t, codexLog) != "" || read(t, agyLog) != "" {
+		t.Fatalf("symlink SKILL.md should not invoke CLIs: codex=%q agy=%q", read(t, codexLog), read(t, agyLog))
+	}
+
+	// 7. Offline / failing CLIs fall back cleanly to standalone SKILL.md.
+	offlineHome := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(offlineHome, ".codex"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(offlineHome, ".gemini", "config"), 0o755))
+	offlineOut := mustRun(t, offlineHome, setupEnv(
+		offlineHome,
+		"PATH="+pathWithFake,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_CODEX_MODE=fail",
+		"FAKE_AGY_LOG="+agyLog,
+		"FAKE_AGY_MODE=fail",
+	), "setup")
+	if !strings.Contains(offlineOut, "Codex: installed") || !strings.Contains(offlineOut, "Antigravity: installed") {
+		t.Fatalf("offline fallback missing expected output:\n%s", offlineOut)
+	}
+	want := wantSetupSkill(t)
+	if read(t, filepath.Join(offlineHome, ".codex", "skills", "v2", "SKILL.md")) != want ||
+		read(t, filepath.Join(offlineHome, ".gemini", "config", "skills", "v2", "SKILL.md")) != want {
 		t.Fatalf("offline fallback SKILL.md mismatch")
 	}
 }

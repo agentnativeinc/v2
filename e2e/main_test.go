@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	bin = filepath.Join(dir, "v2")
-	goBuild(bin, "")
+	goBuild(bin, "-X main.macOSCodexCLI=")
 	home := isolateHome()
 	code := m.Run()
 	_ = os.RemoveAll(dir)
