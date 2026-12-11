@@ -94,6 +94,7 @@ func runUpdate() error {
 	}
 	if !newer(r.Latest, version) {
 		fmt.Printf("v2 %s is up to date (latest is %s)\n", version, r.Latest)
+		_ = runSetup(true)
 		return nil
 	}
 	exe, err := os.Executable()
