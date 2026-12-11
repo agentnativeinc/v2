@@ -1,5 +1,5 @@
 ---
-description: Sign in to v2 or create an account so this computer is connected.
+description: Sign in to v2 or create an account.
 ---
 
 # Sign in to v2

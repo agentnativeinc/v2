@@ -131,7 +131,7 @@ func TestSetupFallbackToAgentsDir(t *testing.T) {
 	// Adding a concrete agent cleans up the managed ~/.agents fallback copy.
 	must(t, os.MkdirAll(filepath.Join(home, ".codex"), 0o755))
 	out = mustRun(t, home, env, "setup")
-	if !strings.Contains(out, "Codex: installed") || !strings.Contains(out, "Agents: removed redundant fallback") {
+	if !strings.Contains(out, "Codex: installed") || !strings.Contains(out, "Agents: removed extra copy") {
 		t.Fatalf("expected Codex install and fallback removal, got:\n%s", out)
 	}
 	if exists(fallback) {
@@ -178,7 +178,7 @@ func TestSetupSkipsAgentsWithPluginInstalled(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
 
 	out := mustRun(t, home, env, "setup")
-	if !strings.Contains(out, "Claude Code: v2 plugin already installed (removed standalone skill") {
+	if !strings.Contains(out, "Claude Code: v2 plugin already installed, removed old skill") {
 		t.Fatalf("expected Claude plugin migration notice, got:\n%s", out)
 	}
 	if !strings.Contains(out, "Codex: v2 plugin already installed") {

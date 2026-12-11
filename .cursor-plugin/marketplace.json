@@ -7,7 +7,7 @@
     {
       "name": "v2",
       "source": "./plugin",
-      "description": "Version control for video. Your agent saves every version of a video it makes or edits, with the v2 CLI and v2.video."
+      "description": "Version control for video. Your agent saves every version of a video it makes or edits with v2 and v2.video."
     }
   ]
 }

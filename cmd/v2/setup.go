@@ -28,7 +28,7 @@ func setupCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Install the v2 agent skill for detected coding agents",
+		Short: "Install the v2 skill for your coding agents",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			return runSetup(remove)
@@ -414,7 +414,7 @@ func setupTarget(target agentTarget, content string) (string, error) {
 			return "", err
 		}
 		if removed {
-			fmt.Printf("%s: v2 plugin already installed (removed standalone skill %s)\n", target.name, target.skillPath)
+			fmt.Printf("%s: v2 plugin already installed, removed old skill (%s)\n", target.name, target.skillPath)
 		} else {
 			fmt.Printf("%s: v2 plugin already installed\n", target.name)
 		}
@@ -465,15 +465,15 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
 		} else if removed {
-			fmt.Printf("%s: removed redundant fallback (%s)\n", fallback.name, fallback.skillPath)
+			fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
 		}
 	}
 
 	if pluginTip != "" {
-		fmt.Printf("For the full Claude Code plugin (sign-in notice and /v2:login): %s\n", pluginTip)
+		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
 	}
 	if _, err := readLogin(); err != nil {
-		fmt.Println("Next: run `v2 login` to sign in.")
+		fmt.Println("Run `v2 login` to sign in.")
 	}
 
 	return errors.Join(errs...)

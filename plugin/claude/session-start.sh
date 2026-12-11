@@ -14,5 +14,5 @@ ctx="If this session makes or edits a video, load the v2 skill first and follow 
 if [ -f "$login_file" ]; then
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ctx"
 else
-  printf '{"systemMessage":"v2: not signed in. Run /v2:login to sign in.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ctx"
+  printf '{"systemMessage":"v2: not signed in. Run /v2:login.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ctx"
 fi
