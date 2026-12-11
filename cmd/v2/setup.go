@@ -24,14 +24,20 @@ type agentTarget struct {
 }
 
 func setupCmd() *cobra.Command {
-	return &cobra.Command{
+	var refresh bool
+
+	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Install the v2 skill for your coding agents",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return runSetup()
+			return runSetup(refresh)
 		},
 	}
+	cmd.Flags().BoolVar(&refresh, "refresh", false, "")
+	_ = cmd.Flags().MarkHidden("refresh")
+
+	return cmd
 }
 
 func setupSkillContent() string {
@@ -353,13 +359,117 @@ func removeManagedSkillFile(path string) (bool, error) {
 	return true, nil
 }
 
-func runSetup() error {
+func runSetup(refresh bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("home directory: %w", err)
 	}
 
-	return installSetup(agentTargets(home), fallbackTarget(home))
+	targets := agentTargets(home)
+	fallback := fallbackTarget(home)
+	if refresh {
+		return refreshSetup(targets, fallback)
+	}
+
+	return installSetup(targets, fallback)
+}
+
+func refreshManagedSkillFile(path, content string) (bool, bool, error) {
+	symPath, exists, err := inspectSkillPath(path)
+	if err != nil {
+		return false, false, err
+	}
+	if symPath != "" || !exists {
+		return false, false, nil
+	}
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		return false, false, fmt.Errorf("read skill file: %w", err)
+	}
+	if !strings.Contains(string(got), setupMarker) {
+		return false, false, nil
+	}
+	if string(got) == content {
+		return false, true, nil
+	}
+
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return false, false, fmt.Errorf("write skill file: %w", err)
+	}
+
+	return true, true, nil
+}
+
+func refreshTarget(target agentTarget, content string) (bool, bool, error) {
+	if target.hasPlugin != nil && target.hasPlugin() {
+		removed, err := removeManagedSkillFile(target.skillPath)
+		if removed {
+			fmt.Printf("%s: v2 plugin already installed, removed old skill (%s)\n", target.name, target.skillPath)
+		}
+		return true, false, err
+	}
+
+	updated, managed, err := refreshManagedSkillFile(target.skillPath, content)
+	if err != nil {
+		return false, false, err
+	}
+	if updated {
+		fmt.Printf("%s: updated (%s)\n", target.name, target.skillPath)
+	}
+
+	return false, managed, nil
+}
+
+func refreshSetup(targets []agentTarget, fallback agentTarget) error {
+	content := setupSkillContent()
+	concreteMatched := 0
+	managed := 0
+	hasAnyPlugin := false
+	var errs []error
+
+	for _, target := range targets {
+		if anyDirExists(target.detectDirs) {
+			concreteMatched++
+		}
+		hasPlugin, isManaged, err := refreshTarget(target, content)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
+		}
+		if hasPlugin {
+			hasAnyPlugin = true
+		}
+		if isManaged {
+			managed++
+		}
+	}
+
+	if concreteMatched > 0 {
+		removed, err := removeManagedSkillFile(fallback.skillPath)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+		} else if removed {
+			fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
+		}
+	} else {
+		updated, isManaged, err := refreshManagedSkillFile(fallback.skillPath, content)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+		} else {
+			if isManaged {
+				managed++
+			}
+			if updated {
+				fmt.Printf("%s: updated (%s)\n", fallback.name, fallback.skillPath)
+			}
+		}
+	}
+
+	if managed == 0 && !hasAnyPlugin && concreteMatched > 0 {
+		fmt.Println("Run `v2 setup` to install the v2 skill for your coding agents.")
+	}
+
+	return errors.Join(errs...)
 }
 
 func setupTarget(target agentTarget, content string) (string, error) {
