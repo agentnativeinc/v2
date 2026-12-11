@@ -73,6 +73,6 @@ Run `v2 init`, `v2 save`, and `v2 push` as separate single commands. Never chain
 
     Not saved in v2. To save it later, run these in `<full path of the project folder>`: `v2 init`, then `v2 save -m "<title>" --prompt "<the user's request, word for word>" --change "<what you made or changed>" --render "<path of the video in the folder>"`, then `v2 push`.
 
-  - When saved locally and not pushed, prefix with `v2 login`, then `v2 push` if not signed in:
+  - When saved locally and not pushed, omit "Want me to push it?" if the user already said no to pushing:
 
-    Saved on this computer, not pushed to v2.video. To push it later, run this in `<full path of the project folder>`: `v2 push`.
+    Saved locally, not pushed yet. Want me to push it?

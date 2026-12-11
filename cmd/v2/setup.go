@@ -24,19 +24,14 @@ type agentTarget struct {
 }
 
 func setupCmd() *cobra.Command {
-	var remove bool
-
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "setup",
 		Short: "Install the v2 skill for your coding agents",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return runSetup(remove)
+			return runSetup()
 		},
 	}
-	cmd.Flags().BoolVar(&remove, "remove", false, "Remove v2 skill files installed by setup")
-
-	return cmd
 }
 
 func setupSkillContent() string {
@@ -333,82 +328,43 @@ func installSkillFile(path, content string) (string, error) {
 	return verb, nil
 }
 
-func removeManagedSkillFile(path string) (bool, string, error) {
+func removeManagedSkillFile(path string) (bool, error) {
 	symPath, exists, err := inspectSkillPath(path)
 	if err != nil {
-		return false, "", err
+		return false, err
 	}
-	if symPath != "" {
-		return false, symPath + " is a symlink", nil
-	}
-	if !exists {
-		return false, "", nil
+	if symPath != "" || !exists {
+		return false, nil
 	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {
-		return false, "", fmt.Errorf("read skill file: %w", err)
+		return false, fmt.Errorf("read skill file: %w", err)
 	}
 	if !strings.Contains(string(got), setupMarker) {
-		return false, path + " was not installed by v2 setup", nil
+		return false, nil
 	}
 
 	if err := os.Remove(path); err != nil {
-		return false, "", fmt.Errorf("remove %s: %w", path, err)
+		return false, fmt.Errorf("remove %s: %w", path, err)
 	}
 	_ = os.Remove(filepath.Dir(path))
 
-	return true, "", nil
+	return true, nil
 }
 
-func runSetup(remove bool) error {
+func runSetup() error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("home directory: %w", err)
 	}
 
-	targets := agentTargets(home)
-	fallback := fallbackTarget(home)
-	if remove {
-		return removeSetup(append(targets, fallback))
-	}
-
-	return installSetup(targets, fallback)
-}
-
-func removeSetup(targets []agentTarget) error {
-	removed := 0
-	skipped := 0
-	var errs []error
-
-	for _, target := range targets {
-		ok, skipMsg, err := removeManagedSkillFile(target.skillPath)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
-			continue
-		}
-		if skipMsg != "" {
-			fmt.Printf("%s: skipped (%s)\n", target.name, skipMsg)
-			skipped++
-			continue
-		}
-		if !ok {
-			continue
-		}
-		fmt.Printf("%s: removed (%s)\n", target.name, target.skillPath)
-		removed++
-	}
-
-	if removed == 0 && skipped == 0 && len(errs) == 0 {
-		fmt.Println("No v2 skill files found.")
-	}
-
-	return errors.Join(errs...)
+	return installSetup(agentTargets(home), fallbackTarget(home))
 }
 
 func setupTarget(target agentTarget, content string) (string, error) {
 	if target.hasPlugin != nil && target.hasPlugin() {
-		removed, _, err := removeManagedSkillFile(target.skillPath)
+		removed, err := removeManagedSkillFile(target.skillPath)
 		if err != nil {
 			fmt.Printf("%s: v2 plugin already installed\n", target.name)
 			return "", err
@@ -461,7 +417,7 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
 		}
 	} else {
-		removed, _, err := removeManagedSkillFile(fallback.skillPath)
+		removed, err := removeManagedSkillFile(fallback.skillPath)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
 		} else if removed {

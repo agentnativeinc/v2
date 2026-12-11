@@ -27,7 +27,7 @@ func setupEnv(home string, extra ...string) []string {
 	return append(env, extra...)
 }
 
-func TestSetupInstallsUpdatesAndRemoves(t *testing.T) {
+func TestSetupInstallsAndUpdates(t *testing.T) {
 	home := t.TempDir()
 	env := setupEnv(home)
 
@@ -80,18 +80,6 @@ func TestSetupInstallsUpdatesAndRemoves(t *testing.T) {
 		t.Fatalf("Cursor skill not restored to embedded SKILL.md")
 	}
 
-	mustRun(t, home, env, "setup", "--remove")
-	for _, path := range skillPaths {
-		if exists(path) {
-			t.Fatalf("expected %s to be removed", path)
-		}
-	}
-
-	out = mustRun(t, home, env, "setup", "--remove")
-	if !strings.Contains(out, "No v2 skill files found.") {
-		t.Fatalf("expected empty remove notice, got:\n%s", out)
-	}
-
 	// Antigravity CLI/legacy directories also install into ~/.gemini/config/skills/v2/SKILL.md.
 	for _, detectDir := range []string{".gemini/antigravity-cli", ".gemini/antigravity"} {
 		agyHome := t.TempDir()
@@ -139,14 +127,6 @@ func TestSetupFallbackToAgentsDir(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != want {
 		t.Fatalf("Codex skill mismatch")
-	}
-
-	out = mustRun(t, home, env, "setup", "--remove")
-	if !strings.Contains(out, "Codex: removed") {
-		t.Fatalf("expected Codex removed notice, got:\n%s", out)
-	}
-	if exists(filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) {
-		t.Fatalf("expected Codex skill to be removed")
 	}
 
 	// When both ~/.codex and ~/.agents already exist, ~/.agents is not written.
@@ -300,16 +280,6 @@ func TestSetupPreservesUnownedFilesAndSymlinks(t *testing.T) {
 		}
 	}
 
-	rmOut := mustRun(t, home, env, "setup", "--remove")
-	for _, agent := range []string{"Claude Code: skipped", "Codex: skipped", "Cursor: skipped", "OpenCode: skipped"} {
-		if !strings.Contains(rmOut, agent) {
-			t.Fatalf("remove missing %q in:\n%s", agent, rmOut)
-		}
-	}
-	if strings.Contains(rmOut, "No v2 skill files found.") {
-		t.Fatalf("did not expect empty notice when skipped targets were printed:\n%s", rmOut)
-	}
-
 	if got := read(t, filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")); got != "MY OWN SKILL\n" {
 		t.Fatalf("user-authored skill modified: %q", got)
 	}
@@ -377,10 +347,5 @@ func TestSetupRespectsClaudeConfigDirAndCodexHome(t *testing.T) {
 	}
 	if exists(filepath.Join(home, ".agents", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("did not expect fallback .agents skill when custom config dirs matched")
-	}
-
-	mustRun(t, home, env, "setup", "--remove")
-	if exists(filepath.Join(claudeCfg, "skills", "v2", "SKILL.md")) || exists(filepath.Join(codexCfg, "skills", "v2", "SKILL.md")) {
-		t.Fatalf("expected custom config skills to be removed")
 	}
 }
