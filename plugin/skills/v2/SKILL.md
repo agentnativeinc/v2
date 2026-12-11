@@ -48,7 +48,7 @@ Right after `v2 save`, check whether this computer is already signed in by runni
 Then decide whether to run `v2 push`:
 
 - If this project already has a v2.video link, run `v2 push` so the link stays current.
-- If this is the first push and the project includes the user's own imported or pre-existing footage, audio, or photos, ask once in one line: "Push this privately to your v2.video account? Only you can see it." Personal media must not leave the user's machine unasked. Push only on yes.
+- If this is the first push and the project includes the user's own imported or pre-existing footage, audio, or photos, ask once in one line: "Push this to your v2.video account? Only you can see it." Personal media must not leave the user's machine unasked. Push only on yes.
 - If this is the first push and all media was generated in this project, run `v2 push`.
 
 If `v2 push` still says the user is not signed in, for example when an old token was revoked, run step 5 and retry `v2 push`. When `v2 push` succeeds, give the user the link it prints in one short line.
