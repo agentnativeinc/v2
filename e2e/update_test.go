@@ -289,8 +289,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 	siteC, envC, _, linkC := installed(t)
 	homeC := envValue(envC, "HOME")
 	put(t, homeC, ".claude/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
-	put(t, homeC, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user"}]}}`)
-	put(t, homeC, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	seedClaudeActivePlugin(t, homeC)
 	publish(t, siteC, "v0.9.1", b, releaseKey)
 
 	outC, codeC := runBin(t, linkC, t.TempDir(), setupEnv(homeC, "V2_SERVER="+siteC.url), "update")

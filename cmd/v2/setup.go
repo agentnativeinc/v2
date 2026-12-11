@@ -52,6 +52,10 @@ const (
 	pluginInvalidConfig
 )
 
+type claudeMarketplaceEntry struct {
+	InstallLocation string `json:"installLocation"`
+}
+
 type claudeInstalledEntry struct {
 	Scope       string `json:"scope"`
 	Version     string `json:"version"`
@@ -71,6 +75,7 @@ type codexPluginEntry struct {
 
 type codexMarketplaceEntry struct {
 	SourceType string `toml:"source_type"`
+	Source     string `toml:"source"`
 }
 
 type codexConfig struct {
@@ -79,19 +84,26 @@ type codexConfig struct {
 }
 
 type codexPluginInfo struct {
-	state            pluginState
-	key              string
-	marketplace      string
-	cacheDir         string
-	hasMarketplace   bool
-	marketplaceLocal bool
+	state              pluginState
+	key                string
+	marketplace        string
+	cacheDir           string
+	hasMarketplace     bool
+	marketplaceLocal   bool
+	marketplaceForeign bool
+}
+
+type syncResult struct {
+	pluginTip           string
+	needsSharedFallback bool
+	sharedPluginTip     string
 }
 
 type agentTarget struct {
 	name       string
 	detectDirs []string
 	skillPath  string
-	syncTarget func(content string, refresh bool) (string, error)
+	syncTarget func(content string, refresh bool) (syncResult, error)
 }
 
 func setupCmd() *cobra.Command {
@@ -139,7 +151,7 @@ func opencodeRootDir(home string) string {
 	return filepath.Join(home, ".config", "opencode")
 }
 
-func agentTargets(home string, runner *cliRunner) []agentTarget {
+func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentTarget {
 	claudeRoot := claudeRootDir(home)
 	codexRoot := codexRootDir(home)
 	geminiConfigRoot := filepath.Join(home, ".gemini", "config")
@@ -150,16 +162,16 @@ func agentTargets(home string, runner *cliRunner) []agentTarget {
 			name:       "Claude Code",
 			detectDirs: []string{claudeRoot},
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
-			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, refresh)
+			syncTarget: func(content string, refresh bool) (syncResult, error) {
+				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
 			},
 		},
 		{
 			name:       "Codex",
 			detectDirs: []string{codexRoot},
 			skillPath:  filepath.Join(codexRoot, "skills", "v2", "SKILL.md"),
-			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncCodexTarget(runner, codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, refresh)
+			syncTarget: func(content string, refresh bool) (syncResult, error) {
+				return syncCodexTarget(runner, codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
 			},
 		},
 		{
@@ -175,8 +187,8 @@ func agentTargets(home string, runner *cliRunner) []agentTarget {
 				filepath.Join(home, ".gemini", "antigravity"),
 			},
 			skillPath: filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"),
-			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncAntigravityTarget(runner, geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, refresh)
+			syncTarget: func(content string, refresh bool) (syncResult, error) {
+				return syncAntigravityTarget(runner, geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
 			},
 		},
 		{
@@ -259,12 +271,54 @@ func readClaudeEnabledPlugins(claudeRoot string) (map[string]bool, bool) {
 	enabled := make(map[string]bool, len(settings.EnabledPlugins))
 	for key, raw := range settings.EnabledPlugins {
 		var flag bool
-		if json.Unmarshal(raw, &flag) == nil {
-			enabled[key] = flag
+		if json.Unmarshal(raw, &flag) != nil {
+			if isV2PluginKey(key) {
+				return nil, true
+			}
+			continue
 		}
+		enabled[key] = flag
 	}
 
 	return enabled, false
+}
+
+func readClaudeKnownMarketplaces(claudeRoot string) (map[string]claudeMarketplaceEntry, bool) {
+	data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "known_marketplaces.json"))
+	if err != nil {
+		return nil, !errors.Is(err, os.ErrNotExist)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, false
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, true
+	}
+
+	known := make(map[string]claudeMarketplaceEntry, len(raw))
+	for name, payload := range raw {
+		var entry claudeMarketplaceEntry
+		if err := json.Unmarshal(payload, &entry); err != nil {
+			if name == officialMarketplace {
+				return nil, true
+			}
+			continue
+		}
+		known[name] = entry
+	}
+
+	return known, false
+}
+
+func isClaudeInstallLoadable(entry claudeInstalledEntry, marketplace string, known map[string]claudeMarketplaceEntry) bool {
+	if entry.InstallPath == "" || !dirExists(entry.InstallPath) {
+		return false
+	}
+	mp, ok := known[marketplace]
+
+	return ok && dirExists(mp.InstallLocation)
 }
 
 func readClaudeInstalledPlugins(claudeRoot string) (map[string][]claudeInstalledEntry, bool) {
@@ -289,7 +343,8 @@ func readClaudeInstalledPlugins(claudeRoot string) (map[string][]claudeInstalled
 func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 	enabledPlugins, settingsInvalid := readClaudeEnabledPlugins(claudeRoot)
 	installedPlugins, installedInvalid := readClaudeInstalledPlugins(claudeRoot)
-	if settingsInvalid || installedInvalid {
+	knownMarketplaces, marketplacesInvalid := readClaudeKnownMarketplaces(claudeRoot)
+	if settingsInvalid || installedInvalid || marketplacesInvalid {
 		return claudePluginInfo{state: pluginInvalidConfig}
 	}
 
@@ -314,6 +369,9 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 				version:     entry.Version,
 			}
 			if enabledPlugins[key] {
+				if !isClaudeInstallLoadable(entry, marketplace, knownMarketplaces) {
+					continue
+				}
 				info.state = pluginActive
 				return info
 			}
@@ -520,21 +578,17 @@ func pluginBlockReason(skillPath string) (string, error) {
 	}
 	skillsDir := filepath.Dir(filepath.Dir(skillPath))
 	if symPath != "" {
-		if symPath != skillsDir {
+		if symPath != skillsDir || !dirExists(skillsDir) {
 			return fmt.Sprintf("skipped (%s is a symlink)", symPath), nil
 		}
-		got, err := os.ReadFile(skillPath)
+		leafSym, leafExists, err := inspectSkillLeaf(skillPath)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return "", nil
-			}
-			return "", fmt.Errorf("read skill file: %w", err)
+			return "", err
 		}
-		if !strings.Contains(string(got), setupMarker) {
-			return fmt.Sprintf("skipped (%s was not installed by v2 setup)", skillPath), nil
+		if leafSym != "" {
+			return fmt.Sprintf("skipped (%s is a symlink)", leafSym), nil
 		}
-
-		return "", nil
+		exists = leafExists
 	}
 	if !exists {
 		return "", nil
@@ -572,27 +626,45 @@ func printInstalledPluginStatus(agentName, key, skillPath string, removed bool) 
 	fmt.Printf("%s: installed plugin (%s)\n", agentName, key)
 }
 
-func syncSkillFallback(agentName, skillPath, content, pluginCmd string, refresh bool) (string, error) {
+func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback agentTarget, refresh bool) (syncResult, error) {
+	if targetLinksFallback(skillPath, fallback.skillPath) {
+		return syncResult{
+			needsSharedFallback: true,
+			sharedPluginTip:     pluginCmd,
+		}, nil
+	}
+
 	status, err := installSkillFile(skillPath, content)
 	if err != nil {
-		return "", err
+		return syncResult{}, err
 	}
+	printSkillFallbackStatus(agentName, skillPath, status, refresh)
+
+	if refresh {
+		if status == "installed" {
+			return syncResult{pluginTip: pluginCmd}, nil
+		}
+		return syncResult{}, nil
+	}
+	if strings.HasPrefix(status, "skipped") {
+		return syncResult{}, nil
+	}
+
+	return syncResult{pluginTip: pluginCmd}, nil
+}
+
+func printSkillFallbackStatus(agentName, skillPath, status string, refresh bool) {
 	if refresh {
 		if status == "installed" || status == "updated" {
 			fmt.Printf("%s: %s (%s)\n", agentName, status, skillPath)
 		}
-		if status == "installed" {
-			return pluginCmd, nil
-		}
-		return "", nil
+		return
 	}
-
 	if strings.HasPrefix(status, "skipped") {
 		fmt.Printf("%s: %s\n", agentName, status)
-		return "", nil
+		return
 	}
 	fmt.Printf("%s: %s (%s)\n", agentName, status, skillPath)
-	return pluginCmd, nil
 }
 
 func syncActiveClaudePlugin(runner *cliRunner, claudeRoot, home, skillPath string, info claudePluginInfo, refresh bool) error {
@@ -614,33 +686,33 @@ func syncActiveClaudePlugin(runner *cliRunner, claudeRoot, home, skillPath strin
 	return removeErr
 }
 
-func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content string, fallback agentTarget, refresh bool) (syncResult, error) {
 	info := inspectClaudePlugin(claudeRoot)
 	switch info.state {
 	case pluginActive:
-		return "", syncActiveClaudePlugin(runner, claudeRoot, home, skillPath, info, refresh)
+		return syncResult{}, syncActiveClaudePlugin(runner, claudeRoot, home, skillPath, info, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Printf("Claude Code: v2 plugin is disabled (run /plugin enable %s in Claude Code)\n", info.key)
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginInvalidConfig:
 		if !refresh {
 			fmt.Printf("Claude Code: skipped (could not parse Claude config under %s)\n", claudeRoot)
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginNone, pluginForeign:
 	}
 
 	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
-		return "", err
+		return syncResult{}, err
 	}
 	if blockReason != "" {
 		if !refresh {
 			fmt.Printf("Claude Code: %s\n", blockReason)
 		}
-		return "", nil
+		return syncResult{}, nil
 	}
 
 	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" {
@@ -649,12 +721,12 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 			if after := inspectClaudePlugin(claudeRoot); after.state == pluginActive {
 				removed, removeErr := removeManagedSkillFile(skillPath)
 				printInstalledPluginStatus("Claude Code", after.key, skillPath, removed)
-				return "", removeErr
+				return syncResult{}, removeErr
 			}
 		}
 	}
 
-	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, refresh)
+	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, fallback, refresh)
 }
 
 func readCodexConfig(configPath string) (codexConfig, bool) {
@@ -770,6 +842,71 @@ func matchOurCodexPlugin(key string, ourCaches map[string]string) (string, strin
 	return dir, mp, found
 }
 
+func isOurCodexGitSource(raw string) bool {
+	if isOurPluginURL(raw) {
+		return true
+	}
+	normalized := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	normalized = strings.TrimSuffix(normalized, ".git")
+
+	return normalized == pluginMarketplaceRepo ||
+		normalized == "git@github.com:"+pluginMarketplaceRepo ||
+		normalized == "ssh://git@github.com/"+pluginMarketplaceRepo
+}
+
+func isOurLocalCodexMarketplace(sourceDir string) bool {
+	if sourceDir == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(sourceDir, ".agents", "plugins", "marketplace.json"))
+	if err != nil {
+		return false
+	}
+
+	var mp struct {
+		Plugins []struct {
+			Name   string `json:"name"`
+			Source struct {
+				Path string `json:"path"`
+			} `json:"source"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(data, &mp); err != nil {
+		return false
+	}
+
+	for _, plugin := range mp.Plugins {
+		if plugin.Name != "v2" {
+			continue
+		}
+		pluginDir := sourceDir
+		if plugin.Source.Path != "" {
+			if filepath.IsAbs(plugin.Source.Path) {
+				pluginDir = plugin.Source.Path
+			} else {
+				pluginDir = filepath.Join(sourceDir, plugin.Source.Path)
+			}
+		}
+		if isOurPluginManifest(filepath.Join(pluginDir, ".codex-plugin", "plugin.json")) ||
+			isOurPluginManifest(filepath.Join(pluginDir, ".claude-plugin", "plugin.json")) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isForeignCodexMarketplace(mp codexMarketplaceEntry) bool {
+	if strings.EqualFold(mp.SourceType, "local") {
+		return !isOurLocalCodexMarketplace(mp.Source)
+	}
+	if mp.Source != "" {
+		return !isOurCodexGitSource(mp.Source)
+	}
+
+	return false
+}
+
 func inspectCodexPlugin(codexRoot string) codexPluginInfo {
 	cfg, invalid := readCodexConfig(filepath.Join(codexRoot, "config.toml"))
 	if invalid {
@@ -778,6 +915,7 @@ func inspectCodexPlugin(codexRoot string) codexPluginInfo {
 	ourCaches := findOurCodexCaches(codexRoot)
 	officialMP, hasOfficialMP := cfg.Marketplaces[officialMarketplace]
 	officialLocal := hasOfficialMP && strings.EqualFold(officialMP.SourceType, "local")
+	officialForeign := hasOfficialMP && isForeignCodexMarketplace(officialMP)
 
 	keys := make([]string, 0, len(cfg.Plugins))
 	for key := range cfg.Plugins {
@@ -794,11 +932,12 @@ func inspectCodexPlugin(codexRoot string) codexPluginInfo {
 		entry := cfg.Plugins[key]
 		mpEntry, hasMP := cfg.Marketplaces[mp]
 		info := codexPluginInfo{
-			key:              key,
-			marketplace:      mp,
-			cacheDir:         cacheDir,
-			hasMarketplace:   hasMP,
-			marketplaceLocal: hasMP && strings.EqualFold(mpEntry.SourceType, "local"),
+			key:                key,
+			marketplace:        mp,
+			cacheDir:           cacheDir,
+			hasMarketplace:     hasMP,
+			marketplaceLocal:   hasMP && strings.EqualFold(mpEntry.SourceType, "local"),
+			marketplaceForeign: hasMP && isForeignCodexMarketplace(mpEntry),
 		}
 		if entry.Enabled == nil || *entry.Enabled {
 			info.state = pluginActive
@@ -815,23 +954,25 @@ func inspectCodexPlugin(codexRoot string) codexPluginInfo {
 	}
 	if entry, ok := cfg.Plugins[officialPluginKey]; ok && entry.Enabled != nil && !*entry.Enabled {
 		return codexPluginInfo{
-			state:            pluginDisabled,
-			key:              officialPluginKey,
-			marketplace:      officialMarketplace,
-			hasMarketplace:   hasOfficialMP,
-			marketplaceLocal: officialLocal,
+			state:              pluginDisabled,
+			key:                officialPluginKey,
+			marketplace:        officialMarketplace,
+			hasMarketplace:     hasOfficialMP,
+			marketplaceLocal:   officialLocal,
+			marketplaceForeign: officialForeign,
 		}
 	}
 
 	return codexPluginInfo{
-		state:            pluginNone,
-		hasMarketplace:   hasOfficialMP,
-		marketplaceLocal: officialLocal,
+		state:              pluginNone,
+		hasMarketplace:     hasOfficialMP,
+		marketplaceLocal:   officialLocal,
+		marketplaceForeign: officialForeign,
 	}
 }
 
 func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home string, info codexPluginInfo) bool {
-	if info.marketplace != officialMarketplace || info.marketplaceLocal {
+	if info.marketplace != officialMarketplace || info.marketplaceLocal || info.marketplaceForeign {
 		return false
 	}
 
@@ -857,6 +998,10 @@ func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home stri
 }
 
 func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) bool {
+	if info.marketplaceForeign {
+		return false
+	}
+
 	env := codexCLIEnv(home)
 	if !info.marketplaceLocal {
 		if runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo) != nil {
@@ -885,33 +1030,33 @@ func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath string,
 	return removeErr
 }
 
-func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content string, fallback agentTarget, refresh bool) (syncResult, error) {
 	info := inspectCodexPlugin(codexRoot)
 	switch info.state {
 	case pluginActive:
-		return "", syncActiveCodexPlugin(runner, codexRoot, home, skillPath, info, refresh)
+		return syncResult{}, syncActiveCodexPlugin(runner, codexRoot, home, skillPath, info, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Printf("Codex: v2 plugin is disabled (enable %s in %s)\n", info.key, filepath.Join(codexRoot, "config.toml"))
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginInvalidConfig:
 		if !refresh {
 			fmt.Printf("Codex: skipped (could not parse %s)\n", filepath.Join(codexRoot, "config.toml"))
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginNone, pluginForeign:
 	}
 
 	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
-		return "", err
+		return syncResult{}, err
 	}
 	if blockReason != "" {
 		if !refresh {
 			fmt.Printf("Codex: %s\n", blockReason)
 		}
-		return "", nil
+		return syncResult{}, nil
 	}
 
 	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" {
@@ -919,12 +1064,12 @@ func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content stri
 			if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
 				removed, removeErr := removeManagedSkillFile(skillPath)
 				printInstalledPluginStatus("Codex", after.key, skillPath, removed)
-				return "", removeErr
+				return syncResult{}, removeErr
 			}
 		}
 	}
 
-	return syncSkillFallback("Codex", skillPath, content, "", refresh)
+	return syncSkillFallback("Codex", skillPath, content, "", fallback, refresh)
 }
 
 func isOurAntigravityPlugin(pluginDir string) bool {
@@ -1005,37 +1150,37 @@ func syncActiveAntigravityPlugin(runner *cliRunner, geminiConfigRoot, home, skil
 	return removeErr
 }
 
-func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath, content string, fallback agentTarget, refresh bool) (syncResult, error) {
 	switch inspectAntigravityPlugin(geminiConfigRoot) {
 	case pluginActive:
-		return "", syncActiveAntigravityPlugin(runner, geminiConfigRoot, home, skillPath, refresh)
+		return syncResult{}, syncActiveAntigravityPlugin(runner, geminiConfigRoot, home, skillPath, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Println("Antigravity: v2 plugin is disabled (run `agy plugin enable v2`)")
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginForeign:
 		if !refresh {
 			fmt.Printf("Antigravity: skipped (%s is not the v2.video plugin)\n", filepath.Join(geminiConfigRoot, "plugins", "v2"))
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginInvalidConfig:
 		if !refresh {
 			fmt.Printf("Antigravity: skipped (could not parse %s)\n", filepath.Join(geminiConfigRoot, "config.json"))
 		}
-		return "", nil
+		return syncResult{}, nil
 	case pluginNone:
 	}
 
 	blockReason, err := pluginBlockReason(skillPath)
 	if err != nil {
-		return "", err
+		return syncResult{}, err
 	}
 	if blockReason != "" {
 		if !refresh {
 			fmt.Printf("Antigravity: %s\n", blockReason)
 		}
-		return "", nil
+		return syncResult{}, nil
 	}
 
 	if agyBin := findAgentCLI("agy", home, ""); agyBin != "" {
@@ -1044,12 +1189,12 @@ func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath,
 			if inspectAntigravityPlugin(geminiConfigRoot) == pluginActive {
 				removed, removeErr := removeManagedSkillFile(skillPath)
 				printInstalledPluginStatus("Antigravity", "v2", skillPath, removed)
-				return "", removeErr
+				return syncResult{}, removeErr
 			}
 		}
 	}
 
-	return syncSkillFallback("Antigravity", skillPath, content, "", refresh)
+	return syncSkillFallback("Antigravity", skillPath, content, "", fallback, refresh)
 }
 
 func dirExists(path string) bool {
@@ -1062,23 +1207,8 @@ func anyDirExists(dirs []string) bool {
 	return slices.ContainsFunc(dirs, dirExists)
 }
 
-func inspectSkillPath(skillPath string) (string, bool, error) {
+func inspectSkillLeaf(skillPath string) (string, bool, error) {
 	skillDir := filepath.Dir(skillPath)
-	skillsDir := filepath.Dir(skillDir)
-	skillsInfo, err := os.Lstat(skillsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", false, nil
-		}
-		return "", false, fmt.Errorf("stat %s: %w", skillsDir, err)
-	}
-	if skillsInfo.Mode()&os.ModeSymlink != 0 {
-		return skillsDir, false, nil
-	}
-	if !skillsInfo.IsDir() {
-		return "", false, fmt.Errorf("%s exists and is not a directory", skillsDir)
-	}
-
 	dirInfo, err := os.Lstat(skillDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1108,6 +1238,25 @@ func inspectSkillPath(skillPath string) (string, bool, error) {
 	}
 
 	return "", true, nil
+}
+
+func inspectSkillPath(skillPath string) (string, bool, error) {
+	skillsDir := filepath.Dir(filepath.Dir(skillPath))
+	skillsInfo, err := os.Lstat(skillsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("stat %s: %w", skillsDir, err)
+	}
+	if skillsInfo.Mode()&os.ModeSymlink != 0 {
+		return skillsDir, false, nil
+	}
+	if !skillsInfo.IsDir() {
+		return "", false, fmt.Errorf("%s exists and is not a directory", skillsDir)
+	}
+
+	return inspectSkillLeaf(skillPath)
 }
 
 func installSkillFile(path, content string) (string, error) {
@@ -1174,8 +1323,8 @@ func runSetup(refresh bool) error {
 		return fmt.Errorf("home directory: %w", err)
 	}
 
-	targets := agentTargets(home, newCLIRunner())
 	fallback := fallbackTarget(home)
+	targets := agentTargets(home, fallback, newCLIRunner())
 	if refresh {
 		return refreshSetup(targets, fallback)
 	}
@@ -1210,65 +1359,61 @@ func refreshManagedSkillFile(path, content string) (bool, error) {
 	return true, nil
 }
 
-func anyTargetLinksFallback(targets []agentTarget, fallback agentTarget) bool {
-	fallbackSkillsDir := filepath.Dir(filepath.Dir(fallback.skillPath))
+func targetLinksFallback(skillPath, fallbackSkillPath string) bool {
+	if skillPath == fallbackSkillPath {
+		return false
+	}
+	fallbackSkillsDir := filepath.Dir(filepath.Dir(fallbackSkillPath))
 	fallbackResolved, err := filepath.EvalSymlinks(fallbackSkillsDir)
 	if err != nil {
 		return false
 	}
 
-	for _, target := range targets {
-		if !anyDirExists(target.detectDirs) {
-			continue
-		}
-		targetSkillsDir := filepath.Dir(filepath.Dir(target.skillPath))
-		info, err := os.Lstat(targetSkillsDir)
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		if resolved, err := filepath.EvalSymlinks(targetSkillsDir); err == nil && resolved == fallbackResolved {
-			return true
-		}
+	targetSkillsDir := filepath.Dir(filepath.Dir(skillPath))
+	info, err := os.Lstat(targetSkillsDir)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
 	}
+	resolved, err := filepath.EvalSymlinks(targetSkillsDir)
 
-	return false
+	return err == nil && resolved == fallbackResolved
 }
 
-func syncFallbackAfterConcrete(targets []agentTarget, fallback agentTarget, content string) error {
-	if anyTargetLinksFallback(targets, fallback) {
-		updated, err := refreshManagedSkillFile(fallback.skillPath, content)
+func syncFallbackAfterConcrete(fallback agentTarget, content string, needsSharedFallback, refresh bool) (string, error) {
+	if needsSharedFallback {
+		status, err := installSkillFile(fallback.skillPath, content)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if updated {
-			fmt.Printf("%s: updated (%s)\n", fallback.name, fallback.skillPath)
-		}
-		return nil
+		printSkillFallbackStatus(fallback.name, fallback.skillPath, status, refresh)
+		return status, nil
 	}
 
 	removed, err := removeManagedSkillFile(fallback.skillPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if removed {
 		fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
 	}
 
-	return nil
+	return "", nil
 }
 
-func refreshTarget(target agentTarget, content string) (string, error) {
+func syncTarget(target agentTarget, content string, fallback agentTarget, refresh bool) (syncResult, error) {
 	if target.syncTarget != nil {
-		return target.syncTarget(content, true)
+		return target.syncTarget(content, refresh)
 	}
 
-	return syncSkillFallback(target.name, target.skillPath, content, "", true)
+	return syncSkillFallback(target.name, target.skillPath, content, "", fallback, refresh)
 }
 
 func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
 	concreteMatched := 0
+	needsSharedFallback := false
 	pluginTip := ""
+	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
@@ -1276,19 +1421,28 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 			continue
 		}
 		concreteMatched++
-		tip, err := refreshTarget(target, content)
+		res, err := syncTarget(target, content, fallback, true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
 			continue
 		}
-		if pluginTip == "" && tip != "" {
-			pluginTip = tip
+		if res.needsSharedFallback {
+			needsSharedFallback = true
+		}
+		if sharedPluginTip == "" && res.sharedPluginTip != "" {
+			sharedPluginTip = res.sharedPluginTip
+		}
+		if pluginTip == "" && res.pluginTip != "" {
+			pluginTip = res.pluginTip
 		}
 	}
 
 	if concreteMatched > 0 {
-		if err := syncFallbackAfterConcrete(targets, fallback, content); err != nil {
+		status, err := syncFallbackAfterConcrete(fallback, content, needsSharedFallback, true)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+		} else if pluginTip == "" && sharedPluginTip != "" && status == "installed" {
+			pluginTip = sharedPluginTip
 		}
 	} else {
 		updated, err := refreshManagedSkillFile(fallback.skillPath, content)
@@ -1306,18 +1460,12 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	return errors.Join(errs...)
 }
 
-func setupTarget(target agentTarget, content string) (string, error) {
-	if target.syncTarget != nil {
-		return target.syncTarget(content, false)
-	}
-
-	return syncSkillFallback(target.name, target.skillPath, content, "", false)
-}
-
 func installSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
 	matched := 0
+	needsSharedFallback := false
 	pluginTip := ""
+	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
@@ -1325,22 +1473,36 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 			continue
 		}
 		matched++
-		tip, err := setupTarget(target, content)
+		res, err := syncTarget(target, content, fallback, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
 			continue
 		}
-		if pluginTip == "" && tip != "" {
-			pluginTip = tip
+		if res.needsSharedFallback {
+			needsSharedFallback = true
+		}
+		if sharedPluginTip == "" && res.sharedPluginTip != "" {
+			sharedPluginTip = res.sharedPluginTip
+		}
+		if pluginTip == "" && res.pluginTip != "" {
+			pluginTip = res.pluginTip
 		}
 	}
 
 	if matched == 0 {
-		if _, err := setupTarget(fallback, content); err != nil {
+		res, err := syncTarget(fallback, content, fallback, false)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+		} else if pluginTip == "" && res.pluginTip != "" {
+			pluginTip = res.pluginTip
 		}
-	} else if err := syncFallbackAfterConcrete(targets, fallback, content); err != nil {
-		errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+	} else {
+		status, err := syncFallbackAfterConcrete(fallback, content, needsSharedFallback, false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
+		} else if pluginTip == "" && sharedPluginTip != "" && status != "" && !strings.HasPrefix(status, "skipped") {
+			pluginTip = sharedPluginTip
+		}
 	}
 
 	if pluginTip != "" {

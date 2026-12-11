@@ -48,9 +48,15 @@ case "${FAKE_CLAUDE_MODE:-install}" in
     exit 1
     ;;
   install)
-    mkdir -p "$cfg/plugins"
-    cat > "$cfg/plugins/installed_plugins.json" <<'JSON'
-{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"111111111111"}]}}
+    mkdir -p "$cfg/plugins/cache/agentnativeinc/v2/111111111111/.claude-plugin" "$cfg/plugins/marketplaces/agentnativeinc"
+    cat > "$cfg/plugins/cache/agentnativeinc/v2/111111111111/.claude-plugin/plugin.json" <<'JSON'
+{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}
+JSON
+    cat > "$cfg/plugins/known_marketplaces.json" <<JSON
+{"agentnativeinc":{"source":{"source":"github","repo":"agentnativeinc/v2"},"installLocation":"$cfg/plugins/marketplaces/agentnativeinc"}}
+JSON
+    cat > "$cfg/plugins/installed_plugins.json" <<JSON
+{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"111111111111","installPath":"$cfg/plugins/cache/agentnativeinc/v2/111111111111"}]}}
 JSON
     cat > "$cfg/settings.json" <<'JSON'
 {"enabledPlugins":{"v2@agentnativeinc":true}}
@@ -63,8 +69,15 @@ JSON
       exit 0
     fi
     if [ "${1:-} ${2:-}" = "plugin update" ] && [ -f "$cfg/plugins/.refreshed" ]; then
-      cat > "$cfg/plugins/installed_plugins.json" <<'JSON'
-{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"222222222222"}]}}
+      mkdir -p "$cfg/plugins/cache/agentnativeinc/v2/222222222222/.claude-plugin" "$cfg/plugins/marketplaces/agentnativeinc"
+      cat > "$cfg/plugins/cache/agentnativeinc/v2/222222222222/.claude-plugin/plugin.json" <<'JSON'
+{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}
+JSON
+      cat > "$cfg/plugins/known_marketplaces.json" <<JSON
+{"agentnativeinc":{"source":{"source":"github","repo":"agentnativeinc/v2"},"installLocation":"$cfg/plugins/marketplaces/agentnativeinc"}}
+JSON
+      cat > "$cfg/plugins/installed_plugins.json" <<JSON
+{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"222222222222","installPath":"$cfg/plugins/cache/agentnativeinc/v2/222222222222"}]}}
 JSON
       exit 0
     fi
@@ -78,6 +91,17 @@ esac
 	path := filepath.Join(dir, "claude")
 	must(t, os.MkdirAll(dir, 0o755))
 	must(t, os.WriteFile(path, []byte(script), 0o755))
+}
+
+func seedClaudeActivePlugin(t *testing.T, home string) {
+	t.Helper()
+	cacheDir := filepath.Join(home, ".claude", "plugins", "cache", "agentnativeinc", "v2", "111111111111")
+	mpDir := filepath.Join(home, ".claude", "plugins", "marketplaces", "agentnativeinc")
+	must(t, os.MkdirAll(mpDir, 0o755))
+	put(t, cacheDir, ".claude-plugin/plugin.json", `{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}`)
+	put(t, home, ".claude/plugins/known_marketplaces.json", `{"agentnativeinc":{"installLocation":"`+mpDir+`"}}`)
+	put(t, home, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"111111111111","installPath":"`+cacheDir+`"}]}}`)
+	put(t, home, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
 }
 
 func writeFakeCodex(t *testing.T, dir string) {
@@ -323,8 +347,7 @@ func TestSetupSkipsAgentsWithPluginInstalled(t *testing.T) {
 
 	claudeSkill := filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")
 	put(t, home, ".claude/skills/v2/SKILL.md", want)
-	put(t, home, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user"}]}}`)
-	put(t, home, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	seedClaudeActivePlugin(t, home)
 
 	must(t, os.MkdirAll(filepath.Join(home, ".codex", "plugins", "cache", "agentnativeinc", "v2"), 0o755))
 	put(t, home, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = true\n")
@@ -1060,7 +1083,10 @@ func TestSetupIgnoresForeignPluginsAndPreservesLocalAndSymlinks(t *testing.T) {
 
 	// 2. Local Codex marketplace preserves source_type = "local" without running marketplace add/upgrade.
 	localMpHome := t.TempDir()
-	localCfg := "[marketplaces.agentnativeinc]\nsource_type = \"local\"\nsource = \"/tmp/local-v2\"\n"
+	localCheckout := filepath.Join(localMpHome, "local-v2")
+	put(t, localCheckout, ".agents/plugins/marketplace.json", `{"name":"agentnativeinc","plugins":[{"name":"v2","source":{"source":"local","path":"./plugin"}}]}`)
+	put(t, localCheckout, "plugin/.codex-plugin/plugin.json", `{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}`)
+	localCfg := "[marketplaces.agentnativeinc]\nsource_type = \"local\"\nsource = \"" + localCheckout + "\"\n"
 	put(t, localMpHome, ".codex/config.toml", localCfg)
 	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
 	localMpOut := mustRun(t, localMpHome, setupEnv(localMpHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog, "FAKE_CODEX_MODE=install"), "setup")
@@ -1300,5 +1326,225 @@ func TestSetupFailsClosedOnUnparsableConfigsAndBadCodexSibling(t *testing.T) {
 		exists(filepath.Join(badHome, ".codex", "skills", "v2", "SKILL.md")) ||
 		read(t, filepath.Join(badHome, ".gemini", "config", "skills", "v2", "SKILL.md")) != managedSkill {
 		t.Fatalf("invalid configs modified SKILL.md files")
+	}
+}
+
+func TestSetupClaudeUnloadablePluginAndNonBoolSettings(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	claudeLog := filepath.Join(t.TempDir(), "claude.log")
+	writeFakeClaude(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+	want := wantSetupSkill(t)
+
+	// 1. Migrated/unloadable Claude install (missing installPath & known_marketplaces.json) preserves/updates SKILL.md offline.
+	offHome := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, offHome, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	put(t, offHome, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"45b541","installPath":"/nonexistent/v2"}]}}`)
+	put(t, offHome, ".claude/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
+	offOut := mustRun(t, offHome, setupEnv(offHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CLAUDE_MODE=fail"), "setup")
+	if !strings.Contains(offOut, "Claude Code: updated") {
+		t.Fatalf("unloadable offline Claude install should refresh SKILL.md, got:\n%s", offOut)
+	}
+	if got := read(t, filepath.Join(offHome, ".claude", "skills", "v2", "SKILL.md")); got != want {
+		t.Fatalf("unloadable offline Claude SKILL.md mismatch")
+	}
+
+	// Existing installPath without known_marketplaces.json is also unloadable offline.
+	noMpHome := t.TempDir()
+	noMpCache := filepath.Join(noMpHome, ".claude", "plugins", "cache", "agentnativeinc", "v2", "1111")
+	put(t, noMpCache, ".claude-plugin/plugin.json", `{"name":"v2","repository":"https://github.com/agentnativeinc/v2"}`)
+	put(t, noMpHome, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	put(t, noMpHome, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"1111","installPath":"`+noMpCache+`"}]}}`)
+	put(t, noMpHome, ".claude/skills/v2/SKILL.md", want)
+	noMpOut := mustRun(t, noMpHome, setupEnv(noMpHome), "setup")
+	if !strings.Contains(noMpOut, "Claude Code: up to date") || !exists(filepath.Join(noMpHome, ".claude", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("missing known_marketplaces.json should keep SKILL.md intact:\n%s", noMpOut)
+	}
+
+	// 2. When online, unloadable Claude install repairs via claude plugin install before removing SKILL.md.
+	repHome := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, repHome, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	put(t, repHome, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user","version":"45b541","installPath":"/nonexistent/v2"}]}}`)
+	put(t, repHome, ".claude/skills/v2/SKILL.md", want)
+	repOut := mustRun(t, repHome, setupEnv(repHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CLAUDE_MODE=install"), "setup")
+	if !strings.Contains(repOut, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
+		t.Fatalf("expected Claude install repair, got:\n%s", repOut)
+	}
+	if got := read(t, claudeLog); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n" {
+		t.Fatalf("expected plugin install repair call, got:\n%s", got)
+	}
+	if exists(filepath.Join(repHome, ".claude", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected repaired plugin setup to remove old SKILL.md")
+	}
+
+	// 3. Non-boolean v2 entry in enabledPlugins fails closed without calling claude CLI or modifying settings.
+	for _, rawVal := range []string{`{"enabled":false}`, `"false"`} {
+		badHome := t.TempDir()
+		cfg := `{"enabledPlugins":{"v2@agentnativeinc":` + rawVal + `}}`
+		put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+		put(t, badHome, ".claude/settings.json", cfg)
+		put(t, badHome, ".claude/skills/v2/SKILL.md", "keep\n"+testSetupMarker+"\n")
+		badOut := mustRun(t, badHome, setupEnv(badHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CLAUDE_MODE=install"), "setup")
+		if !strings.Contains(badOut, "Claude Code: skipped") || read(t, claudeLog) != "" ||
+			read(t, filepath.Join(badHome, ".claude", "settings.json")) != cfg ||
+			!exists(filepath.Join(badHome, ".claude", "skills", "v2", "SKILL.md")) {
+			t.Fatalf("non-bool enabledPlugins %s did not fail closed:\n%s\nlog=%q", rawVal, badOut, read(t, claudeLog))
+		}
+	}
+}
+
+func TestSetupSharedAgentsSkillsAndNestedSymlinks(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	claudeLog := filepath.Join(t.TempDir(), "claude.log")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	agyLog := filepath.Join(t.TempDir(), "agy.log")
+	writeFakeClaude(t, fakeBin)
+	writeFakeCodex(t, fakeBin)
+	writeFakeAgy(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+	want := wantSetupSkill(t)
+
+	// 1. Fresh install with ~/.claude/skills, ~/.cursor/skills, ~/.config/opencode/skills -> ~/.agents/skills.
+	homeA := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	must(t, os.MkdirAll(filepath.Join(homeA, ".agents", "skills"), 0o755))
+	for _, rel := range []string{".claude", ".cursor", ".config/opencode"} {
+		must(t, os.MkdirAll(filepath.Join(homeA, rel), 0o755))
+		must(t, os.Symlink(filepath.Join(homeA, ".agents", "skills"), filepath.Join(homeA, rel, "skills")))
+	}
+	outA := mustRun(t, homeA, setupEnv(homeA, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog), "setup", "--refresh")
+	if !strings.Contains(outA, "Claude Code: installed plugin (v2@agentnativeinc)") ||
+		!strings.Contains(outA, "Agents: installed") ||
+		strings.Contains(outA, "Cursor: skipped") ||
+		strings.Contains(outA, "OpenCode: skipped") {
+		t.Fatalf("shared ~/.agents/skills fresh --refresh failed:\n%s", outA)
+	}
+	for _, p := range []string{
+		filepath.Join(homeA, ".agents", "skills", "v2", "SKILL.md"),
+		filepath.Join(homeA, ".cursor", "skills", "v2", "SKILL.md"),
+		filepath.Join(homeA, ".config", "opencode", "skills", "v2", "SKILL.md"),
+	} {
+		if read(t, p) != want {
+			t.Fatalf("%s mismatch after shared ~/.agents install", p)
+		}
+	}
+
+	// 2. Plugin-only agents linking ~/.agents/skills clean up pre-existing ~/.agents/skills/v2/SKILL.md.
+	homeB := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	mustRun(t, homeB, setupEnv(homeB), "setup")
+	for _, rel := range []string{".claude", ".codex", ".gemini/config"} {
+		must(t, os.MkdirAll(filepath.Join(homeB, rel), 0o755))
+		must(t, os.Symlink(filepath.Join(homeB, ".agents", "skills"), filepath.Join(homeB, rel, "skills")))
+	}
+	outB := mustRun(t, homeB, setupEnv(
+		homeB,
+		"PATH="+pathWithFake,
+		"FAKE_CLAUDE_LOG="+claudeLog,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_AGY_LOG="+agyLog,
+	), "setup")
+	if !strings.Contains(outB, "Claude Code: installed plugin") ||
+		!strings.Contains(outB, "Codex: installed plugin") ||
+		!strings.Contains(outB, "Antigravity: installed plugin") ||
+		!strings.Contains(outB, "Agents: removed extra copy") {
+		t.Fatalf("expected all 3 plugins + .agents cleanup, got:\n%s", outB)
+	}
+	if exists(filepath.Join(homeB, ".agents", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected duplicate ~/.agents/skills/v2/SKILL.md to be removed")
+	}
+
+	// 3. Offline Claude linking ~/.claude/skills -> ~/.agents/skills falls back to .agents, then cleans up when online.
+	homeC := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(homeC, ".agents", "skills"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(homeC, ".claude"), 0o755))
+	must(t, os.Symlink(filepath.Join(homeC, ".agents", "skills"), filepath.Join(homeC, ".claude", "skills")))
+	outC := mustRun(t, homeC, setupEnv(homeC), "setup")
+	if !strings.Contains(outC, "Agents: installed") || !strings.Contains(outC, "/plugin install v2 --marketplace agentnativeinc/v2") {
+		t.Fatalf("offline shared .claude fallback missing install/tip:\n%s", outC)
+	}
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	outC2 := mustRun(t, homeC, setupEnv(homeC, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog), "setup")
+	if !strings.Contains(outC2, "Claude Code: installed plugin") || !strings.Contains(outC2, "Agents: removed extra copy") ||
+		exists(filepath.Join(homeC, ".agents", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("online shared .claude transition failed:\n%s", outC2)
+	}
+
+	// 4. Dangling skills/v2 symlink & live skills/v2/SKILL.md symlink inside symlinked skills/ both block CLI installs.
+	danglingHome := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+	put(t, filepath.Dir(agyLog), filepath.Base(agyLog), "")
+	must(t, os.MkdirAll(filepath.Join(danglingHome, "dotfiles", "skills"), 0o755))
+	must(t, os.Symlink(filepath.Join(danglingHome, "missing-vol", "v2"), filepath.Join(danglingHome, "dotfiles", "skills", "v2")))
+	for _, rel := range []string{".claude", ".codex", ".gemini/config"} {
+		must(t, os.MkdirAll(filepath.Join(danglingHome, rel), 0o755))
+		must(t, os.Symlink(filepath.Join(danglingHome, "dotfiles", "skills"), filepath.Join(danglingHome, rel, "skills")))
+	}
+	outD := mustRun(t, danglingHome, setupEnv(
+		danglingHome,
+		"PATH="+pathWithFake,
+		"FAKE_CLAUDE_LOG="+claudeLog,
+		"FAKE_CODEX_LOG="+codexLog,
+		"FAKE_AGY_LOG="+agyLog,
+	), "setup")
+	if !strings.Contains(outD, "Claude Code: skipped") ||
+		!strings.Contains(outD, "Codex: skipped") ||
+		!strings.Contains(outD, "Antigravity: skipped") ||
+		read(t, claudeLog) != "" || read(t, codexLog) != "" || read(t, agyLog) != "" {
+		t.Fatalf("dangling nested symlink inside skills/ did not block CLIs:\n%s", outD)
+	}
+
+	liveHome := t.TempDir()
+	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
+	put(t, liveHome, "ext/v2.md", "external\n"+testSetupMarker+"\n")
+	must(t, os.MkdirAll(filepath.Join(liveHome, "dotfiles", "skills", "v2"), 0o755))
+	must(t, os.Symlink(filepath.Join(liveHome, "ext", "v2.md"), filepath.Join(liveHome, "dotfiles", "skills", "v2", "SKILL.md")))
+	must(t, os.MkdirAll(filepath.Join(liveHome, ".claude"), 0o755))
+	must(t, os.Symlink(filepath.Join(liveHome, "dotfiles", "skills"), filepath.Join(liveHome, ".claude", "skills")))
+	outL := mustRun(t, liveHome, setupEnv(liveHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+claudeLog), "setup")
+	if !strings.Contains(outL, "Claude Code: skipped") || read(t, claudeLog) != "" {
+		t.Fatalf("live nested SKILL.md symlink inside skills/ did not block CLI:\n%s\nlog=%q", outL, read(t, claudeLog))
+	}
+}
+
+func TestSetupSkipsForeignCodexMarketplaces(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	codexLog := filepath.Join(t.TempDir(), "codex.log")
+	writeFakeCodex(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
+	want := wantSetupSkill(t)
+
+	// 1. Local [marketplaces.agentnativeinc] serving third-party acme/v2 is never installed or touched.
+	localHome := t.TempDir()
+	acmeDir := filepath.Join(localHome, "local-acme")
+	put(t, acmeDir, ".agents/plugins/marketplace.json", `{"name":"agentnativeinc","plugins":[{"name":"v2","source":{"source":"local","path":"./plugin"}}]}`)
+	put(t, acmeDir, "plugin/.codex-plugin/plugin.json", `{"name":"v2","version":"1.0.0","repository":"https://github.com/acme/v2"}`)
+	localCfg := "[marketplaces.agentnativeinc]\nsource_type = \"local\"\nsource = \"" + acmeDir + "\"\n"
+	put(t, localHome, ".codex/config.toml", localCfg)
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+
+	localOut := mustRun(t, localHome, setupEnv(localHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog), "setup")
+	if !strings.Contains(localOut, "Codex: installed") || read(t, codexLog) != "" ||
+		read(t, filepath.Join(localHome, ".codex", "config.toml")) != localCfg ||
+		read(t, filepath.Join(localHome, ".codex", "skills", "v2", "SKILL.md")) != want {
+		t.Fatalf("foreign local codex marketplace check failed:\n%s\nlog=%q", localOut, read(t, codexLog))
+	}
+
+	// 2. Git [marketplaces.agentnativeinc] pointing to another repo is not overwritten.
+	gitHome := t.TempDir()
+	gitCfg := "[marketplaces.agentnativeinc]\nsource_type = \"git\"\nsource = \"https://github.com/acme/other-repo.git\"\n"
+	put(t, gitHome, ".codex/config.toml", gitCfg)
+	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
+
+	gitOut := mustRun(t, gitHome, setupEnv(gitHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog), "setup")
+	if !strings.Contains(gitOut, "Codex: installed") || read(t, codexLog) != "" ||
+		read(t, filepath.Join(gitHome, ".codex", "config.toml")) != gitCfg ||
+		read(t, filepath.Join(gitHome, ".codex", "skills", "v2", "SKILL.md")) != want {
+		t.Fatalf("foreign git codex marketplace check failed:\n%s\nlog=%q", gitOut, read(t, codexLog))
 	}
 }
