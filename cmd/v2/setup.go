@@ -15,23 +15,31 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	v2assets "github.com/agentnativeinc/v2"
 	"github.com/spf13/cobra"
 )
 
 const (
 	setupMarker           = "<!-- installed by v2 setup -->"
+	officialMarketplace   = "agentnativeinc"
+	officialPluginKey     = "v2@" + officialMarketplace
 	pluginMarketplaceRepo = "agentnativeinc/v2"
-	codexPluginKey        = "v2@agentnativeinc"
 	pluginRepoURL         = "https://github.com/" + pluginMarketplaceRepo
 	claudePluginCmd       = "/plugin install v2 --marketplace " + pluginMarketplaceRepo
-	agentCLITimeout       = 45 * time.Second
+	defaultAgentTimeout   = 25 * time.Second
+	defaultSetupBudget    = 45 * time.Second
+	cliWaitDelay          = 2 * time.Second
 )
 
-// macOSCodexCLI is overridden to empty via -ldflags in e2e tests.
-var macOSCodexCLI = "/Applications/Codex.app/Contents/Resources/codex"
+// Overridden via -ldflags in e2e tests.
+var (
+	macOSCodexCLI           = "/Applications/Codex.app/Contents/Resources/codex"
+	agentCLITimeoutOverride = ""
+)
 
 type pluginState int
 
@@ -39,6 +47,7 @@ const (
 	pluginNone pluginState = iota
 	pluginActive
 	pluginDisabled
+	pluginForeign
 )
 
 type claudePluginInfo struct {
@@ -48,11 +57,26 @@ type claudePluginInfo struct {
 	version     string
 }
 
+type codexPluginEntry struct {
+	Enabled *bool `toml:"enabled"`
+}
+
+type codexMarketplaceEntry struct {
+	SourceType string `toml:"source_type"`
+}
+
+type codexConfig struct {
+	Plugins      map[string]codexPluginEntry      `toml:"plugins"`
+	Marketplaces map[string]codexMarketplaceEntry `toml:"marketplaces"`
+}
+
 type codexPluginInfo struct {
-	state       pluginState
-	key         string
-	marketplace string
-	cacheDir    string
+	state            pluginState
+	key              string
+	marketplace      string
+	cacheDir         string
+	hasMarketplace   bool
+	marketplaceLocal bool
 }
 
 type agentTarget struct {
@@ -107,7 +131,7 @@ func opencodeRootDir(home string) string {
 	return filepath.Join(home, ".config", "opencode")
 }
 
-func agentTargets(home string) []agentTarget {
+func agentTargets(home string, runner *cliRunner) []agentTarget {
 	claudeRoot := claudeRootDir(home)
 	codexRoot := codexRootDir(home)
 	geminiConfigRoot := filepath.Join(home, ".gemini", "config")
@@ -119,7 +143,7 @@ func agentTargets(home string) []agentTarget {
 			detectDirs: []string{claudeRoot},
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncClaudeTarget(claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, refresh)
+				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, refresh)
 			},
 		},
 		{
@@ -127,7 +151,7 @@ func agentTargets(home string) []agentTarget {
 			detectDirs: []string{codexRoot},
 			skillPath:  filepath.Join(codexRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncCodexTarget(codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, refresh)
+				return syncCodexTarget(runner, codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, refresh)
 			},
 		},
 		{
@@ -144,7 +168,7 @@ func agentTargets(home string) []agentTarget {
 			},
 			skillPath: filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (string, error) {
-				return syncAntigravityTarget(geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, refresh)
+				return syncAntigravityTarget(runner, geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, refresh)
 			},
 		},
 		{
@@ -167,6 +191,47 @@ func isV2PluginKey(key string) bool {
 	return key == "v2" || strings.HasPrefix(key, "v2@")
 }
 
+func isOurPluginURL(raw string) bool {
+	normalized := strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	normalized = strings.TrimSuffix(normalized, ".git")
+
+	return normalized == pluginRepoURL ||
+		normalized == "https://v2.video" ||
+		normalized == "https://www.v2.video"
+}
+
+func isOurPluginManifest(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+
+	var manifest struct {
+		Repository json.RawMessage `json:"repository"`
+		Homepage   json.RawMessage `json:"homepage"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return false
+	}
+
+	var repo, homepage string
+	_ = json.Unmarshal(manifest.Repository, &repo)
+	_ = json.Unmarshal(manifest.Homepage, &homepage)
+
+	return isOurPluginURL(repo) || isOurPluginURL(homepage)
+}
+
+func isOurClaudePlugin(key, installPath string) bool {
+	if key == officialPluginKey {
+		return true
+	}
+	if !isV2PluginKey(key) || installPath == "" {
+		return false
+	}
+
+	return isOurPluginManifest(filepath.Join(installPath, ".claude-plugin", "plugin.json"))
+}
+
 func readClaudeEnabledPlugins(claudeRoot string) map[string]bool {
 	data, err := os.ReadFile(filepath.Join(claudeRoot, "settings.json"))
 	if err != nil {
@@ -174,32 +239,37 @@ func readClaudeEnabledPlugins(claudeRoot string) map[string]bool {
 	}
 
 	var settings struct {
-		EnabledPlugins map[string]bool `json:"enabledPlugins"`
+		EnabledPlugins map[string]json.RawMessage `json:"enabledPlugins"`
 	}
 	if err := json.Unmarshal(data, &settings); err != nil {
 		return nil
 	}
 
-	return settings.EnabledPlugins
+	enabled := make(map[string]bool, len(settings.EnabledPlugins))
+	for key, raw := range settings.EnabledPlugins {
+		var flag bool
+		if json.Unmarshal(raw, &flag) == nil {
+			enabled[key] = flag
+		}
+	}
+
+	return enabled
 }
 
 func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
-	data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "installed_plugins.json"))
-	if err != nil {
-		return claudePluginInfo{state: pluginNone}
-	}
+	enabledPlugins := readClaudeEnabledPlugins(claudeRoot)
 
 	var installed struct {
 		Plugins map[string][]struct {
-			Scope   string `json:"scope"`
-			Version string `json:"version"`
+			Scope       string `json:"scope"`
+			Version     string `json:"version"`
+			InstallPath string `json:"installPath"`
 		} `json:"plugins"`
 	}
-	if err := json.Unmarshal(data, &installed); err != nil {
-		return claudePluginInfo{state: pluginNone}
+	if data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "installed_plugins.json")); err == nil {
+		_ = json.Unmarshal(data, &installed)
 	}
 
-	enabledPlugins := readClaudeEnabledPlugins(claudeRoot)
 	keys := make([]string, 0, len(installed.Plugins))
 	for key := range installed.Plugins {
 		if isV2PluginKey(key) {
@@ -211,7 +281,7 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 	var disabled claudePluginInfo
 	for _, key := range keys {
 		for _, entry := range installed.Plugins[key] {
-			if entry.Scope != "user" {
+			if entry.Scope != "user" || !isOurClaudePlugin(key, entry.InstallPath) {
 				continue
 			}
 			_, marketplace, _ := strings.Cut(key, "@")
@@ -220,19 +290,29 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 				marketplace: marketplace,
 				version:     entry.Version,
 			}
-			if enabled, ok := enabledPlugins[key]; ok && !enabled {
-				if disabled.state == pluginNone {
-					info.state = pluginDisabled
-					disabled = info
-				}
-				continue
+			if enabledPlugins[key] {
+				info.state = pluginActive
+				return info
 			}
-			info.state = pluginActive
-			return info
+			if disabled.state == pluginNone {
+				info.state = pluginDisabled
+				disabled = info
+			}
 		}
 	}
 
-	return disabled
+	if disabled.state != pluginNone {
+		return disabled
+	}
+	if enabled, ok := enabledPlugins[officialPluginKey]; ok && !enabled {
+		return claudePluginInfo{
+			state:       pluginDisabled,
+			key:         officialPluginKey,
+			marketplace: officialMarketplace,
+		}
+	}
+
+	return claudePluginInfo{state: pluginNone}
 }
 
 func codexExtraCLI() string {
@@ -270,10 +350,29 @@ func findAgentCLI(name, home, extraPath string) string {
 	return ""
 }
 
-func runAgentCLI(bin string, envOverrides map[string]string, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), agentCLITimeout)
-	defer cancel()
+type cliRunner struct {
+	perCall  time.Duration
+	deadline time.Time
+	timedOut bool
+}
 
+func newCLIRunner() *cliRunner {
+	perCall := defaultAgentTimeout
+	budget := defaultSetupBudget
+	if agentCLITimeoutOverride != "" {
+		if d, err := time.ParseDuration(agentCLITimeoutOverride); err == nil && d > 0 {
+			perCall = d
+			budget = d * 2
+		}
+	}
+
+	return &cliRunner{
+		perCall:  perCall,
+		deadline: time.Now().Add(budget),
+	}
+}
+
+func buildCLIEnv(envOverrides map[string]string) []string {
 	overrides := make(map[string]string, len(envOverrides)+1)
 	maps.Copy(overrides, envOverrides)
 	overrides["GIT_TERMINAL_PROMPT"] = "0"
@@ -289,13 +388,64 @@ func runAgentCLI(bin string, envOverrides map[string]string, args ...string) err
 		env = append(env, entry)
 	}
 	for key, val := range overrides {
-		env = append(env, key+"="+val)
+		if val != "" {
+			env = append(env, key+"="+val)
+		}
 	}
 
+	return env
+}
+
+func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...string) error {
+	if r.timedOut {
+		return context.DeadlineExceeded
+	}
+	remaining := time.Until(r.deadline)
+	if remaining <= 0 {
+		r.timedOut = true
+		return context.DeadlineExceeded
+	}
+
+	timeout := min(r.perCall, remaining)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = env
+	cmd.Env = buildCLIEnv(envOverrides)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+
+		return err
+	}
+	cmd.WaitDelay = cliWaitDelay
 	_, err := cmd.CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		r.timedOut = true
+		return context.DeadlineExceeded
+	}
+
 	return err
+}
+
+func claudeCLIEnv(home string) map[string]string {
+	return map[string]string{
+		"HOME":              home,
+		"CLAUDE_CONFIG_DIR": os.Getenv("CLAUDE_CONFIG_DIR"),
+	}
+}
+
+func codexCLIEnv(home string) map[string]string {
+	return map[string]string{
+		"HOME":       home,
+		"CODEX_HOME": os.Getenv("CODEX_HOME"),
+	}
 }
 
 func dirFingerprint(root string) string {
@@ -407,14 +557,14 @@ func syncSkillFallback(agentName, skillPath, content, pluginCmd string, refresh 
 	return pluginCmd, nil
 }
 
-func syncActiveClaudePlugin(claudeRoot, home, skillPath string, info claudePluginInfo, refresh bool) error {
+func syncActiveClaudePlugin(runner *cliRunner, claudeRoot, home, skillPath string, info claudePluginInfo, refresh bool) error {
 	removed, removeErr := removeManagedSkillFile(skillPath)
 
 	updated := false
-	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" && info.marketplace != "" {
-		env := map[string]string{"CLAUDE_CONFIG_DIR": claudeRoot}
-		if runAgentCLI(claudeBin, env, "plugin", "marketplace", "update", info.marketplace) == nil {
-			if runAgentCLI(claudeBin, env, "plugin", "update", info.key, "--scope", "user") == nil {
+	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" && info.marketplace == officialMarketplace {
+		env := claudeCLIEnv(home)
+		if runner.run(claudeBin, env, "plugin", "marketplace", "update", info.marketplace) == nil {
+			if runner.run(claudeBin, env, "plugin", "update", info.key, "--scope", "user") == nil {
 				after := inspectClaudePlugin(claudeRoot)
 				updated = after.state == pluginActive && after.version != "" && after.version != info.version
 			}
@@ -426,17 +576,17 @@ func syncActiveClaudePlugin(claudeRoot, home, skillPath string, info claudePlugi
 	return removeErr
 }
 
-func syncClaudeTarget(claudeRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content string, refresh bool) (string, error) {
 	info := inspectClaudePlugin(claudeRoot)
 	switch info.state {
 	case pluginActive:
-		return "", syncActiveClaudePlugin(claudeRoot, home, skillPath, info, refresh)
+		return "", syncActiveClaudePlugin(runner, claudeRoot, home, skillPath, info, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Printf("Claude Code: v2 plugin is disabled (run /plugin enable %s in Claude Code)\n", info.key)
 		}
 		return "", nil
-	case pluginNone:
+	case pluginNone, pluginForeign:
 	}
 
 	skipReason, err := skillSkipReason(skillPath)
@@ -451,8 +601,8 @@ func syncClaudeTarget(claudeRoot, home, skillPath, content string, refresh bool)
 	}
 
 	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" {
-		env := map[string]string{"CLAUDE_CONFIG_DIR": claudeRoot}
-		if runAgentCLI(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user") == nil {
+		env := claudeCLIEnv(home)
+		if runner.run(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user") == nil {
 			if after := inspectClaudePlugin(claudeRoot); after.state == pluginActive {
 				removed, removeErr := removeManagedSkillFile(skillPath)
 				printInstalledPluginStatus("Claude Code", after.key, skillPath, removed)
@@ -464,124 +614,186 @@ func syncClaudeTarget(claudeRoot, home, skillPath, content string, refresh bool)
 	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, refresh)
 }
 
-func inspectCodexPlugin(codexRoot string) codexPluginInfo {
-	matches, err := filepath.Glob(filepath.Join(codexRoot, "plugins", "cache", "*", "v2"))
-	if err != nil || len(matches) == 0 {
-		return codexPluginInfo{state: pluginNone}
+func readCodexConfig(configPath string) codexConfig {
+	var cfg codexConfig
+	if _, err := toml.DecodeFile(configPath, &cfg); err != nil {
+		return codexConfig{}
 	}
-	slices.Sort(matches)
 
-	cacheByMarketplace := make(map[string]string, len(matches))
-	firstCacheDir := ""
-	for _, dir := range matches {
-		if !dirExists(dir) {
+	return cfg
+}
+
+func isOurCodexPlugin(marketplace, v2Dir string) bool {
+	versions, err := os.ReadDir(v2Dir)
+	if err != nil {
+		return false
+	}
+
+	sawManifest := false
+	for _, ver := range versions {
+		if !ver.IsDir() {
 			continue
 		}
-		marketplace := filepath.Base(filepath.Dir(dir))
-		cacheByMarketplace[marketplace] = dir
-		if firstCacheDir == "" {
-			firstCacheDir = dir
+		verDir := filepath.Join(v2Dir, ver.Name())
+		for _, rel := range []string{
+			filepath.Join(".codex-plugin", "plugin.json"),
+			filepath.Join(".claude-plugin", "plugin.json"),
+		} {
+			p := filepath.Join(verDir, rel)
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			sawManifest = true
+			if isOurPluginManifest(p) {
+				return true
+			}
 		}
 	}
-	if len(cacheByMarketplace) == 0 {
-		return codexPluginInfo{state: pluginNone}
+
+	return !sawManifest && marketplace == officialMarketplace
+}
+
+func findOurCodexCaches(codexRoot string) map[string]string {
+	cacheRoot := filepath.Join(codexRoot, "plugins", "cache")
+	entries, err := os.ReadDir(cacheRoot)
+	if err != nil {
+		return nil
 	}
 
-	states := readCodexPluginStates(filepath.Join(codexRoot, "config.toml"))
-	keys := make([]string, 0, len(states))
-	for key := range states {
+	found := make(map[string]string)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		mp := entry.Name()
+		v2Dir := filepath.Join(cacheRoot, mp, "v2")
+		if !dirExists(v2Dir) || !isOurCodexPlugin(mp, v2Dir) {
+			continue
+		}
+		found[mp] = v2Dir
+	}
+
+	return found
+}
+
+func matchOurCodexPlugin(key string, ourCaches map[string]string) (string, string, bool) {
+	if key == "v2" {
+		dir, ok := ourCaches[officialMarketplace]
+		return dir, officialMarketplace, ok
+	}
+	name, mp, ok := strings.Cut(key, "@")
+	if !ok || name != "v2" {
+		return "", "", false
+	}
+	dir, found := ourCaches[mp]
+
+	return dir, mp, found
+}
+
+func inspectCodexPlugin(codexRoot string) codexPluginInfo {
+	cfg := readCodexConfig(filepath.Join(codexRoot, "config.toml"))
+	ourCaches := findOurCodexCaches(codexRoot)
+	officialMP, hasOfficialMP := cfg.Marketplaces[officialMarketplace]
+	officialLocal := hasOfficialMP && strings.EqualFold(officialMP.SourceType, "local")
+
+	keys := make([]string, 0, len(cfg.Plugins))
+	for key := range cfg.Plugins {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 
 	var disabled codexPluginInfo
 	for _, key := range keys {
-		info, ok := matchCodexCache(key, firstCacheDir, cacheByMarketplace)
+		cacheDir, mp, ok := matchOurCodexPlugin(key, ourCaches)
 		if !ok {
 			continue
 		}
-		if !states[key] {
-			if disabled.state == pluginNone {
-				info.state = pluginDisabled
-				disabled = info
-			}
-			continue
+		entry := cfg.Plugins[key]
+		mpEntry, hasMP := cfg.Marketplaces[mp]
+		info := codexPluginInfo{
+			key:              key,
+			marketplace:      mp,
+			cacheDir:         cacheDir,
+			hasMarketplace:   hasMP,
+			marketplaceLocal: hasMP && strings.EqualFold(mpEntry.SourceType, "local"),
 		}
-		info.state = pluginActive
-		return info
+		if entry.Enabled == nil || *entry.Enabled {
+			info.state = pluginActive
+			return info
+		}
+		if disabled.state == pluginNone {
+			info.state = pluginDisabled
+			disabled = info
+		}
 	}
 
-	return disabled
+	if disabled.state != pluginNone {
+		return disabled
+	}
+	if entry, ok := cfg.Plugins[officialPluginKey]; ok && entry.Enabled != nil && !*entry.Enabled {
+		return codexPluginInfo{
+			state:            pluginDisabled,
+			key:              officialPluginKey,
+			marketplace:      officialMarketplace,
+			hasMarketplace:   hasOfficialMP,
+			marketplaceLocal: officialLocal,
+		}
+	}
+
+	return codexPluginInfo{
+		state:            pluginNone,
+		hasMarketplace:   hasOfficialMP,
+		marketplaceLocal: officialLocal,
+	}
 }
 
-func matchCodexCache(key, firstCacheDir string, cacheByMarketplace map[string]string) (codexPluginInfo, bool) {
-	if key == "v2" {
-		return codexPluginInfo{key: key, cacheDir: firstCacheDir}, true
-	}
-	_, mp, ok := strings.Cut(key, "@")
-	if !ok {
-		return codexPluginInfo{}, false
-	}
-	dir, found := cacheByMarketplace[mp]
-	if !found {
-		return codexPluginInfo{}, false
+func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home string, info codexPluginInfo) bool {
+	if info.marketplace != officialMarketplace || info.marketplaceLocal {
+		return false
 	}
 
-	return codexPluginInfo{key: key, marketplace: mp, cacheDir: dir}, true
+	env := codexCLIEnv(home)
+	if !info.hasMarketplace {
+		if runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo) != nil {
+			return false
+		}
+	} else if runner.run(codexBin, env, "plugin", "marketplace", "upgrade", info.marketplace) != nil {
+		return false
+	}
+
+	addKey := info.key
+	if !strings.Contains(addKey, "@") {
+		addKey = officialPluginKey
+	}
+	if runner.run(codexBin, env, "plugin", "add", addKey) != nil {
+		return false
+	}
+
+	after := inspectCodexPlugin(codexRoot)
+	return after.state == pluginActive
 }
 
-func readCodexPluginStates(configPath string) map[string]bool {
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return nil
-	}
-
-	states := make(map[string]bool)
-	currentKey := ""
-	for rawLine := range strings.SplitSeq(string(data), "\n") {
-		line := strings.TrimSpace(stripTOMLComment(rawLine))
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			if key, ok := parseCodexV2PluginHeader(line[1 : len(line)-1]); ok {
-				currentKey = key
-			} else {
-				currentKey = ""
-			}
-			continue
-		}
-		if currentKey == "" {
-			continue
-		}
-		key, val, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(key) != "enabled" {
-			continue
-		}
-		switch strings.TrimSpace(val) {
-		case "true":
-			states[currentKey] = true
-		case "false":
-			states[currentKey] = false
+func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) bool {
+	env := codexCLIEnv(home)
+	if !info.marketplaceLocal {
+		if runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo) != nil {
+			return false
 		}
 	}
 
-	return states
+	return runner.run(codexBin, env, "plugin", "add", officialPluginKey) == nil
 }
 
-func syncActiveCodexPlugin(codexRoot, home, skillPath string, info codexPluginInfo, refresh bool) error {
+func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath string, info codexPluginInfo, refresh bool) error {
 	removed, removeErr := removeManagedSkillFile(skillPath)
 
 	updated := false
-	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" && info.marketplace != "" {
+	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" {
 		before := dirFingerprint(info.cacheDir)
-		env := map[string]string{"CODEX_HOME": codexRoot}
-		if runAgentCLI(codexBin, env, "plugin", "marketplace", "upgrade", info.marketplace) == nil {
-			if runAgentCLI(codexBin, env, "plugin", "add", info.key) == nil {
-				after := inspectCodexPlugin(codexRoot)
-				afterFP := dirFingerprint(after.cacheDir)
-				updated = after.state == pluginActive && before != "" && afterFP != "" && afterFP != before
-			}
+		if updateOfficialCodexPlugin(runner, codexBin, codexRoot, home, info) {
+			after := inspectCodexPlugin(codexRoot)
+			afterFP := dirFingerprint(after.cacheDir)
+			updated = after.state == pluginActive && before != "" && afterFP != "" && afterFP != before
 		}
 	}
 
@@ -590,17 +802,17 @@ func syncActiveCodexPlugin(codexRoot, home, skillPath string, info codexPluginIn
 	return removeErr
 }
 
-func syncCodexTarget(codexRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content string, refresh bool) (string, error) {
 	info := inspectCodexPlugin(codexRoot)
 	switch info.state {
 	case pluginActive:
-		return "", syncActiveCodexPlugin(codexRoot, home, skillPath, info, refresh)
+		return "", syncActiveCodexPlugin(runner, codexRoot, home, skillPath, info, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Printf("Codex: v2 plugin is disabled (enable %s in %s)\n", info.key, filepath.Join(codexRoot, "config.toml"))
 		}
 		return "", nil
-	case pluginNone:
+	case pluginNone, pluginForeign:
 	}
 
 	skipReason, err := skillSkipReason(skillPath)
@@ -615,14 +827,11 @@ func syncCodexTarget(codexRoot, home, skillPath, content string, refresh bool) (
 	}
 
 	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" {
-		env := map[string]string{"CODEX_HOME": codexRoot}
-		if runAgentCLI(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo) == nil {
-			if runAgentCLI(codexBin, env, "plugin", "add", codexPluginKey) == nil {
-				if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
-					removed, removeErr := removeManagedSkillFile(skillPath)
-					printInstalledPluginStatus("Codex", after.key, skillPath, removed)
-					return "", removeErr
-				}
+		if installOfficialCodexPlugin(runner, codexBin, home, info) {
+			if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
+				removed, removeErr := removeManagedSkillFile(skillPath)
+				printInstalledPluginStatus("Codex", after.key, skillPath, removed)
+				return "", removeErr
 			}
 		}
 	}
@@ -630,33 +839,58 @@ func syncCodexTarget(codexRoot, home, skillPath, content string, refresh bool) (
 	return syncSkillFallback("Codex", skillPath, content, "", refresh)
 }
 
-func inspectAntigravityPlugin(geminiConfigRoot string) pluginState {
-	if !dirExists(filepath.Join(geminiConfigRoot, "plugins", "v2")) {
-		return pluginNone
-	}
+func isOurAntigravityPlugin(pluginDir string) bool {
+	return isOurPluginManifest(filepath.Join(pluginDir, ".antigravity-plugin", "plugin.json")) ||
+		isOurPluginManifest(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"))
+}
 
+func isAntigravityV2Disabled(geminiConfigRoot string) bool {
 	data, err := os.ReadFile(filepath.Join(geminiConfigRoot, "config.json"))
 	if err != nil {
-		return pluginActive
+		return false
 	}
 
 	var cfg struct {
-		Plugins map[string]struct {
-			Enabled *bool `json:"enabled"`
-		} `json:"plugins"`
+		Plugins map[string]json.RawMessage `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return pluginActive
+		return false
 	}
 
-	if entry, ok := cfg.Plugins["v2"]; ok && entry.Enabled != nil && !*entry.Enabled {
+	raw, ok := cfg.Plugins["v2"]
+	if !ok {
+		return false
+	}
+	var entry struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return false
+	}
+
+	return entry.Enabled != nil && !*entry.Enabled
+}
+
+func inspectAntigravityPlugin(geminiConfigRoot string) pluginState {
+	pluginDir := filepath.Join(geminiConfigRoot, "plugins", "v2")
+	disabled := isAntigravityV2Disabled(geminiConfigRoot)
+	if dirExists(pluginDir) {
+		if !isOurAntigravityPlugin(pluginDir) {
+			return pluginForeign
+		}
+		if disabled {
+			return pluginDisabled
+		}
+		return pluginActive
+	}
+	if disabled {
 		return pluginDisabled
 	}
 
-	return pluginActive
+	return pluginNone
 }
 
-func syncActiveAntigravityPlugin(geminiConfigRoot, home, skillPath string, refresh bool) error {
+func syncActiveAntigravityPlugin(runner *cliRunner, geminiConfigRoot, home, skillPath string, refresh bool) error {
 	removed, removeErr := removeManagedSkillFile(skillPath)
 
 	updated := false
@@ -664,7 +898,7 @@ func syncActiveAntigravityPlugin(geminiConfigRoot, home, skillPath string, refre
 	if agyBin := findAgentCLI("agy", home, ""); agyBin != "" {
 		before := dirFingerprint(pluginDir)
 		env := map[string]string{"HOME": home}
-		if runAgentCLI(agyBin, env, "plugin", "install", pluginRepoURL) == nil {
+		if runner.run(agyBin, env, "plugin", "install", pluginRepoURL) == nil {
 			if inspectAntigravityPlugin(geminiConfigRoot) == pluginActive {
 				after := dirFingerprint(pluginDir)
 				updated = before != "" && after != "" && after != before
@@ -677,13 +911,18 @@ func syncActiveAntigravityPlugin(geminiConfigRoot, home, skillPath string, refre
 	return removeErr
 }
 
-func syncAntigravityTarget(geminiConfigRoot, home, skillPath, content string, refresh bool) (string, error) {
+func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath, content string, refresh bool) (string, error) {
 	switch inspectAntigravityPlugin(geminiConfigRoot) {
 	case pluginActive:
-		return "", syncActiveAntigravityPlugin(geminiConfigRoot, home, skillPath, refresh)
+		return "", syncActiveAntigravityPlugin(runner, geminiConfigRoot, home, skillPath, refresh)
 	case pluginDisabled:
 		if !refresh {
 			fmt.Println("Antigravity: v2 plugin is disabled (run `agy plugin enable v2`)")
+		}
+		return "", nil
+	case pluginForeign:
+		if !refresh {
+			fmt.Printf("Antigravity: skipped (%s is not the v2.video plugin)\n", filepath.Join(geminiConfigRoot, "plugins", "v2"))
 		}
 		return "", nil
 	case pluginNone:
@@ -702,7 +941,7 @@ func syncAntigravityTarget(geminiConfigRoot, home, skillPath, content string, re
 
 	if agyBin := findAgentCLI("agy", home, ""); agyBin != "" {
 		env := map[string]string{"HOME": home}
-		if runAgentCLI(agyBin, env, "plugin", "install", pluginRepoURL) == nil {
+		if runner.run(agyBin, env, "plugin", "install", pluginRepoURL) == nil {
 			if inspectAntigravityPlugin(geminiConfigRoot) == pluginActive {
 				removed, removeErr := removeManagedSkillFile(skillPath)
 				printInstalledPluginStatus("Antigravity", "v2", skillPath, removed)
@@ -712,65 +951,6 @@ func syncAntigravityTarget(geminiConfigRoot, home, skillPath, content string, re
 	}
 
 	return syncSkillFallback("Antigravity", skillPath, content, "", refresh)
-}
-
-func stripTOMLComment(line string) string {
-	var quote byte
-	escaped := false
-
-	for i := range len(line) {
-		ch := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if quote == '"' && ch == '\\' {
-			escaped = true
-			continue
-		}
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-			continue
-		}
-		if ch == '#' {
-			return line[:i]
-		}
-	}
-
-	return line
-}
-
-func parseCodexV2PluginHeader(header string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(header), "plugins.")
-	if !ok {
-		return "", false
-	}
-
-	rest = strings.TrimSpace(rest)
-	if len(rest) >= 2 && (rest[0] == '"' || rest[0] == '\'') {
-		quote := rest[0]
-		if rest[len(rest)-1] != quote {
-			return "", false
-		}
-		name := rest[1 : len(rest)-1]
-		if strings.ContainsRune(name, rune(quote)) || !isV2PluginKey(name) {
-			return "", false
-		}
-
-		return name, true
-	}
-
-	if strings.Contains(rest, ".") || !isV2PluginKey(rest) {
-		return "", false
-	}
-
-	return rest, true
 }
 
 func dirExists(path string) bool {
@@ -785,6 +965,21 @@ func anyDirExists(dirs []string) bool {
 
 func inspectSkillPath(skillPath string) (string, bool, error) {
 	skillDir := filepath.Dir(skillPath)
+	skillsDir := filepath.Dir(skillDir)
+	skillsInfo, err := os.Lstat(skillsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("stat %s: %w", skillsDir, err)
+	}
+	if skillsInfo.Mode()&os.ModeSymlink != 0 {
+		return skillsDir, false, nil
+	}
+	if !skillsInfo.IsDir() {
+		return "", false, fmt.Errorf("%s exists and is not a directory", skillsDir)
+	}
+
 	dirInfo, err := os.Lstat(skillDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -880,7 +1075,7 @@ func runSetup(refresh bool) error {
 		return fmt.Errorf("home directory: %w", err)
 	}
 
-	targets := agentTargets(home)
+	targets := agentTargets(home, newCLIRunner())
 	fallback := fallbackTarget(home)
 	if refresh {
 		return refreshSetup(targets, fallback)

@@ -358,9 +358,8 @@ func TestUpdateClaudePluginLifecycle(t *testing.T) {
 	if code2 != 0 || !strings.Contains(out2, "up to date") || !strings.Contains(out2, "Claude Code: updated plugin (v2@agentnativeinc)") {
 		t.Fatalf("update plugin bump: exit %d:\n%s", code2, out2)
 	}
-	claudeRoot := filepath.Join(home, ".claude")
-	wantCalls := claudeRoot + "|plugin marketplace update agentnativeinc\n" +
-		claudeRoot + "|plugin update v2@agentnativeinc --scope user\n"
+	wantCalls := "|plugin marketplace update agentnativeinc\n" +
+		"|plugin update v2@agentnativeinc --scope user\n"
 	if got := read(t, logPath); got != wantCalls {
 		t.Fatalf("unexpected claude update calls:\n%s", got)
 	}
@@ -451,8 +450,8 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 		!strings.Contains(out2, "Antigravity: updated plugin (v2)") {
 		t.Fatalf("update plugin bump: exit %d:\n%s", code2, out2)
 	}
-	wantCodexCalls := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
-		codexRoot + "|plugin add v2@agentnativeinc\n"
+	wantCodexCalls := "|plugin marketplace upgrade agentnativeinc\n" +
+		"|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexCalls {
 		t.Fatalf("unexpected codex update calls:\n%s", got)
 	}
