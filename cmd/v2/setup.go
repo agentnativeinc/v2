@@ -1,19 +1,42 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	v2assets "github.com/agentnativeinc/v2"
 	"github.com/spf13/cobra"
 )
 
-const setupMarker = "<!-- installed by v2 setup -->"
+const (
+	setupMarker           = "<!-- installed by v2 setup -->"
+	claudeMarketplaceRepo = "agentnativeinc/v2"
+	claudePluginCmd       = "/plugin install v2 --marketplace " + claudeMarketplaceRepo
+	claudeCLITimeout      = 45 * time.Second
+)
+
+type pluginState int
+
+const (
+	pluginNone pluginState = iota
+	pluginActive
+	pluginDisabled
+)
+
+type claudePluginInfo struct {
+	state       pluginState
+	key         string
+	marketplace string
+	version     string
+}
 
 type agentTarget struct {
 	name       string
@@ -21,6 +44,7 @@ type agentTarget struct {
 	skillPath  string
 	hasPlugin  func() bool
 	pluginCmd  string
+	syncTarget func(content string, refresh bool) (string, error)
 }
 
 func setupCmd() *cobra.Command {
@@ -78,8 +102,9 @@ func agentTargets(home string) []agentTarget {
 			name:       "Claude Code",
 			detectDirs: []string{claudeRoot},
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
-			hasPlugin:  func() bool { return hasClaudePlugin(claudeRoot) },
-			pluginCmd:  "/plugin install v2 --marketplace agentnativeinc/v2",
+			syncTarget: func(content string, refresh bool) (string, error) {
+				return syncClaudeTarget(claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, refresh)
+			},
 		},
 		{
 			name:       "Codex",
@@ -137,37 +162,198 @@ func readClaudeEnabledPlugins(claudeRoot string) map[string]bool {
 	return settings.EnabledPlugins
 }
 
-func hasClaudePlugin(claudeRoot string) bool {
+func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 	data, err := os.ReadFile(filepath.Join(claudeRoot, "plugins", "installed_plugins.json"))
 	if err != nil {
-		return false
+		return claudePluginInfo{state: pluginNone}
 	}
 
 	var installed struct {
 		Plugins map[string][]struct {
-			Scope string `json:"scope"`
+			Scope   string `json:"scope"`
+			Version string `json:"version"`
 		} `json:"plugins"`
 	}
 	if err := json.Unmarshal(data, &installed); err != nil {
-		return false
+		return claudePluginInfo{state: pluginNone}
 	}
 
 	enabledPlugins := readClaudeEnabledPlugins(claudeRoot)
-	for key, entries := range installed.Plugins {
-		if !isV2PluginKey(key) {
+	keys := make([]string, 0, len(installed.Plugins))
+	for key := range installed.Plugins {
+		if isV2PluginKey(key) {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+
+	var disabled claudePluginInfo
+	for _, key := range keys {
+		for _, entry := range installed.Plugins[key] {
+			if entry.Scope != "user" {
+				continue
+			}
+			_, marketplace, _ := strings.Cut(key, "@")
+			info := claudePluginInfo{
+				key:         key,
+				marketplace: marketplace,
+				version:     entry.Version,
+			}
+			if enabled, ok := enabledPlugins[key]; ok && !enabled {
+				if disabled.state == pluginNone {
+					info.state = pluginDisabled
+					disabled = info
+				}
+				continue
+			}
+			info.state = pluginActive
+			return info
+		}
+	}
+
+	return disabled
+}
+
+func findClaudeCLI(home string) string {
+	if path, err := exec.LookPath("claude"); err == nil {
+		return path
+	}
+
+	candidate := filepath.Join(home, ".local", "bin", "claude")
+	info, err := os.Stat(candidate)
+	if err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		return candidate
+	}
+
+	return ""
+}
+
+func runClaudeCLI(claudeBin, claudeRoot string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), claudeCLITimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, claudeBin, args...)
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(entry, "GIT_TERMINAL_PROMPT=") {
 			continue
 		}
-		if enabled, ok := enabledPlugins[key]; ok && !enabled {
-			continue
-		}
-		for _, entry := range entries {
-			if entry.Scope == "user" {
-				return true
+		env = append(env, entry)
+	}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "CLAUDE_CONFIG_DIR="+claudeRoot)
+	cmd.Env = env
+	_, err := cmd.CombinedOutput()
+	return err
+}
+
+func claudeSkillSkipReason(skillPath string) (string, error) {
+	symPath, exists, err := inspectSkillPath(skillPath)
+	if err != nil {
+		return "", err
+	}
+	if symPath != "" {
+		return fmt.Sprintf("skipped (%s is a symlink)", symPath), nil
+	}
+	if !exists {
+		return "", nil
+	}
+
+	got, err := os.ReadFile(skillPath)
+	if err != nil {
+		return "", fmt.Errorf("read skill file: %w", err)
+	}
+	if !strings.Contains(string(got), setupMarker) {
+		return fmt.Sprintf("skipped (%s was not installed by v2 setup)", skillPath), nil
+	}
+
+	return "", nil
+}
+
+func syncActiveClaudePlugin(claudeRoot, home, skillPath string, info claudePluginInfo, refresh bool) error {
+	removed, removeErr := removeManagedSkillFile(skillPath)
+
+	updated := false
+	if claudeBin := findClaudeCLI(home); claudeBin != "" && info.marketplace != "" {
+		if runClaudeCLI(claudeBin, claudeRoot, "plugin", "marketplace", "update", info.marketplace) == nil {
+			if runClaudeCLI(claudeBin, claudeRoot, "plugin", "update", info.key, "--scope", "user") == nil {
+				after := inspectClaudePlugin(claudeRoot)
+				updated = after.state == pluginActive && after.version != "" && after.version != info.version
 			}
 		}
 	}
 
-	return false
+	switch {
+	case updated && removed:
+		fmt.Printf("Claude Code: updated plugin (%s), removed old skill (%s)\n", info.key, skillPath)
+	case updated:
+		fmt.Printf("Claude Code: updated plugin (%s)\n", info.key)
+	case removed:
+		fmt.Printf("Claude Code: v2 plugin already installed, removed old skill (%s)\n", skillPath)
+	case !refresh:
+		fmt.Println("Claude Code: v2 plugin already installed")
+	}
+
+	return removeErr
+}
+
+func syncClaudeTarget(claudeRoot, home, skillPath, content string, refresh bool) (string, error) {
+	info := inspectClaudePlugin(claudeRoot)
+	switch info.state {
+	case pluginActive:
+		return "", syncActiveClaudePlugin(claudeRoot, home, skillPath, info, refresh)
+	case pluginDisabled:
+		if !refresh {
+			fmt.Printf("Claude Code: v2 plugin is disabled (run /plugin enable %s in Claude Code)\n", info.key)
+		}
+		return "", nil
+	case pluginNone:
+	}
+
+	skipReason, err := claudeSkillSkipReason(skillPath)
+	if err != nil {
+		return "", err
+	}
+	if skipReason != "" {
+		if !refresh {
+			fmt.Printf("Claude Code: %s\n", skipReason)
+		}
+		return "", nil
+	}
+
+	if claudeBin := findClaudeCLI(home); claudeBin != "" {
+		if runClaudeCLI(claudeBin, claudeRoot, "plugin", "install", "v2", "--marketplace", claudeMarketplaceRepo, "--scope", "user") == nil {
+			if after := inspectClaudePlugin(claudeRoot); after.state == pluginActive {
+				removed, removeErr := removeManagedSkillFile(skillPath)
+				if removed {
+					fmt.Printf("Claude Code: installed plugin (%s), removed old skill (%s)\n", after.key, skillPath)
+				} else {
+					fmt.Printf("Claude Code: installed plugin (%s)\n", after.key)
+				}
+				return "", removeErr
+			}
+		}
+	}
+
+	status, err := installSkillFile(skillPath, content)
+	if err != nil {
+		return "", err
+	}
+	if refresh {
+		if status == "installed" || status == "updated" {
+			fmt.Printf("Claude Code: %s (%s)\n", status, skillPath)
+		}
+		if status == "installed" {
+			return claudePluginCmd, nil
+		}
+		return "", nil
+	}
+
+	if strings.HasPrefix(status, "skipped") {
+		fmt.Printf("Claude Code: %s\n", status)
+		return "", nil
+	}
+	fmt.Printf("Claude Code: %s (%s)\n", status, skillPath)
+	return claudePluginCmd, nil
 }
 
 func hasCodexPlugin(codexRoot string) bool {
@@ -402,6 +588,9 @@ func refreshManagedSkillFile(path, content string) (bool, error) {
 }
 
 func refreshTarget(target agentTarget, content string) (string, error) {
+	if target.syncTarget != nil {
+		return target.syncTarget(content, true)
+	}
 	if target.hasPlugin != nil && target.hasPlugin() {
 		removed, err := removeManagedSkillFile(target.skillPath)
 		if removed {
@@ -469,6 +658,9 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 }
 
 func setupTarget(target agentTarget, content string) (string, error) {
+	if target.syncTarget != nil {
+		return target.syncTarget(content, false)
+	}
 	if target.hasPlugin != nil && target.hasPlugin() {
 		removed, err := removeManagedSkillFile(target.skillPath)
 		if err != nil {

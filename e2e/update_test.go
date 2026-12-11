@@ -317,3 +317,79 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 		t.Fatalf("case D: did not expect ~/.agents skill without concrete agents")
 	}
 }
+
+func TestUpdateClaudePluginLifecycle(t *testing.T) {
+	b, err := os.ReadFile(newBin)
+	if err != nil {
+		buildReleases(t)
+		b, err = os.ReadFile(newBin)
+	}
+	must(t, err)
+
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	writeFakeClaude(t, fakeBin)
+	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutClaude()
+
+	// 1. v2 update installs the Claude plugin directly and cleans up old managed SKILL.md.
+	site, env, installedBin, link := installed(t)
+	home := envValue(env, "HOME")
+	put(t, home, ".claude/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
+	publish(t, site, "v0.9.1", b, releaseKey)
+
+	runEnv := func(mode string) []string {
+		return setupEnv(home, "V2_SERVER="+site.url, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
+	}
+	out, code := runBin(t, link, t.TempDir(), runEnv("install"), "update")
+	if code != 0 || !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
+		t.Fatalf("update install plugin: exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "/plugin install v2") {
+		t.Fatalf("did not expect plugin tip on direct install:\n%s", out)
+	}
+	if exists(filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected stale standalone Claude skill to be removed")
+	}
+
+	// 2. Subsequent v2 update (already on latest) refreshes marketplace and updates plugin when changed.
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	out2, code2 := runBin(t, installedBin, t.TempDir(), runEnv("bump"), "update")
+	if code2 != 0 || !strings.Contains(out2, "up to date") || !strings.Contains(out2, "Claude Code: updated plugin (v2@agentnativeinc)") {
+		t.Fatalf("update plugin bump: exit %d:\n%s", code2, out2)
+	}
+	claudeRoot := filepath.Join(home, ".claude")
+	wantCalls := claudeRoot + "|plugin marketplace update agentnativeinc\n" +
+		claudeRoot + "|plugin update v2@agentnativeinc --scope user\n"
+	if got := read(t, logPath); got != wantCalls {
+		t.Fatalf("unexpected claude update calls:\n%s", got)
+	}
+
+	// 3. Up-to-date plugin stays quiet during v2 update.
+	out3, code3 := runBin(t, installedBin, t.TempDir(), runEnv("noop"), "update")
+	if code3 != 0 || !strings.Contains(out3, "up to date") || strings.Contains(out3, "Claude Code:") {
+		t.Fatalf("update noop should stay quiet: exit %d:\n%s", code3, out3)
+	}
+
+	// 4. Disabled plugin stays quiet and untouched during v2 update.
+	put(t, home, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":false}}`)
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	out4, code4 := runBin(t, installedBin, t.TempDir(), runEnv("install"), "update")
+	if code4 != 0 || strings.Contains(out4, "Claude Code:") || read(t, logPath) != "" {
+		t.Fatalf("disabled plugin should stay quiet and skip CLI: exit %d:\n%s\nlog:\n%s", code4, out4, read(t, logPath))
+	}
+
+	// 5. Offline failure during v2 update falls back to SKILL.md + manual tip.
+	siteOff, envOff, _, linkOff := installed(t)
+	homeOff := envValue(envOff, "HOME")
+	must(t, os.MkdirAll(filepath.Join(homeOff, ".claude"), 0o755))
+	publish(t, siteOff, "v0.9.1", b, releaseKey)
+	offEnv := setupEnv(homeOff, "V2_SERVER="+siteOff.url, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE=fail")
+	outOff, codeOff := runBin(t, linkOff, t.TempDir(), offEnv, "update")
+	if codeOff != 0 || !strings.Contains(outOff, "Claude Code: installed") || !strings.Contains(outOff, "/plugin install v2 --marketplace agentnativeinc/v2") {
+		t.Fatalf("offline fallback during update failed: exit %d:\n%s", codeOff, outOff)
+	}
+	if got := read(t, filepath.Join(homeOff, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
+		t.Fatalf("offline fallback SKILL.md mismatch")
+	}
+}
