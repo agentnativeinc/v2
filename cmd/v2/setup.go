@@ -374,73 +374,74 @@ func runSetup(refresh bool) error {
 	return installSetup(targets, fallback)
 }
 
-func refreshManagedSkillFile(path, content string) (bool, bool, error) {
+func refreshManagedSkillFile(path, content string) (bool, error) {
 	symPath, exists, err := inspectSkillPath(path)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	if symPath != "" || !exists {
-		return false, false, nil
+		return false, nil
 	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {
-		return false, false, fmt.Errorf("read skill file: %w", err)
+		return false, fmt.Errorf("read skill file: %w", err)
 	}
 	if !strings.Contains(string(got), setupMarker) {
-		return false, false, nil
+		return false, nil
 	}
 	if string(got) == content {
-		return false, true, nil
+		return false, nil
 	}
 
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return false, false, fmt.Errorf("write skill file: %w", err)
+		return false, fmt.Errorf("write skill file: %w", err)
 	}
 
-	return true, true, nil
+	return true, nil
 }
 
-func refreshTarget(target agentTarget, content string) (bool, bool, error) {
+func refreshTarget(target agentTarget, content string) (string, error) {
 	if target.hasPlugin != nil && target.hasPlugin() {
 		removed, err := removeManagedSkillFile(target.skillPath)
 		if removed {
 			fmt.Printf("%s: v2 plugin already installed, removed old skill (%s)\n", target.name, target.skillPath)
 		}
-		return true, false, err
+		return "", err
 	}
 
-	updated, managed, err := refreshManagedSkillFile(target.skillPath, content)
+	status, err := installSkillFile(target.skillPath, content)
 	if err != nil {
-		return false, false, err
+		return "", err
 	}
-	if updated {
-		fmt.Printf("%s: updated (%s)\n", target.name, target.skillPath)
+	if status == "installed" || status == "updated" {
+		fmt.Printf("%s: %s (%s)\n", target.name, status, target.skillPath)
+	}
+	if status == "installed" {
+		return target.pluginCmd, nil
 	}
 
-	return false, managed, nil
+	return "", nil
 }
 
 func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
 	concreteMatched := 0
-	managed := 0
-	hasAnyPlugin := false
+	pluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
-		if anyDirExists(target.detectDirs) {
-			concreteMatched++
+		if !anyDirExists(target.detectDirs) {
+			continue
 		}
-		hasPlugin, isManaged, err := refreshTarget(target, content)
+		concreteMatched++
+		tip, err := refreshTarget(target, content)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
+			continue
 		}
-		if hasPlugin {
-			hasAnyPlugin = true
-		}
-		if isManaged {
-			managed++
+		if pluginTip == "" && tip != "" {
+			pluginTip = tip
 		}
 	}
 
@@ -452,21 +453,16 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 			fmt.Printf("%s: removed extra copy (%s)\n", fallback.name, fallback.skillPath)
 		}
 	} else {
-		updated, isManaged, err := refreshManagedSkillFile(fallback.skillPath, content)
+		updated, err := refreshManagedSkillFile(fallback.skillPath, content)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
-		} else {
-			if isManaged {
-				managed++
-			}
-			if updated {
-				fmt.Printf("%s: updated (%s)\n", fallback.name, fallback.skillPath)
-			}
+		} else if updated {
+			fmt.Printf("%s: updated (%s)\n", fallback.name, fallback.skillPath)
 		}
 	}
 
-	if managed == 0 && !hasAnyPlugin && concreteMatched > 0 {
-		fmt.Println("Run `v2 setup` to install the v2 skill for your coding agents.")
+	if pluginTip != "" {
+		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
 	}
 
 	return errors.Join(errs...)
