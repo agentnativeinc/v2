@@ -39,7 +39,7 @@ Inspect `pwd`:
 ├── `pwd` already has `.v2/`
 │   ├── Continuing or revising this video → Work in `pwd`; skip `v2 init`.
 │   └── Starting a second, unrelated video in the same chat → Ask the user which folder to put it in. Never create a sibling folder outside `pwd` unasked, and never nest a second `.v2/` inside this one.
-├── `pwd` is `~`, Desktop, Documents, Downloads, or inside a git code repo (`.git/` in `pwd` or an ancestor, with no `.v2/`)
+├── `pwd` is `~`, Desktop, Documents, Downloads, Movies, Music, Pictures, `/`, `/tmp`, or inside a git code repo (`.git/` in `pwd` or an ancestor, with no `.v2/`)
 │   └── Create a new subfolder `<video-name>/` inside `pwd` and work there.
 │       If `pwd` is inside a git code repo, add `<video-name>/` to `.gitignore` in `pwd` before `v2 init` so the parent repo never commits a broken nested-repo link.
 └── Any other folder (empty or already holding files) → Work directly in `pwd`.
