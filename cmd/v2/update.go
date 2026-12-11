@@ -115,6 +115,9 @@ func runUpdate() error {
 		return err
 	}
 	fmt.Printf("updated v2 %s -> %s\n", version, r.Latest)
+	refresh := exec.Command(exe, "setup", "--refresh")
+	refresh.Stdout = os.Stdout
+	_ = refresh.Run()
 	return nil
 }
 

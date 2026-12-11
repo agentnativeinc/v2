@@ -196,3 +196,68 @@ func TestTooOldIsRefusedInTheSitesWords(t *testing.T) {
 		t.Fatalf("exit %d: %q", code, out)
 	}
 }
+
+func TestUpdateRefreshesManagedSkills(t *testing.T) {
+	site, env, _, link := installed(t)
+	home := envValue(env, "HOME")
+	env = setupEnv(home, "V2_SERVER="+site.url)
+
+	put(t, home, ".cursor/skills/v2/SKILL.md", "stale\n"+testSetupMarker+"\n")
+	put(t, home, ".claude/skills/v2/SKILL.md", "MY OWN SKILL\n")
+	must(t, os.MkdirAll(filepath.Join(home, ".codex"), 0o755))
+
+	b, err := os.ReadFile(newBin)
+	must(t, err)
+	publish(t, site, "v0.9.1", b, releaseKey)
+
+	out, code := runBin(t, link, t.TempDir(), env, "update")
+	if code != 0 || !strings.Contains(out, "v0.9.0 -> v0.9.1") || !strings.Contains(out, "Cursor: updated") {
+		t.Fatalf("update refresh: exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "Run `v2 setup`") {
+		t.Fatalf("did not expect setup hint when a managed skill existed:\n%s", out)
+	}
+	if got := read(t, filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
+		t.Fatalf("Cursor skill not refreshed to embedded SKILL.md")
+	}
+	if got := read(t, filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")); got != "MY OWN SKILL\n" {
+		t.Fatalf("user-owned Claude skill modified: %q", got)
+	}
+	if exists(filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("did not expect Codex skill to be created unasked by update")
+	}
+}
+
+func TestUpdateHintsSetupWhenAgentHasNoSkill(t *testing.T) {
+	// Case A: concrete agent present with no v2 skill -> hints `v2 setup`, creates nothing.
+	site, env, _, link := installed(t)
+	home := envValue(env, "HOME")
+	must(t, os.MkdirAll(filepath.Join(home, ".cursor"), 0o755))
+
+	b, err := os.ReadFile(newBin)
+	must(t, err)
+	publish(t, site, "v0.9.1", b, releaseKey)
+
+	out, code := runBin(t, link, t.TempDir(), setupEnv(home, "V2_SERVER="+site.url), "update")
+	if code != 0 || !strings.Contains(out, "Run `v2 setup` to install the v2 skill for your coding agents.") {
+		t.Fatalf("expected setup hint: exit %d:\n%s", code, out)
+	}
+	if exists(filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")) {
+		t.Fatalf("did not expect update to install skill without setup")
+	}
+
+	// Case B: Claude plugin active -> no setup hint.
+	siteB, envB, _, linkB := installed(t)
+	homeB := envValue(envB, "HOME")
+	put(t, homeB, ".claude/plugins/installed_plugins.json", `{"version":2,"plugins":{"v2@agentnativeinc":[{"scope":"user"}]}}`)
+	put(t, homeB, ".claude/settings.json", `{"enabledPlugins":{"v2@agentnativeinc":true}}`)
+	publish(t, siteB, "v0.9.1", b, releaseKey)
+
+	outB, codeB := runBin(t, linkB, t.TempDir(), setupEnv(homeB, "V2_SERVER="+siteB.url), "update")
+	if codeB != 0 || !strings.Contains(outB, "v0.9.0 -> v0.9.1") {
+		t.Fatalf("update with plugin: exit %d:\n%s", codeB, outB)
+	}
+	if strings.Contains(outB, "Run `v2 setup`") {
+		t.Fatalf("did not expect setup hint when Claude plugin is installed:\n%s", outB)
+	}
+}
