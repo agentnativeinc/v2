@@ -1,3 +1,5 @@
+<img src="plugin/.claude-plugin/icon.png" alt="v2 logo" width="96" height="96">
+
 # v2
 
 v2 saves every version of a video project. Code and text go through git. Footage, music and renders go into v2's own store. Any version comes back exactly.
