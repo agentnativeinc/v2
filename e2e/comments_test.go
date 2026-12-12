@@ -210,3 +210,28 @@ func TestPageEditsComments(t *testing.T) {
 		t.Fatal("a deleted comment or its drawing is still there")
 	}
 }
+
+// Non-finite or negative timestamps must be refused with 400 and leave no orphaned drawing behind.
+func TestRejectsInvalidCommentTimestamps(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/edit.txt", "a")
+	save(t, proj, "-m", "first", "--change", "title card")
+	url := serveDiff(t, proj)
+
+	for _, bad := range []string{"NaN", "Inf", "-Inf", "-1.5"} {
+		body, contentType := commentForm(t, map[string]string{"version": "v1", "at": bad, "text": "bad time"}, []byte("\x89PNG fake"))
+		resp, err := http.Post(url+"api/comments", contentType, body)
+		must(t, err)
+		must(t, resp.Body.Close())
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("at=%q: got %d, want 400", bad, resp.StatusCode)
+		}
+	}
+	if exists(filepath.Join(proj, ".v2/comments/c1.png")) {
+		t.Fatal("rejected comment left an orphaned drawing file")
+	}
+	if out, _ := v2(t, proj, nil, "comments"); !strings.Contains(out, "no open comments") {
+		t.Fatalf("expected no open comments, got:\n%s", out)
+	}
+}
