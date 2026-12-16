@@ -595,16 +595,50 @@ func TestUpdateShowsWhySetupFailed(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores chmod 0555")
 	}
-	site, env, _, link := installed(t)
+	site, env, installedBin, link := installed(t)
 	home := envValue(env, "HOME")
+	env = setupEnv(home, "V2_SERVER="+site.url)
 	skills := filepath.Join(home, ".claude", "skills")
 	must(t, os.MkdirAll(skills, 0o755))
 	must(t, os.Chmod(skills, 0o555))
 	t.Cleanup(func() { _ = os.Chmod(skills, 0o755) })
 	b, _ := os.ReadFile(newBin)
 	publish(t, site, "v0.9.1", b, releaseKey)
-	out, code := runBin(t, link, t.TempDir(), setupEnv(home, "V2_SERVER="+site.url), "update")
+	out, code := runBin(t, link, t.TempDir(), env, "update")
 	if code != 0 || !strings.Contains(out, "v0.9.0 -> v0.9.1") || !strings.Contains(out, "Error: Claude Code:") {
 		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if out, _ := runBin(t, installedBin, home, env, "guide"); strings.Contains(out, "Claude Code") {
+		t.Fatalf("a failed setup is shown once, not again on the next command:\n%s", out)
+	}
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "up to date") || !strings.Contains(out, "Error: Claude Code:") {
+		t.Fatalf("up to date: exit %d:\n%s", code, out)
+	}
+}
+
+// Agents often run v2 in a sandbox that can't write its settings; setup must not start on every command there.
+func TestNoSetupWhereSettingsCantBeWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 0555")
+	}
+	buildReleases(t)
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	writeFakeClaude(t, fakeBin)
+	home := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	settings := filepath.Join(home, ".config")
+	if runtime.GOOS == "darwin" {
+		settings = filepath.Join(home, "Library", "Application Support")
+	}
+	must(t, os.MkdirAll(settings, 0o755))
+	must(t, os.Chmod(settings, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(settings, 0o755) })
+	env := setupEnv(home, "V2_SERVER="+startSite(t).url, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+logPath)
+	for range 2 {
+		if out, _ := runBin(t, newBin, home, env, "guide"); strings.Contains(out, "Claude Code") || read(t, logPath) != "" {
+			t.Fatalf("calls %q:\n%s", read(t, logPath), out)
+		}
 	}
 }
