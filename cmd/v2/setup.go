@@ -479,12 +479,12 @@ func buildCLIEnv(envOverrides map[string]string) []string {
 
 func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...string) error {
 	if r.timedOut {
-		return context.DeadlineExceeded
+		return errAgentTimedOut
 	}
 	remaining := time.Until(r.deadline)
 	if remaining <= 0 {
 		r.timedOut = true
-		return context.DeadlineExceeded
+		return errAgentTimedOut
 	}
 
 	timeout := min(r.perCall, remaining)
@@ -506,13 +506,22 @@ func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...stri
 		return err
 	}
 	cmd.WaitDelay = cliWaitDelay
-	_, err := cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		r.timedOut = true
-		return context.DeadlineExceeded
+		return errAgentTimedOut
+	}
+	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); err != nil && lines[0] != "" {
+		return errors.New(strings.TrimSpace(lines[len(lines)-1]))
 	}
 
 	return err
+}
+
+var errAgentTimedOut = errors.New("timed out")
+
+func printPluginFailure(agentName string, err error) {
+	fmt.Printf("%s: couldn't install the v2 plugin (%v)\n", agentName, err)
 }
 
 func claudeCLIEnv(home string) map[string]string {
@@ -717,12 +726,12 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 
 	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" {
 		env := claudeCLIEnv(home)
-		if runner.run(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user") == nil {
-			if after := inspectClaudePlugin(claudeRoot); after.state == pluginActive {
-				removed, removeErr := removeManagedSkillFile(skillPath)
-				printInstalledPluginStatus("Claude Code", after.key, skillPath, removed)
-				return syncResult{}, removeErr
-			}
+		if err := runner.run(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user"); err != nil {
+			printPluginFailure("Claude Code", err)
+		} else if after := inspectClaudePlugin(claudeRoot); after.state == pluginActive {
+			removed, removeErr := removeManagedSkillFile(skillPath)
+			printInstalledPluginStatus("Claude Code", after.key, skillPath, removed)
+			return syncResult{}, removeErr
 		}
 	}
 
@@ -997,19 +1006,15 @@ func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home stri
 	return after.state == pluginActive
 }
 
-func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) bool {
-	if info.marketplaceForeign {
-		return false
-	}
-
+func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) error {
 	env := codexCLIEnv(home)
 	if !info.marketplaceLocal {
-		if runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo) != nil {
-			return false
+		if err := runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo); err != nil {
+			return err
 		}
 	}
 
-	return runner.run(codexBin, env, "plugin", "add", officialPluginKey) == nil
+	return runner.run(codexBin, env, "plugin", "add", officialPluginKey)
 }
 
 func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath string, info codexPluginInfo, refresh bool) error {
@@ -1059,13 +1064,13 @@ func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content stri
 		return syncResult{}, nil
 	}
 
-	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" {
-		if installOfficialCodexPlugin(runner, codexBin, home, info) {
-			if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
-				removed, removeErr := removeManagedSkillFile(skillPath)
-				printInstalledPluginStatus("Codex", after.key, skillPath, removed)
-				return syncResult{}, removeErr
-			}
+	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" && !info.marketplaceForeign {
+		if err := installOfficialCodexPlugin(runner, codexBin, home, info); err != nil {
+			printPluginFailure("Codex", err)
+		} else if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
+			removed, removeErr := removeManagedSkillFile(skillPath)
+			printInstalledPluginStatus("Codex", after.key, skillPath, removed)
+			return syncResult{}, removeErr
 		}
 	}
 
@@ -1185,12 +1190,12 @@ func syncAntigravityTarget(runner *cliRunner, geminiConfigRoot, home, skillPath,
 
 	if agyBin := findAgentCLI("agy", home, ""); agyBin != "" {
 		env := map[string]string{"HOME": home}
-		if runner.run(agyBin, env, "plugin", "install", pluginRepoURL) == nil {
-			if inspectAntigravityPlugin(geminiConfigRoot) == pluginActive {
-				removed, removeErr := removeManagedSkillFile(skillPath)
-				printInstalledPluginStatus("Antigravity", "v2", skillPath, removed)
-				return syncResult{}, removeErr
-			}
+		if err := runner.run(agyBin, env, "plugin", "install", pluginRepoURL); err != nil {
+			printPluginFailure("Antigravity", err)
+		} else if inspectAntigravityPlugin(geminiConfigRoot) == pluginActive {
+			removed, removeErr := removeManagedSkillFile(skillPath)
+			printInstalledPluginStatus("Antigravity", "v2", skillPath, removed)
+			return syncResult{}, removeErr
 		}
 	}
 
@@ -1318,6 +1323,7 @@ func removeManagedSkillFile(path string) (bool, error) {
 }
 
 func runSetup(refresh bool) error {
+	_ = markSetUp()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("home directory: %w", err)

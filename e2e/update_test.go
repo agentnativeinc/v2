@@ -502,15 +502,15 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 	}
 }
 
-// v2 update from v0.12.1 or older puts the new binary in place and never runs its setup.
 func TestNewVersionSetsUpAgentsOnItsFirstCommand(t *testing.T) {
 	buildReleases(t)
 	fakeBin := filepath.Join(t.TempDir(), "bin")
 	logPath := filepath.Join(t.TempDir(), "claude.log")
 	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
 	writeFakeClaude(t, fakeBin)
+	site := startSite(t)
 	envFor := func(home string) []string {
-		return setupEnv(home, "V2_SERVER="+startSite(t).url, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+logPath)
+		return setupEnv(home, "V2_SERVER="+site.url, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+logPath)
 	}
 	installCall := "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n"
 
@@ -527,15 +527,20 @@ func TestNewVersionSetsUpAgentsOnItsFirstCommand(t *testing.T) {
 	if strings.Contains(out, "Claude Code") || read(t, logPath) != installCall {
 		t.Fatalf("second command set up again: calls %q:\n%s", read(t, logPath), out)
 	}
+}
 
-	// An update that ran the new version's setup leaves nothing for its first command to do.
-	site, env, installedBin, link := installed(t)
-	home = envValue(env, "HOME")
+func TestFirstCommandAfterUpdateDoesNotSetUpAgain(t *testing.T) {
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	writeFakeClaude(t, fakeBin)
+	installCall := "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n"
+	releases, env, installedBin, link := installed(t)
+	home := envValue(env, "HOME")
 	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
 	b, _ := os.ReadFile(newBin)
-	publish(t, site, "v0.9.1", b, releaseKey)
+	publish(t, releases, "v0.9.1", b, releaseKey)
 	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
-	env = append(envFor(home), "V2_SERVER="+site.url)
+	env = setupEnv(home, "V2_SERVER="+releases.url, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+logPath)
 	if out, code := runBin(t, link, t.TempDir(), env, "update"); code != 0 || read(t, logPath) != installCall {
 		t.Fatalf("update: exit %d, calls %q:\n%s", code, read(t, logPath), out)
 	}

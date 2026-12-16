@@ -94,8 +94,7 @@ func runUpdate() error {
 	}
 	if !newer(r.Latest, version) {
 		fmt.Printf("v2 %s is up to date (latest is %s)\n", version, r.Latest)
-		_ = runSetup(true)
-		return nil
+		return runSetup(true)
 	}
 	exe, err := os.Executable()
 	if err == nil {
@@ -116,10 +115,46 @@ func runUpdate() error {
 		return err
 	}
 	fmt.Printf("updated v2 %s -> %s\n", version, r.Latest)
-	refresh := exec.Command(exe, "setup", "--refresh")
-	refresh.Stdout = os.Stdout
-	_ = refresh.Run()
+	runSetupOf(exe, os.Stdout)
 	return nil
+}
+
+func runSetupOf(exe string, out io.Writer) {
+	refresh := exec.Command(exe, "setup", "--refresh")
+	refresh.Stdout, refresh.Stderr = out, os.Stderr
+	_ = refresh.Run()
+}
+
+func setupVersionFile() (string, error) {
+	dir, err := os.UserConfigDir()
+	return filepath.Join(dir, "v2", "setup-version"), err
+}
+
+func markSetUp() error {
+	path, err := setupVersionFile()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(version), 0o644)
+}
+
+// setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without running its setup.
+func setUpNewVersion() {
+	path, err := setupVersionFile()
+	if err != nil || version == "dev" {
+		return
+	}
+	if last, _ := os.ReadFile(path); string(last) == version {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil || markSetUp() != nil {
+		return
+	}
+	runSetupOf(exe, os.Stderr)
 }
 
 // fetchVerified downloads this platform's file of release v once checksums.txt verifies against

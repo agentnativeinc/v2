@@ -573,3 +573,9 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **"The folder you were started in", in those words.** A smaller model read "a new video gets its own folder" as leave to build the project in `~/Movies` or a temporary folder in 3 of 12 runs. Naming `pwd` and forbidding both took it to 12 of 12.
 - **`v2 guide` prints what `v2 init` writes to `AGENTS.md`.** The skill never carries a copy of the rules that could fall behind the installed version.
 - **Codex's default sandbox blocks `.git` writes.** Even before `.git` exists, that sandbox makes `.git` read-only, so `v2 init` and `v2 save` fail in 0 of 4 runs and the agent often says nothing about it. A plugin cannot change that setting. The user's own Codex settings can, with `.git` as a writable root and network access on, which passed 22 of 22 runs. An allow rule for the `v2` command worked in 1 of 3 runs.
+
+## A new version sets up the agents on its first command (2026-12-16)
+
+`v2 update` in v0.12.1 and older ends once the new binary is in place, so the plugin never reached people who updated from those. The only thing they run of the new binary is `--version`, whose output they compare and whose errors they drop, so the new binary can't start its setup from there without hiding it. So every command but `setup`, `update` and `--version` compares this version with `<config dir>/v2/setup-version`, which every setup writes, and runs `v2 setup --refresh` once when they differ, its output on stderr so the command's own output is unchanged. The check reads one small file (13 µs). The version is written before setup starts, so a failed or slow setup is shown once and never again on every command; `v2 setup` retries it.
+
+Setup prints why a plugin didn't install (the agent CLI's last line) before writing the skill, and `v2 update` shows the new binary's setup errors instead of dropping them.
