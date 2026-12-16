@@ -92,16 +92,17 @@ func runUpdate() error {
 	if err != nil {
 		return err
 	}
-	if !newer(r.Latest, version) {
-		fmt.Printf("v2 %s is up to date (latest is %s)\n", version, r.Latest)
-		return runSetup(true)
-	}
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
 	}
 	if err != nil {
 		return err
+	}
+	if !newer(r.Latest, version) {
+		fmt.Printf("v2 %s is up to date (latest is %s)\n", version, r.Latest)
+		runSetupOf(exe, os.Stdout)
+		return nil
 	}
 	downloaded, err := fetchVerified(r.Latest)
 	if err != nil {
@@ -130,7 +131,7 @@ func setupVersionFile() (string, error) {
 	return filepath.Join(dir, "v2", "setup-version"), err
 }
 
-func markSetUp() error {
+func markSetUp(v string) error {
 	path, err := setupVersionFile()
 	if err != nil {
 		return err
@@ -138,7 +139,7 @@ func markSetUp() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(version), 0o644)
+	return os.WriteFile(path, []byte(v), 0o644)
 }
 
 // setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without running its setup.
@@ -151,7 +152,7 @@ func setUpNewVersion() {
 		return
 	}
 	exe, err := os.Executable()
-	if err != nil || markSetUp() != nil {
+	if err != nil || markSetUp("") != nil { // a setup cut short leaves "", so the next command runs it again
 		return
 	}
 	runSetupOf(exe, os.Stderr)

@@ -5,8 +5,8 @@
 ## Sub-features
 
 - `setup`: installs or updates the plugin for each agent whose folder exists (`~/.claude`, `~/.codex`, `~/.gemini/config` or `~/.gemini/antigravity`), else writes `skills/v2/SKILL.md`.
-- A plugin that won't install: one line with the agent CLI's reason, then the skill goes in.
-- First command of a new version: runs `setup --refresh` once, output on stderr. The version that last ran setup is in `<config dir>/v2/setup-version` (`~/Library/Application Support` on macOS, `~/.config` on Linux).
+- A plugin that won't install: one line naming the agent command to run for the reason, then the skill goes in.
+- First command of a new version: runs `setup --refresh` once, output on stderr; a run cut short runs again next time. The version that last finished setup is in `<config dir>/v2/setup-version` (`~/Library/Application Support` on macOS, `~/.config` on Linux).
 
 ## How to get to it (user POV)
 

@@ -1569,8 +1569,11 @@ func TestSetupSaysWhyAPluginDidNotInstall(t *testing.T) {
 			"FAKE_CODEX_LOG="+filepath.Join(logDir, "codex.log"), "FAKE_CODEX_MODE=fail",
 			"FAKE_AGY_LOG="+filepath.Join(logDir, "agy.log"), "FAKE_AGY_MODE=fail",
 		), args...)
-		for _, agent := range []string{"Claude Code", "Codex", "Antigravity"} {
-			want := agent + ": couldn't install the v2 plugin (fatal: unable to access 'https://github.com/agentnativeinc/v2/')"
+		for _, want := range []string{
+			"Claude Code: couldn't install the v2 plugin (to see why, run: claude plugin install v2 --marketplace agentnativeinc/v2 --scope user)",
+			"Codex: couldn't install the v2 plugin (to see why, run: codex plugin marketplace add agentnativeinc/v2)",
+			"Antigravity: couldn't install the v2 plugin (to see why, run: agy plugin install https://github.com/agentnativeinc/v2)",
+		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%v: want %q in:\n%s", args, want, out)
 			}

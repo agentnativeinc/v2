@@ -506,16 +506,19 @@ func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...stri
 		return err
 	}
 	cmd.WaitDelay = cliWaitDelay
-	out, err := cmd.CombinedOutput()
+	err := cmd.Run()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		r.timedOut = true
 		return errAgentTimedOut
 	}
-	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); err != nil && lines[0] != "" {
-		return errors.New(strings.TrimSpace(lines[len(lines)-1]))
+	if err != nil {
+		if _, onPath := exec.LookPath(filepath.Base(bin)); onPath == nil {
+			bin = filepath.Base(bin)
+		}
+		return fmt.Errorf("to see why, run: %s %s", bin, strings.Join(args, " "))
 	}
 
-	return err
+	return nil
 }
 
 var errAgentTimedOut = errors.New("timed out")
@@ -1323,7 +1326,6 @@ func removeManagedSkillFile(path string) (bool, error) {
 }
 
 func runSetup(refresh bool) error {
-	_ = markSetUp()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("home directory: %w", err)
@@ -1332,10 +1334,13 @@ func runSetup(refresh bool) error {
 	fallback := fallbackTarget(home)
 	targets := agentTargets(home, fallback, newCLIRunner())
 	if refresh {
-		return refreshSetup(targets, fallback)
+		err = refreshSetup(targets, fallback)
+	} else {
+		err = installSetup(targets, fallback)
 	}
+	_ = markSetUp(version) // a setup that failed has said why, and v2 setup tries again
 
-	return installSetup(targets, fallback)
+	return err
 }
 
 func refreshManagedSkillFile(path, content string) (bool, error) {
