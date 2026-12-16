@@ -501,3 +501,63 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 		t.Fatalf("offline fallback SKILL.md mismatch")
 	}
 }
+
+// v2 update from v0.12.1 or older puts the new binary in place and never runs its setup.
+func TestNewVersionSetsUpAgentsOnItsFirstCommand(t *testing.T) {
+	buildReleases(t)
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	writeFakeClaude(t, fakeBin)
+	envFor := func(home string) []string {
+		return setupEnv(home, "V2_SERVER="+startSite(t).url, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+logPath)
+	}
+	installCall := "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n"
+
+	home := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	if out, _ := runBin(t, newBin, home, envFor(home), "--version"); out != "v2 version v0.9.1\n" || read(t, logPath) != "" {
+		t.Fatalf("--version is how v2 update checks a download, so it sets nothing up: %q, calls %q", out, read(t, logPath))
+	}
+	out, code := runBin(t, newBin, home, envFor(home), "guide")
+	if code != 0 || !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc)") || read(t, logPath) != installCall {
+		t.Fatalf("first command: exit %d, calls %q:\n%s", code, read(t, logPath), out)
+	}
+	out, _ = runBin(t, newBin, home, envFor(home), "guide")
+	if strings.Contains(out, "Claude Code") || read(t, logPath) != installCall {
+		t.Fatalf("second command set up again: calls %q:\n%s", read(t, logPath), out)
+	}
+
+	// An update that ran the new version's setup leaves nothing for its first command to do.
+	site, env, installedBin, link := installed(t)
+	home = envValue(env, "HOME")
+	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	b, _ := os.ReadFile(newBin)
+	publish(t, site, "v0.9.1", b, releaseKey)
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	env = append(envFor(home), "V2_SERVER="+site.url)
+	if out, code := runBin(t, link, t.TempDir(), env, "update"); code != 0 || read(t, logPath) != installCall {
+		t.Fatalf("update: exit %d, calls %q:\n%s", code, read(t, logPath), out)
+	}
+	if out, _ := runBin(t, installedBin, home, env, "guide"); strings.Contains(out, "Claude Code") || read(t, logPath) != installCall {
+		t.Fatalf("first command after update set up again: calls %q:\n%s", read(t, logPath), out)
+	}
+}
+
+func TestUpdateShowsWhySetupFailed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 0555")
+	}
+	site, env, _, link := installed(t)
+	home := envValue(env, "HOME")
+	skills := filepath.Join(home, ".claude", "skills")
+	must(t, os.MkdirAll(skills, 0o755))
+	must(t, os.Chmod(skills, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(skills, 0o755) })
+	b, _ := os.ReadFile(newBin)
+	publish(t, site, "v0.9.1", b, releaseKey)
+	out, code := runBin(t, link, t.TempDir(), setupEnv(home, "V2_SERVER="+site.url), "update")
+	if code != 0 || !strings.Contains(out, "v0.9.0 -> v0.9.1") || !strings.Contains(out, "Error: Claude Code:") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
