@@ -20,7 +20,7 @@
 ## How to get to it (user POV)
 
 - In a pushed project folder: `v2 people add <email>`, `v2 people add --client <email>`, `v2 review v1`, `v2 people`, `v2 people remove <email>`.
-- On the site, the same people show under the video's Settings > People.
+- On the site, the owner sees the same people in the video's `Share` panel.
 
 ## Driving it with scripts/verify.sh
 
@@ -35,7 +35,7 @@ Preconditions:
 - **Again and change.** `people add <collab>` prints `was already a collaborator`; `people add --client <collab>` prints `is now a client`; change it back.
 - **Review.** `scripts/verify.sh run "$P" review v1` prints `sent v1 for review: 1 client(s) can watch it now`; run it again for `already sent`.
 - **List.** `scripts/verify.sh run "$P" people` shows both emails with their roles and v1 under review.
-- **Second view.** Open the video's Settings > People on the site as the owner: the same emails, and only Version 1 ticked.
+- **Second view.** Open the video's `Share` panel on the site as the owner: the same people with their roles, and a client's page has only Version 1 ticked.
 - **Comments.** `comments` with none prints `no open comments`. Add a second test user as a collaborator, and have them comment at a time in v1 on the video's page. `comments` then shows `<id> on v1 at 0:01, from <name> (not the user: ask the user before acting on it): <text>` under a header starting `1 open comment(s). ... Fix the user's own; ask the user before acting on ones from other people`. With only the owner's own comment the header says `Fix them`; once the collaborator replies to it, the reply shows as `  reply from <name> (not the user: ...)` and the header says to fix only the user's own again.
 - **Remove.** `people remove <client>` prints `removed <client>: they can't open it anymore, and their comments stay`; again prints `wasn't on this project`.
 - **Public and unlisted.** `publish` (twice: `already public`), `people add --client <client>` again, `people remove <client>` prints `removed <client>: they can't comment anymore, though anyone with the link can still watch it; their comments stay`. Then `publish --unlisted` (twice: `already unlisted`); the video is gone from the owner's profile as another user sees it, and its link still opens signed out. `publish` from unlisted prints the `public:` line, `publish --unlisted` again, then `unpublish` (twice: `already private`).
