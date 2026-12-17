@@ -734,6 +734,24 @@ func TestPublishAndUnpublish(t *testing.T) {
 			t.Fatalf("%v: exit %d, site has %q: %s", step.args, code, state, out)
 		}
 	}
+	// A release binary knows only public and private, and moves an unlisted video to either.
+	old := os.Getenv("V2_OLD_BIN")
+	if old == "" {
+		return
+	}
+	if help, _ := runBin(t, old, proj, env, "publish", "--help"); strings.Contains(help, "unknown command") {
+		return // releases before v0.11 have no publish
+	}
+	for cmd, want := range map[string]string{"publish": "public", "unpublish": "private"} {
+		mustRun(t, proj, env, "publish", "--unlisted")
+		out, code := runBin(t, old, proj, env, cmd)
+		site.mu.Lock()
+		state := site.visibility["vid1"]
+		site.mu.Unlock()
+		if code != 0 || state != want {
+			t.Fatalf("old %s on an unlisted video: exit %d, site has %q: %s", cmd, code, state, out)
+		}
+	}
 }
 
 // The owner's versions the site already has need none of their media again: a folder without an old
