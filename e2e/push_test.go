@@ -734,7 +734,6 @@ func TestPublishAndUnpublish(t *testing.T) {
 			t.Fatalf("%v: exit %d, site has %q: %s", step.args, code, state, out)
 		}
 	}
-	// A release binary knows only public and private, and moves an unlisted video to either.
 	old := os.Getenv("V2_OLD_BIN")
 	if old == "" {
 		return
