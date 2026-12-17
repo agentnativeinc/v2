@@ -192,7 +192,7 @@ func publishCmd() *cobra.Command {
 			return runVisibility(".", "public")
 		},
 	}
-	c.Flags().BoolVar(&unlisted, "unlisted", false, "only people with the link can watch it; it isn't on your profile, in feeds or in search")
+	c.Flags().BoolVar(&unlisted, "unlisted", false, "anyone with the link can watch it, and it isn't on your profile, in feeds or in search")
 	return c
 }
 
