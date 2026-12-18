@@ -97,6 +97,9 @@ func seconds(s string) float64 {
 
 // timecode prints seconds the way people write them: 0:04, 0:04.5, 1:02:03.
 func timecode(s float64) string {
+	if math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
+		s = 0
+	}
 	s = math.Round(s*100) / 100 // before splitting, so 59.996 is 1:00, not 0:60
 	minutes := int(s) / 60
 	secs := s - float64(minutes*60)
