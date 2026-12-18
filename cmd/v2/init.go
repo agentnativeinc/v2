@@ -126,9 +126,16 @@ func writeSection(path, section string) error {
 		return err
 	}
 	s := string(b)
-	i, j := strings.Index(s, start), strings.Index(s, end)
-	if i < 0 || j < i {
+	i := strings.Index(s, start)
+	if i < 0 {
 		return appendOnce(path, start, section)
+	}
+	j := strings.Index(s, end)
+	if j < i {
+		// The end marker is missing or came before start (deleted or edited by hand): nothing
+		// says where the user's own text would resume, so the rest of the file is dropped with
+		// it. appendOnce would wrongly see the start marker already there and change nothing.
+		return walk.WriteFile(path, []byte(s[:i]+section))
 	}
 	s = s[:i] + strings.TrimSuffix(section, "\n") + s[j+len(end):]
 	return walk.WriteFile(path, []byte(s))
