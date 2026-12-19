@@ -98,7 +98,8 @@ function Wave({ peaks, from, to }: { peaks: Float32Array | undefined; from: numb
   const b = Math.max(a + 1, Math.ceil(to * 100));
   const n = Math.min(120, b - a);
   const step = (b - a) / n;
-  const top = Math.max(1e-3, ...peaks.subarray(a, b));
+  let top = 1e-3;
+  for (const peak of peaks.subarray(a, b)) top = Math.max(top, peak);
   const bars = Array.from({ length: n }, (_, i) => {
     let m = 0;
     for (let j = Math.floor(a + i * step); j < Math.floor(a + (i + 1) * step); j++) m = Math.max(m, peaks[j] || 0);
