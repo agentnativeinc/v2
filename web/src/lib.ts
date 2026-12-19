@@ -31,6 +31,7 @@ export type Comment = {
   at: number;
   text: string;
   drawing?: string;
+  attachment?: string;
   created_at: string;
   done_in?: string;
 };
