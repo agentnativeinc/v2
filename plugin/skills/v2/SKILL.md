@@ -1,5 +1,5 @@
 ---
-name: v2
+name: video-version-control
 description: Version control for video, like git for code. Use automatically without being asked whenever the user asks to make, edit, trim, caption, score, or revise a video file to watch with Remotion, HyperFrames, ffmpeg, Python renders, or existing footage, in any folder, even without `.v2/`. Do not use for software tasks that only build apps, players, or servers that handle video. If you cannot open this file, run `v2 guide` and follow it.
 ---
 
