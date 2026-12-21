@@ -18,7 +18,7 @@ v2 versions finished videos and their source edits, not general software project
 Check whether `v2` is installed with `command -v v2 || ls ~/.local/bin/v2`. Call it as `v2` whenever it is on PATH, or `~/.local/bin/v2` otherwise.
 
 - If `v2` is installed, run `v2 guide` and read all of it before any other `v2` command.
-- If `v2` is missing, tell the user in one line that you are installing `v2`, run `curl -fsSL https://v2.video/install.sh | sh`, and then run `v2 guide`.
+- If `v2` is missing, tell the user in one line that you are installing `v2`, run `curl -fsSL https://v2.video/install.sh | sh`, and then run `v2 guide`. If installing `v2` fails (for example offline or blocked by a sandbox), still finish the video and end with the step 7 "Not saved in v2" line, listing `curl -fsSL https://v2.video/install.sh | sh` before `v2 init`.
 
 The user already installed the v2 plugin, so installing the `v2` CLI directly skips a redundant prompt. `v2 guide` prints the exact rules for the installed version. Run `v2 update` if `guide` is unknown, or read the `v2` section of `AGENTS.md` in any v2 project as a fallback.
 
