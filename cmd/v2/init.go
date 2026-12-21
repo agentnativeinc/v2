@@ -49,9 +49,21 @@ func runInit(dir string) error {
 	if err := checkPlace(dir); err != nil {
 		return err
 	}
-	if err := setUpProject(dir); err != nil {
+	_, v2Err := os.Stat(filepath.Join(dir, ".v2"))
+	createdV2 := os.IsNotExist(v2Err)
+	unlock, err := lockProject(dir)
+	if err != nil {
 		return err
 	}
+	if err := setUpProject(dir); err != nil {
+		unlock()
+		if createdV2 {
+			_ = os.Remove(filepath.Join(dir, ".v2", ".lock"))
+			_ = os.Remove(filepath.Join(dir, ".v2"))
+		}
+		return err
+	}
+	unlock()
 	abs, _ := filepath.Abs(dir)
 	fmt.Println("v2 project ready in", abs)
 	fmt.Println("media goes in assets/, the edit in src/, steps in scripts/, the render in out/")
@@ -130,8 +142,11 @@ func writeSection(path, section string) error {
 	if i < 0 || j < i {
 		return appendOnce(path, start, section)
 	}
-	s = s[:i] + strings.TrimSuffix(section, "\n") + s[j+len(end):]
-	return walk.WriteFile(path, []byte(s))
+	updated := s[:i] + strings.TrimSuffix(section, "\n") + s[j+len(end):]
+	if updated == s {
+		return nil
+	}
+	return walk.WriteFile(path, []byte(updated))
 }
 
 // appendOnce adds text to the end of path unless path already contains marker.

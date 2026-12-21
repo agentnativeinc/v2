@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -370,7 +371,7 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	proj, outside := t.TempDir(), t.TempDir()
 	newProject(t, proj)
 	save(t, proj, "-m", "first", "--change", "start")
-	links := []string{".v2/clock", ".v2/hashcache", ".v2/hashcache.tmp", ".v2/assets.json.tmp", ".gitignore", "AGENTS.md", "CLAUDE.md"}
+	links := []string{".v2/clock", ".v2/hashcache", ".v2/hashcache.tmp", ".v2/assets.json.tmp", ".v2/.lock", ".gitignore", "AGENTS.md", "CLAUDE.md"}
 	plant := func(links ...string) {
 		for _, l := range links {
 			target := filepath.Join(outside, filepath.Base(l))
@@ -395,16 +396,57 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	// A link where a saved file belongs couldn't be cloned back, so save refuses it and writes through nothing.
 	refused(t, proj, []string{"save", "-m", "second", "--prompt", "p", "--change", "notes"}, "the symlink AGENTS.md points outside the project")
 	untouched("refused save")
-	// Nothing inside .v2 is git's, so those four are left where they are and the save goes through.
-	for _, l := range links[4:] {
+	// Nothing inside .v2 is git's, so those five are left where they are and the save goes through.
+	for _, l := range links[5:] {
 		must(t, os.Remove(filepath.Join(proj, l)))
 	}
 	mustRun(t, proj, nil, "init")
-	plant(links[:4]...)
+	plant(links[:5]...)
 	save(t, proj, "-m", "second", "--change", "notes")
 	untouched("save")
 	// A link in place of a tracked file is unsaved work that restore refuses to lose, so plant only in .v2.
-	plant(links[:4]...)
+	plant(links[:5]...)
 	restore(t, proj, "v1")
 	untouched("restore")
+}
+
+// Two concurrent v2 save processes in the same folder serialize on .v2/.lock instead of racing on
+// .git/index.lock or leaving the repository damaged.
+func TestConcurrentSavesSerialize(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+
+	put(t, proj, "src/a.txt", "from A\n")
+	put(t, proj, "src/b.txt", "from B\n")
+
+	type res struct {
+		out  string
+		code int
+	}
+	results := make([]res, 2)
+	var wg sync.WaitGroup
+	for i, name := range []string{"A", "B"} {
+		wg.Add(1)
+		go func(idx int, who string) {
+			defer wg.Done()
+			out, code := v2(t, proj, nil, "save", "-m", "save "+who, "--prompt", "prompt "+who, "--change", "change "+who)
+			results[idx] = res{out: out, code: code}
+		}(i, name)
+	}
+	wg.Wait()
+
+	for i, r := range results {
+		if r.code != 0 {
+			t.Fatalf("concurrent save %d exited %d:\n%s", i, r.code, r.out)
+		}
+	}
+	if exists(filepath.Join(proj, ".git", "index.lock")) {
+		t.Fatal("stale .git/index.lock left behind")
+	}
+	git(t, proj, "fsck", "--full")
+	if out := mustRun(t, proj, nil, "log"); !strings.Contains(out, "v2") {
+		t.Fatalf("expected v2 in log:\n%s", out)
+	}
 }

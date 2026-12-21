@@ -1,6 +1,6 @@
 ---
 name: v2
-description: Version control for video, like git for code. Use whenever the user asks to make, edit, trim, caption, score, or revise a video file to watch with Remotion, HyperFrames, ffmpeg, Python renders, or existing footage, in any folder, even without `.v2/`. Do not use for software tasks that only build apps, players, or servers that handle video. If you cannot open this file, run `v2 guide` and follow it.
+description: Version control for video, like git for code. Use automatically without being asked whenever the user asks to make, edit, trim, caption, score, or revise a video file to watch with Remotion, HyperFrames, ffmpeg, Python renders, or existing footage, in any folder, even without `.v2/`. Do not use for software tasks that only build apps, players, or servers that handle video. If you cannot open this file, run `v2 guide` and follow it.
 ---
 
 # Version control for video with v2
@@ -43,7 +43,7 @@ Before rendering a new folder, lay files out per `v2 guide`: `out/` for the rend
 
 After every request that changed the video, render it and run `v2 save` per `v2 guide`. Never save when the video did not change, such as for questions, plans, or failed renders.
 
-Right after `v2 save`, check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
+Right after saving the finished video (not after the pre-edit backup v1 of an existing video), check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
 
 Then decide whether to run `v2 push`:
 
@@ -65,7 +65,7 @@ Run `v2 init`, `v2 save`, and `v2 push` as separate single commands. Never chain
 
 ## 7. Handle blocks, declines, and updates
 
-- **Sandbox or network block.** `v2 init` and `v2 save` write `.git/`, and `v2 push` uses the network. If a command fails with "Operation not permitted", "read-only", or a network error, rerun the exact same command and request permission outside the sandbox. Never point `GIT_DIR` outside the project, and never treat a sandbox block as permission to skip v2. Only the user's "no" skips v2.
+- **Sandbox or network block.** `v2 init` and `v2 save` write `.git/`, and `v2 push` uses the network. If a command fails with "Operation not permitted", "read-only", "Command denied by sandbox", or a network error, rerun the exact same command and request permission outside the sandbox. Never point `GIT_DIR` outside the project, and never treat a sandbox block as permission to skip v2. Only the user's "no" skips v2. A sandbox block on `.git/` is a host sandbox setting, not a v2 bug: do not point the user to the v2 Discord for it. If the host blocks escalation (for example, Codex's default `workspace-write` sandbox), tell the user in one line to allow `.git` writes in `~/.codex/config.toml` (`[sandbox_workspace_write]` `writable_roots`) or approve `v2` outside the sandbox, and always end with the mandatory fallback last line below.
 - **User declines.** If the user says no to a `v2` command, cancels it, or asks to continue without v2, stop asking for the rest of the session and still finish the video.
 - **Outdated CLI.** If any `v2` command reports a newer version is required, run `v2 update` and re-read `v2 guide`.
 - **Mandatory fallback last line.** Whenever you made or changed a video and it did not end up both saved and pushed because of a decline, block, error, or timed-out sign-in, end your reply with one of these two lines word for word with only `<...>` filled in, and nothing after it. Never shorten it, omit flags, or imply the work was saved.

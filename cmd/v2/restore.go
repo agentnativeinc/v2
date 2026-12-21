@@ -21,6 +21,11 @@ func runRestore(dir, v string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	versions, err := listVersions(dir)
 	if err != nil {
 		return err
