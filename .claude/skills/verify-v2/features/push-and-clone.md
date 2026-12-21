@@ -23,7 +23,7 @@
 Preconditions:
 
 - `V2_SERVER` is a non-production backend URL from a maintainer, exported in every command; `V2_SITE` is its site if they gave one. Doctor prints `V2_SERVER is set and is not production`.
-- That backend runs site code as new as this build. An older one refuses this build's calls with a `Server Error` that says `Object contains extra field ...` (naming `branches` on `clone`, `parents` when a push holds a second version, `branch` or `id` on a branch's push, `sync` or `propose`). That is the backend, not the build: report the step as not verified, with that line.
+- That backend runs site code as new as this build. An older one refuses this build's calls with a `Server Error` that says `Object contains extra field ...` (naming `branches` or `orgs` on `clone`, `parents` when a push holds a second version, `branch` or `id` on a branch's push, `sync` or `propose`). That is the backend, not the build: report the step as not verified, with that line.
 - You can approve a login code there as a test user, by whatever means the maintainer gave you. Never approve with a real person's account.
 - `P="$V2_VERIFY_DIR/work/push"` has one saved version with a media file under `assets/imported/` (see [save-and-log.md](./save-and-log.md)). Give it a `README.md` starting `# <unique name>`; the project is named after it, and a name already used on that account is refused.
 

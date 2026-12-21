@@ -38,6 +38,7 @@ Each feature file starts with an H1 and one paragraph on what the user sees, the
 - [Folders on v2.video](./folders.md): list the account's folders, file the pushed video in one by name, take it out, or push into one. Needs a non-production backend.
 - [People and review](./people.md): add collaborators and clients, send versions for review, list and remove people, make the video public, unlisted or private, and read others' comments. Needs a backend with the feature.
 - [Branches](./branches.md): `v2 branch`, `switch`, `sync`, `propose` and `merge` (review, then `--yes`), offline and with a collaborator on a backend, and a release binary on a video with branches.
+- [Organizations](./organizations.md): list yours, make a new video an organization's, move one in and out, and clone one as its owner, its maker and a member. Needs a backend with the feature.
 - [Set up coding agents](./setup.md): `v2 setup`, plugin failures, and the setup a new version runs on its first command.
 
 Not mapped yet: `v2 import`, `v2 diff` (the browser page), `v2 update`.
