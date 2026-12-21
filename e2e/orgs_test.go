@@ -222,6 +222,20 @@ func TestMove(t *testing.T) {
 	}
 }
 
+func TestVisibilityOfAnOrganizationsVideoNamesIt(t *testing.T) {
+	_, env, proj := orgSite(t, "owner")
+	mustRun(t, proj, env, "push", "--org", "acme-studio")
+	for _, c := range []struct{ args, want string }{
+		{"publish", "it shows on Acme Studio's page"},
+		{"publish --unlisted", "It isn't on Acme Studio's page"},
+		{"unpublish", "only people in Acme Studio and the people added to it can watch it now"},
+	} {
+		if out := mustRun(t, proj, env, strings.Fields(c.args)...); !strings.Contains(out, c.want) {
+			t.Fatalf("%s: %s", c.args, out)
+		}
+	}
+}
+
 func TestCloneOfAnOrganizationsVideo(t *testing.T) {
 	site, alice, proj := orgSite(t, "member")
 	put(t, proj, ".mcp.json", "{}")

@@ -350,7 +350,11 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			before = "private"
 		}
 		f.visibility[id] = want
-		reply(w, map[string]any{"changed": before != want, "url": "/v/demo"})
+		var org any
+		if f.orgVideo {
+			org = "Acme Studio"
+		}
+		reply(w, map[string]any{"changed": before != want, "url": "/v/demo", "org": org})
 	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
 		f.peopleCall(w, fn, args)
 	case "cli:folders":
