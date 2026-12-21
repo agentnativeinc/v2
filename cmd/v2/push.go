@@ -130,9 +130,8 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	return nil
 }
 
-// whereTo is the video main's push goes to: videoID, or on a first push a new one of the organization
-// with this handle, or without a handle of the person. For people in an organization it also returns
-// the line that says whose the new video is, for once it's pushed.
+// whereTo is the video main's push goes to. On a first push by someone in an organization, it also
+// returns the line that says whose the new video is, to print once it's pushed.
 func whereTo(l login, videoID, handle string) (pushTo, string, error) {
 	if videoID != "" && handle != "" {
 		return pushTo{}, "", fmt.Errorf("nothing pushed: this video is on v2.video already, and --org is only for a video's first push. `v2 move %s` moves it to that organization", handle)

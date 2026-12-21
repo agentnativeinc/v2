@@ -1,7 +1,6 @@
 package main
 
-// Organizations on v2.video: accounts that own videos together. A new video goes to one with
-// `v2 push --org`, and one already on v2.video with `v2 move`.
+// Organizations on v2.video: accounts that own videos together.
 
 import (
 	"errors"
@@ -73,7 +72,7 @@ func runOrgs() error {
 	return nil
 }
 
-// named is the person's organization with this handle, typed with or without the @ the site shows.
+// named takes the handle with or without the @ the site shows.
 func (w whoami) named(handle string) (org, error) {
 	bare := strings.TrimPrefix(strings.TrimSpace(handle), "@")
 	for _, o := range w.Orgs {
@@ -84,8 +83,7 @@ func (w whoami) named(handle string) (org, error) {
 	return org{}, fmt.Errorf("you're not in an organization called %s; `v2 orgs` lists yours", handle)
 }
 
-// runMove moves the pushed video to the organization with this handle, or to the person's own account
-// when handle is nil.
+// runMove moves the video to the person's own account when handle is nil.
 func runMove(dir string, handle *string) error {
 	l, videoID, err := pushedProject(dir)
 	if err != nil {

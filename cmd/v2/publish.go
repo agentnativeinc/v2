@@ -29,7 +29,7 @@ func runVisibility(dir, visibility string) error {
 	var out struct {
 		Changed bool   `json:"changed"`
 		URL     string `json:"url"`
-		// Org is the organization that has the video.
+		// Org is empty for a person's own video.
 		Org string `json:"org"`
 	}
 	if err := l.call("mutation", "cli:setVisibility", l.authed(map[string]any{"videoId": videoID, "visibility": visibility}), &out); err != nil {

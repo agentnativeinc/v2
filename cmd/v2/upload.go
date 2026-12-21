@@ -53,11 +53,10 @@ type uploader struct {
 	to    pushTo
 }
 
-// pushTo is the video a push goes to: one on v2.video, by its id and the branch pushed (empty for
-// main), or with no id a new one, for the organization with the handle org or else for the person.
+// pushTo is the video a push goes to. An empty videoID is a new video, an empty branch is main, and an
+// empty org on a new video is the person's own account.
 type pushTo struct{ videoID, branch, org string }
 
-// fileArgs is a storage call's arguments, naming the video or organization whose files they join.
 func fileArgs(l login, to pushTo, args map[string]any) map[string]any {
 	switch {
 	case to.videoID != "":
@@ -68,7 +67,6 @@ func fileArgs(l login, to pushTo, args map[string]any) map[string]any {
 	return l.authed(args)
 }
 
-// uploadMissing sends the blobs the site lacks, once the account that pays has room for them.
 func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir string, to pushTo) error {
 	var total int64
 	for _, h := range missing {
@@ -117,15 +115,15 @@ func checkRoom(l login, total int64, to pushTo) error {
 	return fmt.Errorf("%s's limit is %s and it holds %s, so this push's %s doesn't fit. Nothing was uploaded", pays.Name, gb(*pays.LimitBytes), gb(*pays.StoredBytes), gb(float64(total)))
 }
 
-// payer is the account a push's files count against: the organization that has the video, or the
-// person. It has no numbers for a branch of a person's video, whose room only the site knows.
+// payer is the account a push's files count against. It has no numbers for a branch of a person's
+// video, whose room only the site knows.
 func payer(l login, to pushTo) (account, error) {
 	who, err := askWho(l)
 	if err != nil {
 		return account{}, err
 	}
 	owner := to.org
-	// Asked at each push, not remembered: anyone who may can move the video on the site.
+	// Asked at each push, not remembered: the video can be moved on the site.
 	if to.videoID != "" && len(who.Orgs) > 0 {
 		p, err := askVideo(l, to.videoID)
 		if err != nil {

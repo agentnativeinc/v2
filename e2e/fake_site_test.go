@@ -90,8 +90,7 @@ type fakeSite struct {
 	collaborators map[string]bool
 	branches      []*fakeBranch
 	branchPushes  []map[string]any // pushes of a branch; pushes holds main's
-	// The one organization, Acme Studio (acme-studio): each person's role in it, the room it has left (0
-	// for plenty), and whether it has the video, which maker then made.
+	// The one organization, Acme Studio (acme-studio). An orgLimit of 0 is plenty of room.
 	orgRoles map[string]string
 	orgLimit float64
 	orgVideo bool
@@ -461,7 +460,6 @@ func (f *fakeSite) blobURLs(w http.ResponseWriter, args map[string]any) {
 	reply(w, found)
 }
 
-// orgsOf is the organizations name is in, as cli:whoami lists them.
 func (f *fakeSite) orgsOf(name string) []map[string]any {
 	if f.orgRoles[name] == "" {
 		return []map[string]any{}
@@ -473,8 +471,6 @@ func (f *fakeSite) orgsOf(name string) []map[string]any {
 	return []map[string]any{{"name": "Acme Studio", "handle": "acme-studio", "role": f.orgRoles[name], "storedBytes": 0.0, "limitBytes": limit}}
 }
 
-// move answers cli:move like the site: only the video's owner, or an owner of the organization that has
-// it, moves it.
 func (f *fakeSite) move(w http.ResponseWriter, who string, args map[string]any) {
 	if f.role(who) != "owner" || f.orgVideo && f.orgRoles[who] != "owner" {
 		refuse(w, "You can't move this video.")

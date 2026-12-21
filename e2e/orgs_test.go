@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// orgSite is a fake site with Alice signed in and in Acme Studio with this role, and a folder of hers
-// with one saved version and a 1 MB file, never pushed.
+// orgSite signs Alice in with this role in Acme Studio, and returns the site, her env and a folder of
+// hers that was never pushed.
 func orgSite(t *testing.T, role string) (*fakeSite, []string, string) {
 	t.Helper()
 	site, env := cloneSite(t)
@@ -21,8 +21,7 @@ func orgSite(t *testing.T, role string) (*fakeSite, []string, string) {
 	return site, env, proj
 }
 
-// orgPerson signs name in to site as someone in Acme Studio with this role, added to no video, and
-// returns the env that runs v2 as them.
+// orgPerson returns the env of someone in Acme Studio with this role who was added to no video.
 func orgPerson(t *testing.T, site *fakeSite, name, role string) []string {
 	t.Helper()
 	env := person(t, site, name)
@@ -31,15 +30,15 @@ func orgPerson(t *testing.T, site *fakeSite, name, role string) []string {
 	return env
 }
 
-// clonedAs clones the video as the person env runs, and returns the folder and what clone printed.
+// clonedAs returns the clone's folder and what clone printed.
 func clonedAs(t *testing.T, env []string) (string, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "demo")
 	return dir, mustRun(t, filepath.Dir(dir), env, "clone", "acme-studio/demo", dir)
 }
 
-// filed fails the test unless each call that puts files on the site, since the last clear of argsOf,
-// was made and has want under key and nothing under the other key.
+// filed checks that each of fns was called since argsOf was last cleared, always with want under key
+// and nothing under the other key.
 func filed(t *testing.T, site *fakeSite, key, want string, fns ...string) {
 	t.Helper()
 	other := map[string]string{"org": "videoId", "videoId": "org"}[key]

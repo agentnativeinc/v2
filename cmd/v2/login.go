@@ -15,8 +15,7 @@ import (
 	"github.com/agentnativeinc/v2/internal/store"
 )
 
-// account is a person's or an organization's name and storage. A site too old to send the storage
-// numbers leaves them nil.
+// account is a person's or an organization's. A site too old to send the storage numbers leaves them nil.
 type account struct {
 	Name                    string
 	StoredBytes, LimitBytes *float64

@@ -67,11 +67,10 @@ type siteProject struct {
 	Slug     string
 	LatestN  whole `json:"latestN"`
 	Versions []siteVersion
-	// Role is the signed-in person's on the video: "owner" for someone who can push main, "collaborator"
-	// for someone who can only push branches, or "" for anyone else.
+	// Role is "owner" for someone who can push main, "collaborator" for someone who can only push
+	// branches, or "" for anyone else.
 	Role string
-	// Org is the organization that has the video, when the signed-in person is in it. Mine is then
-	// whether they made the video.
+	// Org is set only when the signed-in person is in it. Mine is then whether they made the video.
 	Org *struct{ Name string }
 	// Branches are the video's branches, for its owner and collaborators.
 	Branches []branchSummary
@@ -268,15 +267,14 @@ func askClone(l login, address string) (siteProject, error) {
 	return askProject(l, args)
 }
 
-// askVideo asks v2.video for the project with this id.
 func askVideo(l login, videoID string) (siteProject, error) {
 	return askProject(l, map[string]any{"videoId": videoID})
 }
 
-// askProject runs cli:clone for the project args name. branches says this CLI works on a video's
-// branches: the site refuses an older CLI's clone of a video the caller is a collaborator on, which
-// would push to a separate copy in their account. orgs says it tells an organization's owner that a
-// video someone else made is someone else's; an older CLI gets it as a collaborator.
+// askProject says this CLI works on a video's branches: the site refuses an older CLI's clone of a
+// video the caller is a collaborator on, which would push to a separate copy in their account. orgs
+// says it warns an organization's owner about files someone else made; an older CLI gets such a video
+// as a collaborator.
 func askProject(l login, args map[string]any) (siteProject, error) {
 	var p siteProject
 	args["branches"], args["orgs"] = true, true
