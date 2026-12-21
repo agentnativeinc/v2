@@ -184,11 +184,17 @@ func saveFirst(dir string) error {
 }
 
 // siteMain is main's versions on v2.video, checked like a clone's, since their hashes become paths in
-// .v2/objects. It also notes which of this folder's branches were merged there.
+// .v2/objects. It also notes which of this folder's branches were merged there, and the person's role,
+// which an organization's owner can change.
 func siteMain(c *cloner) ([]siteVersion, error) {
-	var p siteProject
-	if err := c.l.call("query", "cli:clone", c.l.authed(map[string]any{"videoId": c.videoID, "branches": true}), &p); err != nil {
+	p, err := askVideo(c.l, c.videoID)
+	if err != nil {
 		return nil, err
+	}
+	if p.Role == "owner" || p.Role == "collaborator" {
+		if _, err := gitx.Run(c.dir, "config", "v2.role", p.Role); err != nil {
+			return nil, err
+		}
 	}
 	if err := recordMerged(c.dir, p.Branches); err != nil {
 		return nil, err

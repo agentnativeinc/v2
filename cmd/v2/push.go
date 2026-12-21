@@ -18,11 +18,15 @@ import (
 	"github.com/agentnativeinc/v2/internal/gitx"
 )
 
-var heading = regexp.MustCompile(`(?m)^#\s+(.+)$`)
+var (
+	heading   = regexp.MustCompile(`(?m)^#\s+(.+)$`)
+	takenName = regexp.MustCompile(`already ha(ve|s) a project called "`)
+)
 
 // runPush uploads every saved version of the branch the folder is on, then files the video in the
-// folder called *folder when it isn't nil.
-func runPush(dir string, folder *string) error {
+// folder called *folder when it isn't nil. With orgHandle, a first push makes the video that
+// organization's.
+func runPush(dir string, folder *string, orgHandle string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
@@ -40,6 +44,10 @@ func runPush(dir string, folder *string) error {
 		return fmt.Errorf("nothing pushed: %s goes on the video's page, and main isn't on v2.video yet. Run `v2 switch main` and `v2 push`, then switch back and push %s", branch, branch)
 	}
 	l, err := readLogin()
+	if err != nil {
+		return err
+	}
+	to, whose, err := whereTo(l, videoID, orgHandle)
 	if err != nil {
 		return err
 	}
@@ -71,31 +79,29 @@ func runPush(dir string, folder *string) error {
 		return err
 	}
 	forkOf := gitx.Config(dir, "v2.forkOf")
-	args, err := pushArgs(dir, l, payload, videoID, forkOf)
+	args, err := pushArgs(dir, l, payload, to, forkOf)
 	if err != nil {
 		return err
 	}
-	// A branch's files are counted as the video owner's, so storage calls name the video.
-	ownerFiles := ""
 	if b.branch != "" {
 		if err := b.addBranch(l, videoID, fork, payload, args); err != nil {
 			return err
 		}
-		ownerFiles = videoID
+		to.branch = b.branch
 	}
-	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf, ownerFiles)
+	missing, err := missingBlobs(l, slices.Collect(maps.Keys(b.blobs)), videoID == "" && forkOf != "", forkOf, to)
 	if err != nil {
 		return err
 	}
 	// The site names a new project before it looks at any file, so this push tells a taken name
 	// before anything goes up. With the name free, the site refuses the files it lacks and keeps nothing.
-	// Knows the refusal by its first words; a reworded one arrives after the upload again. A name query on the site would end that.
+	// Knows the refusal by its words; a reworded one arrives after the upload again. A name query on the site would end that.
 	if videoID == "" && forkOf == "" && len(missing) > 0 {
-		if err := l.call("mutation", "cli:push", args, nil); err != nil && strings.HasPrefix(err.Error(), "You already have a project called") {
+		if err := l.call("mutation", "cli:push", args, nil); err != nil && takenName.MatchString(err.Error()) {
 			return err
 		}
 	}
-	if err := uploadMissing(l, missing, b.blobs, gitDir, ownerFiles); err != nil {
+	if err := uploadMissing(l, missing, b.blobs, gitDir, to); err != nil {
 		return err
 	}
 
@@ -114,6 +120,7 @@ func runPush(dir string, folder *string) error {
 		return fmt.Errorf("pushed, but the fixed comments are still open on the site, the next push retries them: %w", err)
 	}
 	sayPushed(l.Site+out.URL, out.Pushed, branch)
+	fmt.Print(whose)
 	if folder == nil {
 		return nil
 	}
@@ -121,6 +128,33 @@ func runPush(dir string, folder *string) error {
 		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
 	}
 	return nil
+}
+
+// whereTo is the video main's push goes to: videoID, or on a first push a new one of the organization
+// with this handle, or without a handle of the person. For people in an organization it also returns
+// the line that says whose the new video is, for once it's pushed.
+func whereTo(l login, videoID, handle string) (pushTo, string, error) {
+	if videoID != "" && handle != "" {
+		return pushTo{}, "", fmt.Errorf("nothing pushed: this video is on v2.video already, and --org is only for a video's first push. `v2 move %s` moves it to that organization", handle)
+	}
+	if videoID != "" {
+		return pushTo{videoID: videoID}, "", nil
+	}
+	who, err := askWho(l)
+	if err != nil {
+		return pushTo{}, "", err
+	}
+	if handle != "" {
+		o, err := who.named(handle)
+		if err != nil {
+			return pushTo{}, "", fmt.Errorf("nothing pushed: %w", err)
+		}
+		return pushTo{org: o.Handle}, fmt.Sprintf("this video belongs to %s: everyone in it can watch it and push branches of it\n", o.Name), nil
+	}
+	if len(who.Orgs) > 0 {
+		return pushTo{}, "this video is in your own account. `v2 orgs` lists your organizations, and `v2 move <handle>` moves it to one\n", nil
+	}
+	return pushTo{}, "", nil
 }
 
 // headAgainWait caps the push's second ask for the site's newest version: long enough for a slow site,
@@ -209,12 +243,11 @@ func sayPushed(link string, pushed []whole, branch string) {
 	fmt.Printf("pushed %s: %s\n", versionName(branch, first), link)
 }
 
-// pushArgs is cli:push's arguments: the project it updates, or the title of a new one and the
-// version of the project it forks.
-func pushArgs(dir string, l login, payload []pushVersion, videoID, forkOf string) (map[string]any, error) {
-	args := l.authed(map[string]any{"versions": payload})
-	if videoID != "" {
-		args["videoId"] = videoID
+// pushArgs is cli:push's arguments: the project it updates, or the title of a new one, the
+// organization it's for and the version of the project it forks.
+func pushArgs(dir string, l login, payload []pushVersion, to pushTo, forkOf string) (map[string]any, error) {
+	args := fileArgs(l, to, map[string]any{"versions": payload})
+	if to.videoID != "" {
 		return args, nil
 	}
 	args["title"] = projectTitle(dir, payload[len(payload)-1].Readme)
@@ -229,11 +262,11 @@ func pushArgs(dir string, l login, payload []pushVersion, videoID, forkOf string
 }
 
 // missingBlobs returns the hashes the site doesn't have, after sharing a fork's blobs from the
-// project forkOf when share is set. With ownerFiles, it asks about the files of that video's owner.
-func missingBlobs(l login, hashes []string, share bool, forkOf, ownerFiles string) ([]string, error) {
+// project forkOf when share is set.
+func missingBlobs(l login, hashes []string, share bool, forkOf string, to pushTo) ([]string, error) {
 	if share {
 		for batch := range slices.Chunk(hashes, blobBatch) {
-			if err := l.call("mutation", "cli:shareBlobs", l.authed(map[string]any{"from": forkOf, "hashes": batch}), nil); err != nil {
+			if err := l.call("mutation", "cli:shareBlobs", fileArgs(l, to, map[string]any{"from": forkOf, "hashes": batch}), nil); err != nil {
 				return nil, err
 			}
 		}
@@ -241,7 +274,7 @@ func missingBlobs(l login, hashes []string, share bool, forkOf, ownerFiles strin
 	var missing []string
 	for batch := range slices.Chunk(hashes, blobBatch) {
 		var some []string
-		if err := l.call("query", "cli:missingBlobs", fileArgs(l, ownerFiles, map[string]any{"hashes": batch}), &some); err != nil {
+		if err := l.call("query", "cli:missingBlobs", fileArgs(l, to, map[string]any{"hashes": batch}), &some); err != nil {
 			return nil, err
 		}
 		missing = append(missing, some...)

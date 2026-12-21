@@ -90,7 +90,14 @@ type fakeSite struct {
 	collaborators map[string]bool
 	branches      []*fakeBranch
 	branchPushes  []map[string]any // pushes of a branch; pushes holds main's
-	merges        []map[string]any // main's versions merged from branches: {mainN, commit, version, branch}
+	// The one organization, Acme Studio (acme-studio): each person's role in it, the room it has left (0
+	// for plenty), and whether it has the video, which maker then made.
+	orgRoles map[string]string
+	orgLimit float64
+	orgVideo bool
+	maker    string
+	copying  bool             // cli:move answers that the video's files are still being copied
+	merges   []map[string]any // main's versions merged from branches: {mainN, commit, version, branch}
 }
 
 // fakeBranch is a branch of the video on the fake site: its versions as pushed, who pushed each, and
@@ -115,7 +122,7 @@ func startSite(t *testing.T) *fakeSite {
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
 		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{}, filed: map[string]string{},
-		argsOf: map[string][]map[string]any{}, byToken: map[string]string{}, as: "Alice", collaborators: map[string]bool{},
+		argsOf: map[string][]map[string]any{}, byToken: map[string]string{}, orgRoles: map[string]string{}, as: "Alice", collaborators: map[string]bool{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -350,6 +357,8 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 		f.listFolders(w, args)
 	case "cli:moveToFolder":
 		f.moveToFolder(w, args)
+	case "cli:move":
+		f.move(w, f.who(args), args)
 	case "cli:logout":
 		f.loggedOut = true
 		reply(w, nil)
@@ -394,7 +403,7 @@ func (f *fakeSite) whoami(w http.ResponseWriter, name string) {
 		reply(w, nil)
 		return
 	}
-	who := map[string]any{"name": name, "email": strings.ToLower(name[:1]) + "@example.com"}
+	who := map[string]any{"name": name, "email": strings.ToLower(name[:1]) + "@example.com", "orgs": f.orgsOf(name)}
 	if f.limit > 0 {
 		who["storedBytes"], who["limitBytes"] = 0.0, f.limit
 	}
@@ -448,7 +457,40 @@ func (f *fakeSite) blobURLs(w http.ResponseWriter, args map[string]any) {
 	reply(w, found)
 }
 
+// orgsOf is the organizations name is in, as cli:whoami lists them.
+func (f *fakeSite) orgsOf(name string) []map[string]any {
+	if f.orgRoles[name] == "" {
+		return []map[string]any{}
+	}
+	limit := f.orgLimit
+	if limit == 0 {
+		limit = 100 << 30
+	}
+	return []map[string]any{{"name": "Acme Studio", "handle": "acme-studio", "role": f.orgRoles[name], "storedBytes": 0.0, "limitBytes": limit}}
+}
+
+// move answers cli:move like the site: only the video's owner, or an owner of the organization that has
+// it, moves it.
+func (f *fakeSite) move(w http.ResponseWriter, who string, args map[string]any) {
+	if f.role(who) != "owner" || f.orgVideo && f.orgRoles[who] != "owner" {
+		refuse(w, "You can't move this video.")
+		return
+	}
+	if !f.copying {
+		f.orgVideo, f.maker = args["org"] == "acme-studio", who
+	}
+	url := "/alice/demo"
+	if f.orgVideo {
+		url = "/acme-studio/demo"
+	}
+	reply(w, map[string]any{"moved": !f.copying, "url": url})
+}
+
 func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) {
+	if f.orgVideo && args["videoId"] != nil && f.role(who) != "owner" {
+		refuse(w, "Only an owner of the organization, or the member who made this video, can push to its main versions.")
+		return
+	}
 	if f.collaborators[who] {
 		refuse(w, "That project doesn't exist or you can't push to it.")
 		return
@@ -459,7 +501,11 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 		return
 	}
 	if f.taken && args["videoId"] == nil {
-		refuse(w, fmt.Sprintf("You already have a project called %q: /alice/demo\nNothing was pushed.", args["title"]))
+		whose := "You already have"
+		if args["org"] != nil {
+			whose = "Acme Studio already has"
+		}
+		refuse(w, fmt.Sprintf("%s a project called %q: /alice/demo\nNothing was pushed.", whose, args["title"]))
 		return
 	}
 	for _, ver := range args["versions"].([]any) {
@@ -476,6 +522,9 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 	}
 	pushed := f.newOnMain(args["versions"].([]any))
 	f.pushes = append(f.pushes, args)
+	if args["org"] != nil {
+		f.orgVideo, f.maker = true, who
+	}
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
@@ -621,8 +670,12 @@ func (f *fakeSite) who(args map[string]any) string {
 // role is who's role on the video: its owner, Alice, unless the test's project isn't hers.
 func (f *fakeSite) role(who string) string {
 	switch {
-	case f.collaborators[who]:
+	case f.orgVideo && (f.orgRoles[who] == "owner" || f.orgRoles[who] != "" && f.maker == who):
+		return "owner"
+	case f.collaborators[who] || f.orgVideo && f.orgRoles[who] != "":
 		return "collaborator"
+	case f.orgVideo:
+		return ""
 	case who == "Alice" && (f.project == nil || f.project["mine"] == true || f.owner):
 		return "owner"
 	}
@@ -650,6 +703,16 @@ func (f *fakeSite) clone(w http.ResponseWriter, who string, args map[string]any)
 	if role != "" {
 		view["role"] = role
 		view["mine"] = role == "owner"
+	}
+	if f.orgVideo {
+		view["owner"] = "acme-studio"
+		view["mine"] = f.maker == who
+		if role == "owner" && f.maker != who && args["orgs"] != true {
+			view["role"] = "collaborator"
+		}
+		if f.orgRoles[who] != "" && args["orgs"] == true {
+			view["org"] = map[string]any{"name": "Acme Studio", "role": f.orgRoles[who]}
+		}
 	}
 	if args["branches"] == true && role != "" {
 		view["branches"] = f.summaries()
