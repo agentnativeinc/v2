@@ -410,8 +410,6 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	untouched("restore")
 }
 
-// Two concurrent v2 save processes in the same folder serialize on .v2/.lock instead of racing on
-// .git/index.lock or leaving the repository damaged.
 func TestConcurrentSavesSerialize(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)
@@ -449,4 +447,101 @@ func TestConcurrentSavesSerialize(t *testing.T) {
 	if out := mustRun(t, proj, nil, "log"); !strings.Contains(out, "v2") {
 		t.Fatalf("expected v2 in log:\n%s", out)
 	}
+}
+
+func TestRestoreIgnoresLockInPre012Repo(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	put(t, proj, "src/a.txt", "v2\n")
+	save(t, proj, "-m", "v2", "--change", "update")
+
+	// Pre-v0.12 repos listed individual files inside .v2 instead of .v2/* and had no /.v2/.lock exclude.
+	oldGitignore := "# stored by v2, not git (written by v2 save, don't edit)\n.v2/objects/\n.v2/hashcache\n.v2/hashcache.tmp\n.v2/clock\n._*\n/assets/\n/out/\n# end v2\n"
+	put(t, proj, ".gitignore", oldGitignore)
+	git(t, proj, "add", ".gitignore")
+	git(t, proj, "commit", "--amend", "--no-edit")
+	git(t, proj, "tag", "-f", "v2")
+	must(t, os.Remove(filepath.Join(proj, ".v2", ".lock")))
+	put(t, proj, ".git/info/exclude", "")
+
+	if status := git(t, proj, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("expected clean pre-v0.12 repo before restore:\n%s", status)
+	}
+	restore(t, proj, "v1")
+	if got := read(t, filepath.Join(proj, "src", "a.txt")); got != "v1\n" {
+		t.Fatalf("src/a.txt after restore: %q", got)
+	}
+	if status := git(t, proj, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("status dirty after restore:\n%s", status)
+	}
+	if old := os.Getenv("V2_OLD_BIN"); old != "" {
+		oldProj := t.TempDir()
+		if out, code := runBin(t, old, oldProj, nil, "init"); code != 0 {
+			t.Fatalf("old init failed (%d):\n%s", code, out)
+		}
+		put(t, oldProj, "src/a.txt", "old-v1\n")
+		if out, code := runBin(t, old, oldProj, nil, "save", "-m", "v1", "--prompt", "p1", "--change", "start"); code != 0 {
+			t.Fatalf("old save v1 failed (%d):\n%s", code, out)
+		}
+		put(t, oldProj, "src/a.txt", "old-v2\n")
+		if out, code := runBin(t, old, oldProj, nil, "save", "-m", "v2", "--prompt", "p2", "--change", "update"); code != 0 {
+			t.Fatalf("old save v2 failed (%d):\n%s", code, out)
+		}
+		restore(t, oldProj, "v1")
+		if got := read(t, filepath.Join(oldProj, "src", "a.txt")); got != "old-v1\n" {
+			t.Fatalf("oldProj src/a.txt after restore: %q", got)
+		}
+	}
+}
+
+func TestReadOnlyLockFileWorks(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	must(t, os.Chmod(filepath.Join(proj, ".v2", ".lock"), 0o444))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(proj, ".v2", ".lock"), 0o644) })
+
+	put(t, proj, "src/a.txt", "v2\n")
+	save(t, proj, "-m", "v2", "--change", "update")
+	restore(t, proj, "v1")
+	mustRun(t, proj, nil, "init")
+}
+
+func TestConcurrentSaveAndMergeSerialize(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+
+	mustRun(t, proj, nil, "branch", "feat")
+	put(t, proj, "src/feat.txt", "from feat\n")
+	save(t, proj, "-m", "feat v1", "--change", "add feat")
+	mustRun(t, proj, nil, "switch", "main")
+	mustRun(t, proj, nil, "merge", "feat")
+
+	put(t, proj, "src/main.txt", "from main\n")
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = v2(t, proj, nil, "save", "-m", "main v2", "--prompt", "p", "--change", "main change")
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = v2(t, proj, nil, "merge", "feat", "--yes")
+	}()
+	wg.Wait()
+
+	if exists(filepath.Join(proj, ".git", "v2-move")) {
+		t.Fatal("stale .git/v2-move left behind after concurrent save and merge")
+	}
+	if exists(filepath.Join(proj, ".git", "index.lock")) {
+		t.Fatal("stale .git/index.lock left behind after concurrent save and merge")
+	}
+	git(t, proj, "fsck", "--full")
+	put(t, proj, "src/after.txt", "recovered\n")
+	save(t, proj, "-m", "after", "--change", "still usable")
 }

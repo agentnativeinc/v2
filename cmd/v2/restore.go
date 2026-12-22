@@ -231,7 +231,7 @@ func changedText(dir string) ([]string, error) {
 			paths = append(paths, entries[i])
 		}
 		_, err := os.Lstat(filepath.Join(dir, p))
-		if p != commitFile && !walk.AppleDouble(p) && (p != ".v2ignore" || err != nil) {
+		if p != commitFile && p != lockRelPath && !walk.AppleDouble(p) && (p != ".v2ignore" || err != nil) {
 			paths = append(paths, p)
 		}
 	}

@@ -1585,8 +1585,6 @@ func TestSetupSaysWhyAPluginDidNotInstall(t *testing.T) {
 }
 
 func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
-	// 1. Existing $CODEX_HOME/AGENTS.md stays byte-identical across setup and setup --refresh
-	// for active plugin, disabled plugin, and fallback skill installs.
 	const orig = "# My Codex rules\nAlways be concise.\n"
 
 	activeHome := t.TempDir()
@@ -1601,7 +1599,6 @@ func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
 		t.Fatalf("active plugin setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
 	}
 
-	// Disabled plugin also leaves $CODEX_HOME/AGENTS.md byte-identical.
 	put(t, activeCodex, "config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n")
 	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup")
 	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup", "--refresh")
@@ -1609,7 +1606,6 @@ func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
 		t.Fatalf("disabled plugin setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
 	}
 
-	// Fallback skill install leaves existing $CODEX_HOME/AGENTS.md byte-identical.
 	fallbackExistingHome := t.TempDir()
 	fallbackExistingCodex := filepath.Join(fallbackExistingHome, ".codex")
 	must(t, os.MkdirAll(fallbackExistingCodex, 0o755))
@@ -1620,7 +1616,6 @@ func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
 		t.Fatalf("fallback setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
 	}
 
-	// 2. When $CODEX_HOME/AGENTS.md does not exist, setup and setup --refresh never create it.
 	for _, withActivePlugin := range []bool{false, true} {
 		home := t.TempDir()
 		codexRoot := filepath.Join(home, ".codex")

@@ -32,6 +32,15 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return pushProject(dir, folder, orgHandle)
+}
+
+func pushProject(dir string, folder *string, orgHandle string) error {
 	branch := currentBranch(dir)
 	if err := refuseMain(dir, "pushed"); err != nil {
 		return err

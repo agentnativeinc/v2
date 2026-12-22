@@ -178,6 +178,11 @@ func runBranch(dir string, args []string) error {
 	if len(args) == 0 {
 		return listBranches(dir)
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	name := args[0]
 	from, err := startVersion(args)
 	if err != nil {
@@ -438,6 +443,11 @@ func runSwitch(dir, name string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := refuseVersionName(name, "switched"); err != nil {
 		return err
 	}
@@ -557,6 +567,11 @@ func runMerge(dir, name string, yes bool) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := refuseVersionName(name, "merged"); err != nil {
 		return err
 	}

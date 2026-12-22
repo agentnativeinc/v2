@@ -97,7 +97,16 @@ func runSync(dir string) error {
 	if err != nil {
 		return err
 	}
-	err = syncFolder(dir)
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return runSyncLocked(dir)
+}
+
+func runSyncLocked(dir string) error {
+	err := syncFolder(dir)
 	// The sides kept for media both sides changed hold until a sync gets past them.
 	if err == nil || merging(dir) {
 		dropKept(dir)

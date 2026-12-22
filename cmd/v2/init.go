@@ -56,11 +56,11 @@ func runInit(dir string) error {
 		return err
 	}
 	if err := setUpProject(dir); err != nil {
-		unlock()
 		if createdV2 {
-			_ = os.Remove(filepath.Join(dir, ".v2", ".lock"))
+			_ = os.Remove(filepath.Join(dir, lockRelPath))
 			_ = os.Remove(filepath.Join(dir, ".v2"))
 		}
+		unlock()
 		return err
 	}
 	unlock()
@@ -94,6 +94,9 @@ func setUpProject(dir string) error {
 		}
 	}
 	if err := writeExclude(dir, nil); err != nil { // keep .v2ignore'd files out of git from the start
+		return err
+	}
+	if err := excludeLock(dir); err != nil {
 		return err
 	}
 
@@ -144,7 +147,9 @@ func writeSection(path, section string) error {
 	}
 	updated := s[:i] + strings.TrimSuffix(section, "\n") + s[j+len(end):]
 	if updated == s {
-		return nil
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+			return nil
+		}
 	}
 	return walk.WriteFile(path, []byte(updated))
 }
