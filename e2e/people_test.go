@@ -82,6 +82,45 @@ func TestPeopleAndReview(t *testing.T) {
 	}
 }
 
+func TestPeopleByUsername(t *testing.T) {
+	_, env := newSite(t)
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/edit.txt", "a")
+	save(t, proj, "-m", "first", "--change", "title card")
+	if out, code := v2(t, proj, env, "people", "find", "maya"); code != 1 || !strings.Contains(out, "v2 login") {
+		t.Fatalf("looking someone up signed out: exit %d: %s", code, out)
+	}
+	mustRun(t, proj, env, "login")
+	mustRun(t, proj, env, "push")
+	for _, step := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"people", "find", "@Maya"}, "@maya is Maya Lindqvist: "},
+		{[]string{"people", "add", "Maya"}, "added @maya (Maya Lindqvist) as a collaborator; v2.video emailed them a link"},
+		{[]string{"people", "add", "@maya", "bo@example.com"}, "@maya (Maya Lindqvist) was already a collaborator"},
+		{[]string{"people", "add", "--client", "maya"}, "@maya (Maya Lindqvist) is now a client"},
+		{[]string{"people"}, "@maya (Maya Lindqvist): client"},
+		{[]string{"people", "remove", "@maya"}, "removed @maya"},
+	} {
+		if out := mustRun(t, proj, env, step.args...); !strings.Contains(out, step.want) {
+			t.Fatalf("%v: want %q in: %s", step.args, step.want, out)
+		}
+	}
+	for who, want := range map[string]string{
+		"nobody": "nobody on v2.video has the username @nobody",
+		"@acme":  "@acme is an organization (Acme Studio), not a person",
+	} {
+		if out, code := v2(t, proj, env, "people", "add", "cy@example.com", who); code != 1 || !strings.Contains(out, want) {
+			t.Fatalf("adding %s: exit %d: %s", who, code, out)
+		}
+	}
+	if out := mustRun(t, proj, env, "people"); !strings.Contains(out, "bo@example.com") || strings.Contains(out, "maya") || strings.Contains(out, "cy@") {
+		t.Fatalf("a refused name must add nobody: %s", out)
+	}
+}
+
 func TestReviewWithoutClients(t *testing.T) {
 	_, env := newSite(t)
 	proj := t.TempDir()

@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// People are added to one project on v2.video by email. A collaborator signs in to v2.video, watches
+// People are added to one project on v2.video by username or email. A collaborator signs in to v2.video, watches
 // every version and pushes their own; a client signs in with a code sent to their email and watches only versions sent for review.
 
 type person struct {
-	Email string `json:"email"`
+	Email string `json:"email"` // @username for someone added by username, whose email the site keeps to itself
 	Role  string `json:"role"`
 	Name  string `json:"name"`
 }
@@ -29,7 +29,7 @@ func runPeople(dir string) error {
 		return err
 	}
 	if len(out.People) == 0 {
-		fmt.Printf("nobody is added to this project. Add someone with `v2 people add <email>`: %s\n", l.Site+out.URL)
+		fmt.Printf("nobody is added to this project. Add someone with `v2 people add <username or email>`: %s\n", l.Site+out.URL)
 		return nil
 	}
 	for _, p := range out.People {
@@ -51,10 +51,59 @@ func runPeople(dir string) error {
 	return nil
 }
 
-func runPeopleAdd(dir string, emails []string, client bool) error {
+type holder struct {
+	Kind     string `json:"kind"` // person or org
+	Who      string `json:"who"`  // names the account to cli:addPeople
+	Name     string `json:"name"`
+	Username string `json:"username"`
+}
+
+func (l login) findPerson(username string) (holder, error) {
+	var a *holder
+	if err := l.call("action", "cli:findPerson", l.authed(map[string]any{"username": username}), &a); err != nil {
+		return holder{}, err
+	}
+	username = strings.TrimPrefix(username, "@")
+	switch {
+	case a == nil:
+		return holder{}, fmt.Errorf("nobody on v2.video has the username @%s, and %q isn't an email address", username, username)
+	case a.Kind == "org":
+		return holder{}, fmt.Errorf("@%s is an organization (%s), not a person. Add the people in it one by one", a.Username, a.Name)
+	}
+	return *a, nil
+}
+
+func runPeopleFind(username string) error {
+	l, err := readLogin()
+	if err != nil {
+		return err
+	}
+	a, err := l.findPerson(username)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("@%s is %s: %s/%s\n", a.Username, a.Name, l.Site, a.Username)
+	return nil
+}
+
+func isUsername(who string) bool { return !strings.Contains(strings.TrimPrefix(who, "@"), "@") }
+
+func runPeopleAdd(dir string, who []string, client bool) error {
 	l, videoID, err := pushedProject(dir)
 	if err != nil {
 		return err
+	}
+	names := map[string]string{}
+	for i, w := range who {
+		if !isUsername(w) {
+			continue
+		}
+		a, err := l.findPerson(w)
+		if err != nil {
+			return err
+		}
+		who[i] = a.Who
+		names["@"+strings.ToLower(a.Username)] = a.Name
 	}
 	role := "collaborator"
 	if client {
@@ -64,32 +113,39 @@ func runPeopleAdd(dir string, emails []string, client bool) error {
 		Results []struct {
 			Email  string `json:"email"`
 			Result string `json:"result"`
+			Mailed *bool  `json:"mailed"`
 		} `json:"results"`
 		URL string `json:"url"`
 	}
-	if err := l.call("mutation", "cli:addPeople", l.authed(map[string]any{"videoId": videoID, "emails": emails, "role": role}), &out); err != nil {
+	if err := l.call("mutation", "cli:addPeople", l.authed(map[string]any{"videoId": videoID, "emails": who, "role": role}), &out); err != nil {
 		return err
 	}
 	for _, r := range out.Results {
-		switch r.Result {
-		case "added":
-			fmt.Printf("added %s as a %s; v2.video emailed them a link\n", r.Email, role)
-		case "changed":
-			fmt.Printf("%s is now a %s; v2.video emailed them a new link\n", r.Email, role)
+		shown := r.Email
+		if name := names[strings.ToLower(shown)]; name != "" {
+			shown = fmt.Sprintf("%s (%s)", shown, name)
+		}
+		switch {
+		case r.Result == "added" && r.Mailed != nil && !*r.Mailed:
+			fmt.Printf("added %s as a %s, but v2.video couldn't email them; send them the link\n", shown, role)
+		case r.Result == "added":
+			fmt.Printf("added %s as a %s; v2.video emailed them a link\n", shown, role)
+		case r.Result == "changed":
+			fmt.Printf("%s is now a %s; v2.video emailed them a new link\n", shown, role)
 		default:
-			fmt.Printf("%s was already a %s\n", r.Email, role)
+			fmt.Printf("%s was already a %s\n", shown, role)
 		}
 	}
 	link := l.Site + out.URL
 	if client {
-		fmt.Printf("Clients sign in with a code sent to their email and see only versions sent for review (`v2 review`). Link: %s\n", link)
+		fmt.Printf("Clients sign in with their account, or a code sent to their email, and see only versions sent for review (`v2 review`). Link: %s\n", link)
 	} else {
-		fmt.Printf("Collaborators sign in to v2.video with that email. Link: %s\n", link)
+		fmt.Printf("Collaborators sign in to v2.video with that account or email. Link: %s\n", link)
 	}
 	return nil
 }
 
-func runPeopleRemove(dir string, emails []string) error {
+func runPeopleRemove(dir string, who []string) error {
 	l, videoID, err := pushedProject(dir)
 	if err != nil {
 		return err
@@ -100,7 +156,7 @@ func runPeopleRemove(dir string, emails []string) error {
 		Public  bool   `json:"public"`
 		Org     string `json:"org"` // the video's organization, when they're in it
 	}
-	if err := l.call("mutation", "cli:removePeople", l.authed(map[string]any{"videoId": videoID, "emails": emails}), &out); err != nil {
+	if err := l.call("mutation", "cli:removePeople", l.authed(map[string]any{"videoId": videoID, "emails": who}), &out); err != nil {
 		return err
 	}
 	for _, r := range out {
@@ -145,7 +201,7 @@ func runReview(dir string, args []string) error {
 	case out.Already:
 		fmt.Printf("v%d was already sent for review: %s\n", int(out.N), link)
 	case out.Clients == 0:
-		fmt.Printf("sent v%d for review. No clients are added yet; add one with `v2 people add <email> --client`: %s\n", int(out.N), link)
+		fmt.Printf("sent v%d for review. No clients are added yet; add one with `v2 people add <username or email> --client`: %s\n", int(out.N), link)
 	default:
 		fmt.Printf("sent v%d for review: %d client(s) can watch it now; v2.video emailed them a link: %s\n", int(out.N), int(out.Clients), link)
 	}

@@ -369,6 +369,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Commands, not flags on push:** `v2 people`, `v2 people add <email> [--client]`, `v2 people remove <email>`, and `v2 review [vN]`. Each needs a pushed project, like `v2 publish`.
 - **The agent adds or removes people only when the user names them,** because an email given to the wrong person shares unreleased work. It offers "send for review" once at the end of a session and never in an unattended run, the same rule as offering to publish.
 - **Comments from added people reach the agent marked as not from the user.** AGENTS.md says to show them and wait for a yes. The site hides them from v2 older than v0.10.0, which can't mark them.
+- **A username works where an email does** (2026-12-22). It names the account, not the text: a renamed person keeps their access, and whoever takes the old username gets none. The person who adds someone by username never sees their email, so `v2 people` lists them as `@username`.
+- **`v2 people find <username>` shows whose it is without adding them.** A username is easy to mistype and a private project goes to whoever has it, so the agent looks before it adds.
 - **On a private project, collaborators see prompts and files and can download; clients only watch.** Collaborators are teammates (changed 2026-12-03). Nobody added can copy it. Collaborators push branches of it (2026-12-04, below).
 
 ## Replies in `v2 comments` (2026-12-02)

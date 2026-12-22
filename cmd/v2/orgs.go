@@ -1,7 +1,5 @@
 package main
 
-// Organizations on v2.video: accounts that own videos together.
-
 import (
 	"errors"
 	"fmt"
@@ -72,7 +70,6 @@ func runOrgs() error {
 	return nil
 }
 
-// named takes the handle with or without the @ the site shows.
 func (w whoami) named(handle string) (org, error) {
 	bare := strings.TrimPrefix(strings.TrimSpace(handle), "@")
 	for _, o := range w.Orgs {

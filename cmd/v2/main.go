@@ -219,17 +219,22 @@ func peopleCmd() *cobra.Command {
 	}
 	var client bool
 	add := &cobra.Command{
-		Use:   "add <email>...",
-		Short: "Add these emails to this project: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
+		Use:   "add <username or email>...",
+		Short: "Add people to this project by v2.video username or email: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}
 	add.Flags().BoolVar(&client, "client", false, "add them as clients: people outside the team who watch and give feedback on versions sent for review")
 	c.AddCommand(add, &cobra.Command{
-		Use:   "remove <email>...",
-		Short: "Stop these emails from opening this project",
+		Use:   "remove <username or email>...",
+		Short: "Stop people from opening this project, named as `v2 people` lists them",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleRemove(".", args) },
+	}, &cobra.Command{
+		Use:   "find <username>",
+		Short: "Show whose v2.video username this is, before adding them",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleFind(args[0]) },
 	})
 	return c
 }

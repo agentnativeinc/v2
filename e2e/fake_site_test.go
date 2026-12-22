@@ -361,6 +361,8 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			org = "Acme Studio"
 		}
 		reply(w, map[string]any{"changed": before != want, "url": "/v/demo", "org": org})
+	case "cli:findPerson":
+		reply(w, f.findPerson(args["username"].(string)))
 	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
 		f.peopleCall(w, fn, args)
 	case "cli:folders":
@@ -1030,19 +1032,39 @@ func (f *fakeSite) download(w http.ResponseWriter, blob string, first bool, cut 
 	_, _ = w.Write(cut(data))
 }
 
+// findPerson knows one person, @maya, and one organization, @acme.
+func (f *fakeSite) findPerson(username string) any {
+	switch strings.ToLower(strings.TrimPrefix(username, "@")) {
+	case "maya":
+		return map[string]any{"kind": "person", "who": "u/maya-id", "name": "Maya Lindqvist", "username": "maya", "me": false}
+	case "acme":
+		return map[string]any{"kind": "org", "name": "Acme Studio", "username": "acme"}
+	}
+	return nil
+}
+
+// shownAs is how the site names someone in its answers: by username when that's how they were added.
+func shownAs(who string) string {
+	if who == "u/maya-id" || who == "maya" {
+		return "@maya"
+	}
+	return who
+}
+
 // peopleCall answers the calls behind v2 people and v2 review, like the site: emails lowercased, one role each.
 func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]any) {
 	emails := []string{}
 	if list, ok := args["emails"].([]any); ok {
 		for _, e := range list {
-			emails = append(emails, strings.ToLower(strings.TrimSpace(e.(string))))
+			emails = append(emails, shownAs(strings.ToLower(strings.TrimSpace(e.(string)))))
 		}
 	}
 	switch fn {
 	case "cli:people":
 		people := make([]map[string]string, 0, len(f.people))
+		names := map[string]string{"@maya": "Maya Lindqvist"}
 		for email, role := range f.people {
-			people = append(people, map[string]string{"email": email, "role": role})
+			people = append(people, map[string]string{"email": email, "role": role, "name": names[email]})
 		}
 		reviewed := make([]json.Number, len(f.reviewed))
 		for i, n := range f.reviewed {
