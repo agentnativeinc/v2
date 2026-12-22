@@ -263,11 +263,12 @@ func syncMain(dir string, c *cloner) error {
 		return err
 	}
 	if len(newer) == 0 {
-		if here > shared && gitx.Config(dir, "v2.role") == "collaborator" {
+		switch {
+		case here > shared && gitx.Config(dir, "v2.role") == "collaborator":
 			fmt.Printf("already up to date: V%d is the newest version on v2.video. This folder's newer versions can't go to main: %s\n", shared, ownersMain)
-		} else if here > shared {
+		case here > shared:
 			fmt.Printf("already up to date: V%d is the newest version on v2.video, and this folder's newer versions aren't pushed yet; `v2 push` sends them\n", shared)
-		} else {
+		default:
 			fmt.Printf("already up to date: v%d is the newest version on v2.video\n", here)
 		}
 		return nil

@@ -344,7 +344,7 @@ func TestOwnerMadeAMemberCarriesMainsVersionsToABranch(t *testing.T) {
 	if out := mustRun(t, dir, olga, "branch", "olgas-cut"); !strings.Contains(out, "a new branch from main's V1") || !strings.Contains(out, "in the files now, unsaved") {
 		t.Fatalf("branch: %s", out)
 	}
-	if got := string(read(t, filepath.Join(dir, "src/edit.txt"))); got != "Olga's" {
+	if got := read(t, filepath.Join(dir, "src/edit.txt")); got != "Olga's" {
 		t.Fatalf("her work is %q", got)
 	}
 	mustRun(t, dir, olga, "save", "-m", "hers again", "--prompt", "on a branch", "--change", "an edit")

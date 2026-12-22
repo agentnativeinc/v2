@@ -274,8 +274,8 @@ const unsentRefs = "refs/v2/unsent/"
 // branchUnsent makes branch name for someone who can't push main and has versions on it v2.video
 // doesn't, saved while they still could. The branch starts from the newest version both have, with that
 // work unsaved in the files, since the site takes no branch from a version it lacks, and main here goes
-// back to the site's. moved is false when there are no such versions.
-func branchUnsent(dir, name string, here int) (moved bool, err error) {
+// back to the site's. It returns false when there are no such versions.
+func branchUnsent(dir, name string, here int) (bool, error) {
 	head := mainOnSite(dir)
 	if head.Role != "collaborator" || sameCommit(dir, "refs/tags/", here, head.Commit) {
 		return false, nil
