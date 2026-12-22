@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -74,6 +75,9 @@ func (l login) findPerson(username string) (holder, error) {
 }
 
 func runPeopleFind(username string) error {
+	if !isUsername(username) {
+		return errors.New("only a username finds someone, not an email address. To add someone by email, run `v2 people add <email>`")
+	}
 	l, err := readLogin()
 	if err != nil {
 		return err

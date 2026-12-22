@@ -67,14 +67,16 @@ func fileArgs(l login, to pushTo, args map[string]any) map[string]any {
 	return l.authed(args)
 }
 
-func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir string, to pushTo) error {
+func sizeOf(hashes []string, blobs map[string]blobSource) int64 {
 	var total int64
-	for _, h := range missing {
+	for _, h := range hashes {
 		total += blobs[h].size
 	}
-	if err := checkRoom(l, total, to); err != nil {
-		return err
-	}
+	return total
+}
+
+func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir string, to pushTo) error {
+	total := sizeOf(missing, blobs)
 	if len(missing) > 0 {
 		fmt.Printf("uploading %d file(s), %.1f MB\n", len(missing), float64(total)/1e6)
 	}

@@ -102,7 +102,7 @@ func runPush(dir string, folder *string, orgHandle string) error {
 			return err
 		}
 	}
-	if err := uploadMissing(l, missing, b.blobs, gitDir, to); err != nil {
+	if err := b.upload(l, missing, to); err != nil {
 		return err
 	}
 
@@ -131,6 +131,20 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	return nil
 }
 
+// upload sends the missing files once the account that pays has room for them.
+func (b pushBuild) upload(l login, missing []string, to pushTo) error {
+	if err := checkRoom(l, sizeOf(missing, b.blobs), to); err != nil {
+		return err
+	}
+	// A push that stops from here on is finished in the same organization by a plain `v2 push`. A refused one isn't.
+	if to.org != "" && len(missing) > 0 {
+		if _, err := gitx.Run(b.dir, "config", "v2.org", to.org); err != nil {
+			return err
+		}
+	}
+	return uploadMissing(l, missing, b.blobs, b.gitDir, to)
+}
+
 // whereTo is the video main's push goes to. On a first push by someone in an organization, it also
 // returns the line that says whose the new video is, to print once it's pushed.
 func whereTo(dir string, l login, videoID, handle string) (pushTo, string, error) {
@@ -155,9 +169,6 @@ func whereTo(dir string, l login, videoID, handle string) (pushTo, string, error
 		}
 		if err != nil {
 			return pushTo{}, "", fmt.Errorf("nothing pushed: %w", err)
-		}
-		if _, err := gitx.Run(dir, "config", "v2.org", o.Handle); err != nil {
-			return pushTo{}, "", err
 		}
 		return pushTo{org: o.Handle}, fmt.Sprintf("this video belongs to %s: everyone in it can watch it and push branches of it\n", o.Name), nil
 	}

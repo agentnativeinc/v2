@@ -93,6 +93,23 @@ func TestPushToAnOrganizationRefusesBeforeAnyUpload(t *testing.T) {
 	if len(site.uploads) != 0 || len(site.argsOf["cli:r2Start"]) != 0 {
 		t.Fatalf("%d files went up", len(site.uploads))
 	}
+	site.taken = false
+	pushedAsTheirOwn(t, site, env, proj)
+}
+
+// pushedAsTheirOwn runs a plain push after a refused --org one, which must not leave the organization behind.
+func pushedAsTheirOwn(t *testing.T, site *fakeSite, env []string, proj string) {
+	t.Helper()
+	if out := mustRun(t, proj, env, "push"); !strings.Contains(out, "this video is in your own account") || site.orgVideo {
+		t.Fatalf("a plain push after a refused --org: %s", out)
+	}
+}
+
+func TestPushRefusedByAFullOrganizationCanGoToTheirOwnAccount(t *testing.T) {
+	site, env, proj := orgSite(t, "owner")
+	site.limit, site.orgLimit = 1<<30, 1<<19
+	refusedAs(t, proj, env, []string{"push", "--org", "acme-studio"}, "Acme Studio's limit is 0.0 GB", "Nothing was uploaded")
+	pushedAsTheirOwn(t, site, env, proj)
 }
 
 func TestFirstPushWithoutAnOrganizationIsPersonal(t *testing.T) {

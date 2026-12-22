@@ -116,6 +116,7 @@ func TestPeopleByUsername(t *testing.T) {
 			t.Fatalf("adding %s: exit %d: %s", who, code, out)
 		}
 	}
+	refusedAs(t, proj, env, []string{"people", "find", "bo@example.com"}, "only a username finds someone", "`v2 people add <email>`")
 	if out := mustRun(t, proj, env, "people"); !strings.Contains(out, "bo@example.com") || strings.Contains(out, "maya") || strings.Contains(out, "cy@") {
 		t.Fatalf("a refused name must add nobody: %s", out)
 	}
