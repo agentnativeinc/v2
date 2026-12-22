@@ -98,6 +98,7 @@ func runPeopleRemove(dir string, emails []string) error {
 		Email   string `json:"email"`
 		Removed bool   `json:"removed"`
 		Public  bool   `json:"public"`
+		Org     string `json:"org"` // the video's organization, when they're in it
 	}
 	if err := l.call("mutation", "cli:removePeople", l.authed(map[string]any{"videoId": videoID, "emails": emails}), &out); err != nil {
 		return err
@@ -108,6 +109,8 @@ func runPeopleRemove(dir string, emails []string) error {
 			fmt.Printf("%s wasn't on this project\n", r.Email)
 		case r.Public:
 			fmt.Printf("removed %s: they can't comment anymore, though anyone with the link can still watch it; their comments stay\n", r.Email)
+		case r.Org != "":
+			fmt.Printf("removed %s from this video, but they're in %s, which has it, so they can still open it\n", r.Email, r.Org)
 		default:
 			fmt.Printf("removed %s: they can't open it anymore, and their comments stay\n", r.Email)
 		}

@@ -65,6 +65,7 @@ type fakeSite struct {
 	limit        float64                     // when set, cli:whoami says the account holds 0 bytes of this many
 	stray        string                      // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
 	dropComplete string                      // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
+	partsDown    bool                        // storage fails every part of an upload
 	pollFaults   []string                    // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
 	pollError    string                      // cli:whoami fails with this message
 	revoked      bool                        // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
@@ -222,6 +223,10 @@ func (f *fakeSite) serve(b []byte) string {
 func (f *fakeSite) putPart(w http.ResponseWriter, r *http.Request, rest string, body []byte) {
 	id, n, _ := strings.Cut(rest, "/")
 	number, _ := strconv.Atoi(n)
+	if f.partsDown {
+		http.Error(w, "InternalError", http.StatusInternalServerError)
+		return
+	}
 	if f.parts[id] == nil {
 		http.Error(w, "NoSuchUpload", http.StatusNotFound)
 		return
@@ -329,7 +334,9 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			reply(w, f.branchHead(name))
 			return
 		}
-		reply(w, f.head())
+		head := f.head()
+		head["role"] = f.role(f.who(args))
+		reply(w, head)
 	case "cli:branches", "cli:branch", "cli:propose", "cli:merge":
 		f.branchCall(w, fn, f.who(args), args)
 	case "cli:clone":
@@ -1065,7 +1072,11 @@ func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]
 		for _, e := range emails {
 			_, had := f.people[e]
 			delete(f.people, e)
-			results = append(results, map[string]any{"email": e, "removed": had, "public": v == "public" || v == "unlisted"})
+			var org any
+			if name, _, _ := strings.Cut(e, "@"); f.orgVideo && f.orgRoles[strings.ToUpper(name[:1])+name[1:]] != "" {
+				org = "Acme Studio"
+			}
+			results = append(results, map[string]any{"email": e, "removed": had, "public": v == "public" || v == "unlisted", "org": org})
 		}
 		reply(w, results)
 	case "cli:sendForReview":

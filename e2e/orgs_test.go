@@ -289,10 +289,89 @@ func TestMemberOfAnOrganizationWorksOnBranches(t *testing.T) {
 	put(t, dir, "src/edit.txt", "Bob's, on main")
 	refusedAs(t, dir, bob, onMain, "Make a branch for your work")
 	site.orgRoles["Bob"] = "owner"
-	mustRun(t, dir, bob, "sync")
 	mustRun(t, dir, bob, onMain...)
 	if out := mustRun(t, dir, bob, "push"); !strings.Contains(out, "pushed v2") {
 		t.Fatalf("push to main once an owner: %s", out)
+	}
+}
+
+func TestStoppedPushToAnOrganizationIsFinishedByPush(t *testing.T) {
+	site, env, proj := orgSite(t, "member")
+	site.partsDown = true
+	refusedAs(t, proj, env, []string{"push", "--org", "acme-studio"}, "run `v2 push` again to continue")
+	site.partsDown = false
+	clear(site.argsOf)
+	if out := mustRun(t, proj, env, "push"); !strings.Contains(out, "this video belongs to Acme Studio") {
+		t.Fatalf("the retry: %s", out)
+	}
+	filed(t, site, "org", "acme-studio", filing...)
+	if out, code := v2(t, proj, env, "push"); code != 0 || strings.Contains(out, "isn't") {
+		t.Fatalf("a later push: %d %s", code, out)
+	}
+}
+
+func TestStoppedPushToAnOrganizationTheyLeft(t *testing.T) {
+	site, env, proj := orgSite(t, "member")
+	site.partsDown = true
+	refusedAs(t, proj, env, []string{"push", "--org", "acme-studio"}, "run `v2 push` again to continue")
+	site.partsDown = false
+	delete(site.orgRoles, "Alice")
+	refusedAs(t, proj, env, []string{"push"}, "you're not in an organization called acme-studio", "put it in your own account")
+	mustRun(t, proj, env, "push")
+	if site.orgVideo {
+		t.Fatal("the video went to the organization")
+	}
+}
+
+func TestOwnerMadeAMemberCarriesMainsVersionsToABranch(t *testing.T) {
+	site, alice, proj := orgSite(t, "member")
+	mustRun(t, proj, alice, "push", "--org", "acme-studio")
+	olga := orgPerson(t, site, "Olga", "owner")
+	dir, _ := clonedAs(t, olga)
+	put(t, dir, "src/edit.txt", "Olga's")
+	writeRandom(t, filepath.Join(dir, "assets/generated/olga.mp4"), 1<<20)
+	mustRun(t, dir, olga, "save", "-m", "hers", "--prompt", "make it hers", "--change", "an edit")
+
+	site.orgRoles["Olga"] = "member"
+	clear(site.argsOf)
+	refusedAs(t, dir, olga, []string{"push"}, "Make a branch for your work with `v2 branch <name>`")
+	if len(site.argsOf["cli:r2Start"]) != 0 {
+		t.Fatal("the refused push uploaded files first")
+	}
+	if out := mustRun(t, dir, olga, "sync"); !strings.Contains(out, "v2 branch <name>") || strings.Contains(out, "`v2 push` sends them") {
+		t.Fatalf("sync: %s", out)
+	}
+	if out := mustRun(t, dir, olga, "branch", "olgas-cut"); !strings.Contains(out, "a new branch from main's V1") || !strings.Contains(out, "in the files now, unsaved") {
+		t.Fatalf("branch: %s", out)
+	}
+	if got := string(read(t, filepath.Join(dir, "src/edit.txt"))); got != "Olga's" {
+		t.Fatalf("her work is %q", got)
+	}
+	mustRun(t, dir, olga, "save", "-m", "hers again", "--prompt", "on a branch", "--change", "an edit")
+	if out := mustRun(t, dir, olga, "push"); !strings.Contains(out, "pushed olgas-cut v1") {
+		t.Fatalf("push of the branch: %s", out)
+	}
+	if out := mustRun(t, dir, olga, "log"); !strings.Contains(out, "make it hers") {
+		t.Fatalf("the prompt of the version that was moved is gone: %s", out)
+	}
+	mustRun(t, dir, olga, "sync")
+	mustRun(t, dir, olga, "switch", "main")
+	if out := mustRun(t, dir, olga, "sync"); !strings.Contains(out, "already up to date: v1 is the newest") {
+		t.Fatalf("sync on main: %s", out)
+	}
+}
+
+func TestRemovingSomeoneInTheOrganizationSaysTheyCanStillOpenIt(t *testing.T) {
+	site, alice, proj := orgSite(t, "owner")
+	mustRun(t, proj, alice, "push")
+	site.orgRoles["Bob"] = "member"
+	mustRun(t, proj, alice, "people", "add", "bob@example.com", "sam@example.com")
+	mustRun(t, proj, alice, "move", "acme-studio")
+	out := mustRun(t, proj, alice, "people", "remove", "bob@example.com", "sam@example.com")
+	for _, want := range []string{"bob@example.com from this video, but they're in Acme Studio", "sam@example.com: they can't open it anymore"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("no %q in: %s", want, out)
+		}
 	}
 }
 

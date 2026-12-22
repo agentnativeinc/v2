@@ -4,6 +4,7 @@ package main
 // keyed by sha256.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -25,7 +26,7 @@ var (
 
 // runPush uploads every saved version of the branch the folder is on, then files the video in the
 // folder called *folder when it isn't nil. With orgHandle, a first push makes the video that
-// organization's.
+// organization's, and the folder remembers it until that push is done, so a plain `v2 push` finishes it.
 func runPush(dir string, folder *string, orgHandle string) error {
 	dir, err := findProject(dir)
 	if err != nil {
@@ -47,7 +48,7 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	if err != nil {
 		return err
 	}
-	to, whose, err := whereTo(l, videoID, orgHandle)
+	to, whose, err := whereTo(dir, l, videoID, orgHandle)
 	if err != nil {
 		return err
 	}
@@ -132,7 +133,7 @@ func runPush(dir string, folder *string, orgHandle string) error {
 
 // whereTo is the video main's push goes to. On a first push by someone in an organization, it also
 // returns the line that says whose the new video is, to print once it's pushed.
-func whereTo(l login, videoID, handle string) (pushTo, string, error) {
+func whereTo(dir string, l login, videoID, handle string) (pushTo, string, error) {
 	if videoID != "" && handle != "" {
 		return pushTo{}, "", fmt.Errorf("nothing pushed: this video is on v2.video already, and --org is only for a video's first push. `v2 move %s` moves it to that organization", handle)
 	}
@@ -143,10 +144,20 @@ func whereTo(l login, videoID, handle string) (pushTo, string, error) {
 	if err != nil {
 		return pushTo{}, "", err
 	}
-	if handle != "" {
+	begun := gitx.Config(dir, "v2.org")
+	if handle = cmp.Or(handle, begun); handle != "" {
 		o, err := who.named(handle)
+		if err != nil && handle == begun {
+			if _, err := gitx.Run(dir, "config", "--unset", "v2.org"); err != nil {
+				return pushTo{}, "", err
+			}
+			return pushTo{}, "", fmt.Errorf("nothing pushed: an earlier push of this video to %s didn't finish, and %w. Run `v2 push` again to put it in your own account", begun, err)
+		}
 		if err != nil {
 			return pushTo{}, "", fmt.Errorf("nothing pushed: %w", err)
+		}
+		if _, err := gitx.Run(dir, "config", "v2.org", o.Handle); err != nil {
+			return pushTo{}, "", err
 		}
 		return pushTo{org: o.Handle}, fmt.Sprintf("this video belongs to %s: everyone in it can watch it and push branches of it\n", o.Name), nil
 	}
@@ -222,8 +233,16 @@ func (b pushBuild) addBranch(l login, videoID string, fork int, payload []pushVe
 // rememberPush keeps the video's id, and that branch is on it, in .git/config: never part of a
 // version, so restoring one can't lose it.
 func rememberPush(dir, videoID, branch string) error {
-	if _, err := gitx.Run(dir, "config", "v2.video", videoID); err != nil || branch == "main" {
+	if _, err := gitx.Run(dir, "config", "v2.video", videoID); err != nil {
 		return err
+	}
+	if gitx.Config(dir, "v2.org") != "" {
+		if _, err := gitx.Run(dir, "config", "--unset", "v2.org"); err != nil {
+			return err
+		}
+	}
+	if branch == "main" {
+		return nil
 	}
 	_, err := gitx.Run(dir, "config", "branch."+branch+".v2video", "true")
 	return err

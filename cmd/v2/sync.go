@@ -50,6 +50,10 @@ func refuseBehind(dir, done, again string, finishesSync bool) (siteHead, error) 
 	if err != nil || !ok { // offline, a site without cli:head, or a branch not on v2.video yet
 		return siteHead{}, nil
 	}
+	if branch == "main" && head.Role == "collaborator" {
+		noteRole(dir, head.Role)
+		return head, refuseMain(dir, done)
+	}
 	// A sync under way on a closed branch is saved there, and the next sync moves it to main.
 	if head.MergedAs > 0 && (!finishesSync || !merging(dir)) {
 		return head, fmt.Errorf("nothing %s: %s was merged into main as V%d, so it's closed. Run `v2 sync` to move this folder to main with your work, then make a new branch for it: `v2 branch <name>`", done, branch, int(head.MergedAs))
@@ -191,11 +195,7 @@ func siteMain(c *cloner) ([]siteVersion, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.Role == "owner" || p.Role == "collaborator" {
-		if _, err := gitx.Run(c.dir, "config", "v2.role", p.Role); err != nil {
-			return nil, err
-		}
-	}
+	noteRole(c.dir, p.Role)
 	if err := recordMerged(c.dir, p.Branches); err != nil {
 		return nil, err
 	}
@@ -263,7 +263,9 @@ func syncMain(dir string, c *cloner) error {
 		return err
 	}
 	if len(newer) == 0 {
-		if here > shared {
+		if here > shared && gitx.Config(dir, "v2.role") == "collaborator" {
+			fmt.Printf("already up to date: V%d is the newest version on v2.video. This folder's newer versions can't go to main: %s\n", shared, ownersMain)
+		} else if here > shared {
 			fmt.Printf("already up to date: V%d is the newest version on v2.video, and this folder's newer versions aren't pushed yet; `v2 push` sends them\n", shared)
 		} else {
 			fmt.Printf("already up to date: v%d is the newest version on v2.video\n", here)
@@ -276,7 +278,7 @@ func syncMain(dir string, c *cloner) error {
 	}
 	tip := newer[len(newer)-1]
 	// A collaborator can't save on main, so they could never finish the combine this would start.
-	if len(dirty) > 0 {
+	if len(dirty) > 0 || here > shared {
 		if err := refuseMain(dir, "changed"); err != nil {
 			return err
 		}
@@ -424,6 +426,9 @@ func bringMain(dir string, c *cloner, upTo int) error {
 		return err
 	}
 	shared := sharedWith(dir, "refs/tags/", site, here)
+	if here > shared && gitx.Config(dir, "v2.role") == "collaborator" {
+		return fmt.Errorf("nothing changed: main has versions saved in this folder after V%d, and only the video's owner pushes main. Run `v2 switch main` and `v2 branch <name>` to move them to a branch of their own, save and push it, then switch back and sync again", shared)
+	}
 	if here > shared {
 		return fmt.Errorf("nothing changed: main has versions saved in this folder after V%d that aren't on v2.video. Run `v2 switch main` and `v2 sync`, push them, then switch back and sync again", shared)
 	}
