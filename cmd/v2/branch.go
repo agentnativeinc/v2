@@ -222,6 +222,9 @@ func runBranch(dir string, args []string) error {
 		return errors.New("nothing made: a branch starts from one of main's versions, and main has none yet; `v2 save` one first")
 	}
 	if from == 0 || from == here {
+		if moved, err := branchUnsent(dir, name, here); moved || err != nil {
+			return err
+		}
 		// Unsaved changes stay in the folder and come along.
 		if _, err := gitx.Run(dir, "switch", "-q", "-c", name); err != nil {
 			return err
@@ -259,24 +262,75 @@ func branchFrom(dir, name string, from int, again string) error {
 	if err != nil {
 		return err
 	}
-	if err := madeBranch(dir, name, from, max(here, mainOnSite(dir))); err != nil {
+	if err := madeBranch(dir, name, from, max(here, int(mainOnSite(dir).N))); err != nil {
 		return err
 	}
 	return endMove(dir)
 }
 
-// mainOnSite is main's newest version on v2.video, or 0 when this folder isn't on it, nobody is signed
-// in, or the site doesn't answer within headWait.
-func mainOnSite(dir string) int {
+// unsentRefs holds main's versions branchUnsent moved to a branch's files, under the branch's name.
+const unsentRefs = "refs/v2/unsent/"
+
+// branchUnsent makes branch name for someone who can't push main and has versions on it v2.video
+// doesn't, saved while they still could. The branch starts from the newest version both have, with that
+// work unsaved in the files, since the site takes no branch from a version it lacks, and main here goes
+// back to the site's. It returns false when there are no such versions.
+func branchUnsent(dir, name string, here int) (bool, error) {
+	head := mainOnSite(dir)
+	if head.Role != "collaborator" || sameCommit(dir, "refs/tags/", here, head.Commit) {
+		return false, nil
+	}
+	l, err := readLogin()
+	if err != nil {
+		return false, err
+	}
+	site, err := siteMain(newCloner(l, gitx.Config(dir, "v2.video"), dir))
+	if err != nil {
+		return false, err
+	}
+	shared := sharedWith(dir, "refs/tags/", site, here)
+	if shared == 0 || shared == here {
+		return false, nil
+	}
+	start := "refs/tags/" + tagOf(shared)
+	if err := noteCarry(dir, "refs/tags/", start); err != nil {
+		return false, err
+	}
+	steps := [][]string{
+		{"update-ref", "refs/heads/" + name, start + "^{commit}"},
+		{"symbolic-ref", "HEAD", "refs/heads/" + name},
+		{"reset", "-q", start},
+		{"update-ref", "refs/heads/main", start + "^{commit}"},
+	}
+	for n := shared + 1; n <= here; n++ {
+		if tag := "refs/tags/" + tagOf(n); hasRef(dir, tag) {
+			steps = append(steps, []string{"update-ref", unsentRefs + name + "/" + tagOf(n), tag}, []string{"update-ref", "-d", tag})
+		}
+	}
+	for _, args := range steps {
+		if _, err := gitx.Run(dir, args...); err != nil {
+			return false, err
+		}
+	}
+	if err := madeBranch(dir, name, shared, max(shared, int(head.N))); err != nil {
+		return false, err
+	}
+	fmt.Printf("what this folder saved on main after V%d was never pushed, and only the video's owner pushes main. That work is in the files now, unsaved: `v2 save` it on %s, then `v2 push`\n", shared, name)
+	return true, nil
+}
+
+// mainOnSite is main's newest version on v2.video, or none when this folder isn't on it, nobody is
+// signed in, or the site doesn't answer within headWait.
+func mainOnSite(dir string) siteHead {
 	videoID := gitx.Config(dir, "v2.video")
 	l, err := readLogin()
 	if videoID == "" || err != nil {
-		return 0
+		return siteHead{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), headWait)
 	defer cancel()
 	head, _, _ := askHead(ctx, l, videoID, "main")
-	return int(head.N)
+	return head
 }
 
 // startVersion is main's version `v2 branch <name> vN` names, 0 when it names none. A name that is

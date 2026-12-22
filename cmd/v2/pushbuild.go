@@ -80,6 +80,7 @@ type siteHead struct {
 	Commit   string
 	By       string
 	MergedAs whole
+	Role     string // the person's, with main's only
 }
 
 // askHead is cli:head's answer for branch, or for main when branch is "main". ok is false when the site

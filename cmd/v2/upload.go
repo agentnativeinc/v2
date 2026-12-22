@@ -44,37 +44,39 @@ func (d *uploads) save() error {
 	return writeJSON(d.path, d)
 }
 
-// uploader sends blobs, counting the bytes sent in sent and its unfinished uploads in done. With
-// ownerFiles they become files of that video's owner.
+// uploader sends blobs of the video to, counting the bytes sent in sent and its unfinished uploads in done.
 type uploader struct {
-	l          login
-	blobs      map[string]blobSource
-	sent       *store.Progress
-	done       *uploads
-	ownerFiles string
+	l     login
+	blobs map[string]blobSource
+	sent  *store.Progress
+	done  *uploads
+	to    pushTo
 }
 
-// fileArgs is a storage call's arguments. ownerFiles names the video whose owner the files are counted
-// against, when that isn't the signed-in person.
-func fileArgs(l login, ownerFiles string, args map[string]any) map[string]any {
-	if ownerFiles != "" {
-		args["videoId"] = ownerFiles
+// pushTo is the video a push goes to. An empty videoID is a new video, an empty branch is main, and an
+// empty org on a new video is the person's own account.
+type pushTo struct{ videoID, branch, org string }
+
+func fileArgs(l login, to pushTo, args map[string]any) map[string]any {
+	switch {
+	case to.videoID != "":
+		args["videoId"] = to.videoID
+	case to.org != "":
+		args["org"] = to.org
 	}
 	return l.authed(args)
 }
 
-// uploadMissing sends the blobs the site lacks, once the account has room for them. Files counted
-// against another person's account are left to the site to check.
-func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir, ownerFiles string) error {
+func sizeOf(hashes []string, blobs map[string]blobSource) int64 {
 	var total int64
-	for _, h := range missing {
+	for _, h := range hashes {
 		total += blobs[h].size
 	}
-	if ownerFiles == "" {
-		if err := checkRoom(l, total); err != nil {
-			return err
-		}
-	}
+	return total
+}
+
+func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDir string, to pushTo) error {
+	total := sizeOf(missing, blobs)
 	if len(missing) > 0 {
 		fmt.Printf("uploading %d file(s), %.1f MB\n", len(missing), float64(total)/1e6)
 	}
@@ -82,7 +84,7 @@ func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDi
 	if err != nil {
 		return err
 	}
-	u := uploader{l: l, blobs: blobs, sent: &store.Progress{Total: total}, done: done, ownerFiles: ownerFiles}
+	u := uploader{l: l, blobs: blobs, sent: &store.Progress{Total: total}, done: done, to: to}
 	if err := u.small(missing); err != nil {
 		return err
 	}
@@ -97,21 +99,50 @@ func uploadMissing(l login, missing []string, blobs map[string]blobSource, gitDi
 	return nil
 }
 
-// checkRoom refuses a push the account has no room for before anything goes up, in the site's words.
-// A site too old to send the numbers is left to refuse it itself.
-func checkRoom(l login, total int64) error {
+func gb(bytes float64) string { return fmt.Sprintf("%.1f GB", bytes/(1<<30)) }
+
+// checkRoom refuses a push the account that pays has no room for before anything goes up, in the
+// site's words. Without that account's numbers, the site is left to refuse it itself.
+func checkRoom(l login, total int64, to pushTo) error {
 	if total == 0 {
 		return nil
 	}
-	var who whoami
-	if err := l.call("query", "cli:whoami", l.authed(map[string]any{}), &who); err != nil {
+	pays, err := payer(l, to)
+	if err != nil {
 		return err
 	}
-	if who.StoredBytes == nil || who.LimitBytes == nil || float64(total) <= *who.LimitBytes-*who.StoredBytes {
+	if pays.StoredBytes == nil || pays.LimitBytes == nil || float64(total) <= *pays.LimitBytes-*pays.StoredBytes {
 		return nil
 	}
-	gb := func(n float64) string { return fmt.Sprintf("%.1f GB", n/(1<<30)) }
-	return fmt.Errorf("This account's limit is %s and it holds %s, so this push's %s doesn't fit. Nothing was uploaded", gb(*who.LimitBytes), gb(*who.StoredBytes), gb(float64(total)))
+	return fmt.Errorf("%s's limit is %s and it holds %s, so this push's %s doesn't fit. Nothing was uploaded", pays.Name, gb(*pays.LimitBytes), gb(*pays.StoredBytes), gb(float64(total)))
+}
+
+// payer is the account a push's files count against. It has no numbers for a branch of a person's
+// video, whose room only the site knows.
+func payer(l login, to pushTo) (account, error) {
+	who, err := askWho(l)
+	if err != nil {
+		return account{}, err
+	}
+	owner := to.org
+	// Asked at each push, not remembered: the video can be moved on the site.
+	if to.videoID != "" && len(who.Orgs) > 0 {
+		p, err := askVideo(l, to.videoID)
+		if err != nil {
+			return account{}, err
+		}
+		owner = p.Owner
+	}
+	for _, o := range who.Orgs {
+		if o.Handle == owner {
+			return o.account, nil
+		}
+	}
+	if to.branch != "" {
+		return account{}, nil
+	}
+	who.Name = "This account"
+	return who.account, nil
 }
 
 // small sends the in-memory blobs (code, bundles) together: each takes several round trips, so
@@ -130,7 +161,7 @@ func (u uploader) small(missing []string) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			one := uploader{l: u.l, blobs: u.blobs, sent: &store.Progress{}, done: &uploads{Files: map[string]*partUpload{}}, ownerFiles: u.ownerFiles}
+			one := uploader{l: u.l, blobs: u.blobs, sent: &store.Progress{}, done: &uploads{Files: map[string]*partUpload{}}, to: u.to}
 			err := one.blob(h)
 			mu.Lock()
 			defer mu.Unlock()
@@ -169,7 +200,7 @@ func (u uploader) blob(sum string) error {
 	up := u.done.Files[sum]
 	if up == nil {
 		up = &partUpload{ETags: []string{}}
-		if err := u.l.call("action", "cli:r2Start", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up); err != nil {
+		if err := u.l.call("action", "cli:r2Start", fileArgs(u.l, u.to, map[string]any{"sha256": sum, "size": src.size, "contentType": ctype}), up); err != nil {
 			return err
 		}
 		u.done.Files[sum] = up
@@ -196,7 +227,7 @@ func (u uploader) blob(sum string) error {
 			return err
 		}
 	}
-	err := u.l.call("action", "cli:r2Complete", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "size": src.size, "uploadId": up.UploadID, "etags": up.ETags}), nil)
+	err := u.l.call("action", "cli:r2Complete", fileArgs(u.l, u.to, map[string]any{"sha256": sum, "size": src.size, "uploadId": up.UploadID, "etags": up.ETags}), nil)
 	if !errors.Is(err, errUnreachable) {
 		err = errors.Join(err, forget()) // a refused upload can't be reused either; the next push starts this file over
 	}
@@ -208,7 +239,7 @@ func (u uploader) part(sum, uploadID string, number int, part *io.SectionReader)
 	var lastErr error
 	for try := 1; try <= tries; try++ {
 		var signed struct{ URLs []string }
-		if err := u.l.call("action", "cli:r2Parts", fileArgs(u.l, u.ownerFiles, map[string]any{"sha256": sum, "uploadId": uploadID, "parts": []int{number}}), &signed); err != nil {
+		if err := u.l.call("action", "cli:r2Parts", fileArgs(u.l, u.to, map[string]any{"sha256": sum, "uploadId": uploadID, "parts": []int{number}}), &signed); err != nil {
 			return "", err
 		}
 		if len(signed.URLs) != 1 {

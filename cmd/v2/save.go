@@ -219,12 +219,24 @@ func unversioned(dir string) bool {
 
 // refuseMain refuses, in a collaborator's folder on main, a command that would add to main or leave
 // work there only a save on main could keep: only the video's owner adds to main, by merging branches.
-// done finishes its message ("saved").
+// done finishes its message ("saved"). The site is asked first, since an organization's owner can change
+// the person's role, and a move the video's owner, long after the clone.
 func refuseMain(dir, done string) error {
-	if currentBranch(dir) == "main" && gitx.Config(dir, "v2.role") == "collaborator" {
-		return fmt.Errorf("nothing %s: %s; `v2 propose` on it asks the owner to merge it", done, ownersMain)
+	if currentBranch(dir) != "main" || gitx.Config(dir, "v2.role") != "collaborator" {
+		return nil
 	}
-	return nil
+	if noteRole(dir, mainOnSite(dir).Role); gitx.Config(dir, "v2.role") != "collaborator" {
+		return nil
+	}
+	return fmt.Errorf("nothing %s: %s; `v2 propose` on it asks the owner to merge it", done, ownersMain)
+}
+
+// noteRole keeps the person's role on the video as the site gave it. One that can't push at all, or an
+// older site's silence, changes nothing.
+func noteRole(dir, role string) {
+	if role == "owner" || role == "collaborator" {
+		_, _ = gitx.Run(dir, "config", "v2.role", role)
+	}
 }
 
 // ownersMain is the rule refuseMain keeps, and what a collaborator does instead.

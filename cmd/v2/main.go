@@ -108,6 +108,8 @@ Needs git and ffmpeg. ` + platform.InstallHint("ffmpeg") + `.`,
 			RunE:  func(_ *cobra.Command, args []string) error { return runReview(".", args) },
 		},
 		foldersCmd(),
+		orgsCmd(),
+		moveCmd(),
 		&cobra.Command{
 			Use:   "restore <vN>",
 			Short: "Bring the folder back to version N of the branch it is on exactly (saved as a new version)",
@@ -217,17 +219,22 @@ func peopleCmd() *cobra.Command {
 	}
 	var client bool
 	add := &cobra.Command{
-		Use:   "add <email>...",
-		Short: "Add these emails to this project: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
+		Use:   "add <username or email>...",
+		Short: "Add people to this project by v2.video username or email: collaborators watch, comment and push branches of it; clients (--client) only watch and comment",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleAdd(".", args, client) },
 	}
 	add.Flags().BoolVar(&client, "client", false, "add them as clients: people outside the team who watch and give feedback on versions sent for review")
 	c.AddCommand(add, &cobra.Command{
-		Use:   "remove <email>...",
-		Short: "Stop these emails from opening this project",
+		Use:   "remove <username or email>...",
+		Short: "Stop people from opening this project, named as `v2 people` lists them",
 		Args:  cobra.MinimumNArgs(1),
 		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleRemove(".", args) },
+	}, &cobra.Command{
+		Use:   "find <username>",
+		Short: "Show whose v2.video username this is, before adding them",
+		Args:  cobra.ExactArgs(1),
+		RunE:  func(_ *cobra.Command, args []string) error { return runPeopleFind(args[0]) },
 	})
 	return c
 }
@@ -245,7 +252,7 @@ func importCmd() *cobra.Command {
 }
 
 func pushCmd() *cobra.Command {
-	var folder string
+	var folder, org string
 	c := &cobra.Command{
 		Use:   "push",
 		Short: "Upload every saved version to v2.video (private) and print its link",
@@ -258,13 +265,22 @@ func pushCmd() *cobra.Command {
 				}
 				to = &folder
 			}
+			if cmd.Flags().Changed("org") {
+				if strings.TrimSpace(org) == "" {
+					return errors.New("give the organization's handle; `v2 orgs` lists yours")
+				}
+				if to != nil {
+					return errors.New("--org and --folder don't go together: folders sort your own videos, not an organization's")
+				}
+			}
 			if err := media.Need(); err != nil {
 				return err
 			}
-			return runPush(".", to)
+			return runPush(".", to, org)
 		},
 	}
 	c.Flags().StringVar(&folder, "folder", "", "then put the video in your folder on v2.video with this name, making it if needed")
+	c.Flags().StringVar(&org, "org", "", "on the first push, make the video this organization's, by its `handle` (`v2 orgs` lists yours)")
 	return c
 }
 

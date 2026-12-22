@@ -65,6 +65,7 @@ type fakeSite struct {
 	limit        float64                     // when set, cli:whoami says the account holds 0 bytes of this many
 	stray        string                      // cli:blobUrls also returns this hash, which wasn't asked for, with stored["stray"] as its bytes
 	dropComplete string                      // cut the connection on this sha256's next cli:r2Complete, like Wi-Fi dropping at the end of an upload
+	partsDown    bool                        // storage fails every part of an upload
 	pollFaults   []string                    // how the next cli:whoami calls fail while login waits: "drop" the connection, "cut" the reply short, "502" from a gateway, or "503" from an overloaded server
 	pollError    string                      // cli:whoami fails with this message
 	revoked      bool                        // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
@@ -90,7 +91,13 @@ type fakeSite struct {
 	collaborators map[string]bool
 	branches      []*fakeBranch
 	branchPushes  []map[string]any // pushes of a branch; pushes holds main's
-	merges        []map[string]any // main's versions merged from branches: {mainN, commit, version, branch}
+	// The one organization, Acme Studio (acme-studio). An orgLimit of 0 is plenty of room.
+	orgRoles map[string]string
+	orgLimit float64
+	orgVideo bool
+	maker    string
+	copying  bool             // cli:move answers that the video's files are still being copied
+	merges   []map[string]any // main's versions merged from branches: {mainN, commit, version, branch}
 }
 
 // fakeBranch is a branch of the video on the fake site: its versions as pushed, who pushed each, and
@@ -115,7 +122,7 @@ func startSite(t *testing.T) *fakeSite {
 		uploads: map[string][]byte{}, types: map[string]string{}, blobs: map[string]bool{},
 		parts: map[string]map[int][]byte{}, starts: map[string]int{}, etagsOf: map[string][]string{},
 		stored: map[string][]byte{}, completed: map[string]bool{}, downloads: map[string]int{}, visibility: map[string]string{}, people: map[string]string{}, filed: map[string]string{},
-		argsOf: map[string][]map[string]any{}, byToken: map[string]string{}, as: "Alice", collaborators: map[string]bool{},
+		argsOf: map[string][]map[string]any{}, byToken: map[string]string{}, orgRoles: map[string]string{}, as: "Alice", collaborators: map[string]bool{},
 	}
 	site.srv = httptest.NewServer(site)
 	t.Cleanup(site.srv.Close)
@@ -216,6 +223,10 @@ func (f *fakeSite) serve(b []byte) string {
 func (f *fakeSite) putPart(w http.ResponseWriter, r *http.Request, rest string, body []byte) {
 	id, n, _ := strings.Cut(rest, "/")
 	number, _ := strconv.Atoi(n)
+	if f.partsDown {
+		http.Error(w, "InternalError", http.StatusInternalServerError)
+		return
+	}
 	if f.parts[id] == nil {
 		http.Error(w, "NoSuchUpload", http.StatusNotFound)
 		return
@@ -323,7 +334,9 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			reply(w, f.branchHead(name))
 			return
 		}
-		reply(w, f.head())
+		head := f.head()
+		head["role"] = f.role(f.who(args))
+		reply(w, head)
 	case "cli:branches", "cli:branch", "cli:propose", "cli:merge":
 		f.branchCall(w, fn, f.who(args), args)
 	case "cli:clone":
@@ -343,13 +356,21 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 			before = "private"
 		}
 		f.visibility[id] = want
-		reply(w, map[string]any{"changed": before != want, "url": "/v/demo"})
+		var org any
+		if f.orgVideo {
+			org = "Acme Studio"
+		}
+		reply(w, map[string]any{"changed": before != want, "url": "/v/demo", "org": org})
+	case "cli:findPerson":
+		reply(w, f.findPerson(args["username"].(string)))
 	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
 		f.peopleCall(w, fn, args)
 	case "cli:folders":
 		f.listFolders(w, args)
 	case "cli:moveToFolder":
 		f.moveToFolder(w, args)
+	case "cli:move":
+		f.move(w, f.who(args), args)
 	case "cli:logout":
 		f.loggedOut = true
 		reply(w, nil)
@@ -394,7 +415,7 @@ func (f *fakeSite) whoami(w http.ResponseWriter, name string) {
 		reply(w, nil)
 		return
 	}
-	who := map[string]any{"name": name, "email": strings.ToLower(name[:1]) + "@example.com"}
+	who := map[string]any{"name": name, "email": strings.ToLower(name[:1]) + "@example.com", "orgs": f.orgsOf(name)}
 	if f.limit > 0 {
 		who["storedBytes"], who["limitBytes"] = 0.0, f.limit
 	}
@@ -448,7 +469,37 @@ func (f *fakeSite) blobURLs(w http.ResponseWriter, args map[string]any) {
 	reply(w, found)
 }
 
+func (f *fakeSite) orgsOf(name string) []map[string]any {
+	if f.orgRoles[name] == "" {
+		return []map[string]any{}
+	}
+	limit := f.orgLimit
+	if limit == 0 {
+		limit = 100 << 30
+	}
+	return []map[string]any{{"name": "Acme Studio", "handle": "acme-studio", "role": f.orgRoles[name], "storedBytes": 0.0, "limitBytes": limit}}
+}
+
+func (f *fakeSite) move(w http.ResponseWriter, who string, args map[string]any) {
+	if f.role(who) != "owner" || f.orgVideo && f.orgRoles[who] != "owner" {
+		refuse(w, "You can't move this video.")
+		return
+	}
+	if !f.copying {
+		f.orgVideo, f.maker = args["org"] == "acme-studio", who
+	}
+	url := "/alice/demo"
+	if f.orgVideo {
+		url = "/acme-studio/demo"
+	}
+	reply(w, map[string]any{"moved": !f.copying, "url": url})
+}
+
 func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) {
+	if f.orgVideo && args["videoId"] != nil && f.role(who) != "owner" {
+		refuse(w, "Only an owner of the organization, or the member who made this video, can push to its main versions.")
+		return
+	}
 	if f.collaborators[who] {
 		refuse(w, "That project doesn't exist or you can't push to it.")
 		return
@@ -459,7 +510,11 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 		return
 	}
 	if f.taken && args["videoId"] == nil {
-		refuse(w, fmt.Sprintf("You already have a project called %q: /alice/demo\nNothing was pushed.", args["title"]))
+		whose := "You already have"
+		if args["org"] != nil {
+			whose = "Acme Studio already has"
+		}
+		refuse(w, fmt.Sprintf("%s a project called %q: /alice/demo\nNothing was pushed.", whose, args["title"]))
 		return
 	}
 	for _, ver := range args["versions"].([]any) {
@@ -476,6 +531,9 @@ func (f *fakeSite) push(w http.ResponseWriter, who string, args map[string]any) 
 	}
 	pushed := f.newOnMain(args["versions"].([]any))
 	f.pushes = append(f.pushes, args)
+	if args["org"] != nil {
+		f.orgVideo, f.maker = true, who
+	}
 	reply(w, map[string]any{"videoId": "vid1", "url": "/v/demo", "pushed": pushed})
 }
 
@@ -621,8 +679,12 @@ func (f *fakeSite) who(args map[string]any) string {
 // role is who's role on the video: its owner, Alice, unless the test's project isn't hers.
 func (f *fakeSite) role(who string) string {
 	switch {
-	case f.collaborators[who]:
+	case f.orgVideo && (f.orgRoles[who] == "owner" || f.orgRoles[who] != "" && f.maker == who):
+		return "owner"
+	case f.collaborators[who] || f.orgVideo && f.orgRoles[who] != "":
 		return "collaborator"
+	case f.orgVideo:
+		return ""
 	case who == "Alice" && (f.project == nil || f.project["mine"] == true || f.owner):
 		return "owner"
 	}
@@ -650,6 +712,16 @@ func (f *fakeSite) clone(w http.ResponseWriter, who string, args map[string]any)
 	if role != "" {
 		view["role"] = role
 		view["mine"] = role == "owner"
+	}
+	if f.orgVideo {
+		view["owner"] = "acme-studio"
+		view["mine"] = f.maker == who
+		if role == "owner" && f.maker != who && args["orgs"] != true {
+			view["role"] = "collaborator"
+		}
+		if f.orgRoles[who] != "" && args["orgs"] == true {
+			view["org"] = map[string]any{"name": "Acme Studio", "role": f.orgRoles[who]}
+		}
 	}
 	if args["branches"] == true && role != "" {
 		view["branches"] = f.summaries()
@@ -960,19 +1032,39 @@ func (f *fakeSite) download(w http.ResponseWriter, blob string, first bool, cut 
 	_, _ = w.Write(cut(data))
 }
 
+// findPerson knows one person, @maya, and one organization, @acme.
+func (f *fakeSite) findPerson(username string) any {
+	switch strings.ToLower(strings.TrimPrefix(username, "@")) {
+	case "maya":
+		return map[string]any{"kind": "person", "who": "u/maya-id", "name": "Maya Lindqvist", "username": "maya", "me": false}
+	case "acme":
+		return map[string]any{"kind": "org", "name": "Acme Studio", "username": "acme"}
+	}
+	return nil
+}
+
+// shownAs is how the site names someone in its answers: by username when that's how they were added.
+func shownAs(who string) string {
+	if who == "u/maya-id" || who == "maya" {
+		return "@maya"
+	}
+	return who
+}
+
 // peopleCall answers the calls behind v2 people and v2 review, like the site: emails lowercased, one role each.
 func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]any) {
 	emails := []string{}
 	if list, ok := args["emails"].([]any); ok {
 		for _, e := range list {
-			emails = append(emails, strings.ToLower(strings.TrimSpace(e.(string))))
+			emails = append(emails, shownAs(strings.ToLower(strings.TrimSpace(e.(string)))))
 		}
 	}
 	switch fn {
 	case "cli:people":
 		people := make([]map[string]string, 0, len(f.people))
+		names := map[string]string{"@maya": "Maya Lindqvist"}
 		for email, role := range f.people {
-			people = append(people, map[string]string{"email": email, "role": role})
+			people = append(people, map[string]string{"email": email, "role": role, "name": names[email]})
 		}
 		reviewed := make([]json.Number, len(f.reviewed))
 		for i, n := range f.reviewed {
@@ -1002,7 +1094,11 @@ func (f *fakeSite) peopleCall(w http.ResponseWriter, fn string, args map[string]
 		for _, e := range emails {
 			_, had := f.people[e]
 			delete(f.people, e)
-			results = append(results, map[string]any{"email": e, "removed": had, "public": v == "public" || v == "unlisted"})
+			var org any
+			if name, _, _ := strings.Cut(e, "@"); f.orgVideo && f.orgRoles[strings.ToUpper(name[:1])+name[1:]] != "" {
+				org = "Acme Studio"
+			}
+			results = append(results, map[string]any{"email": e, "removed": had, "public": v == "public" || v == "unlisted", "org": org})
 		}
 		reply(w, results)
 	case "cli:sendForReview":
