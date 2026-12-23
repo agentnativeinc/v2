@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -370,7 +372,7 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	proj, outside := t.TempDir(), t.TempDir()
 	newProject(t, proj)
 	save(t, proj, "-m", "first", "--change", "start")
-	links := []string{".v2/clock", ".v2/hashcache", ".v2/hashcache.tmp", ".v2/assets.json.tmp", ".gitignore", "AGENTS.md", "CLAUDE.md"}
+	links := []string{".v2/clock", ".v2/hashcache", ".v2/hashcache.tmp", ".v2/assets.json.tmp", ".v2/.lock", ".gitignore", "AGENTS.md", "CLAUDE.md"}
 	plant := func(links ...string) {
 		for _, l := range links {
 			target := filepath.Join(outside, filepath.Base(l))
@@ -395,16 +397,223 @@ func TestPlantedLinksStayInside(t *testing.T) {
 	// A link where a saved file belongs couldn't be cloned back, so save refuses it and writes through nothing.
 	refused(t, proj, []string{"save", "-m", "second", "--prompt", "p", "--change", "notes"}, "the symlink AGENTS.md points outside the project")
 	untouched("refused save")
-	// Nothing inside .v2 is git's, so those four are left where they are and the save goes through.
-	for _, l := range links[4:] {
+	// Nothing inside .v2 is git's, so those five are left where they are and the save goes through.
+	for _, l := range links[5:] {
 		must(t, os.Remove(filepath.Join(proj, l)))
 	}
 	mustRun(t, proj, nil, "init")
-	plant(links[:4]...)
+	plant(links[:5]...)
 	save(t, proj, "-m", "second", "--change", "notes")
 	untouched("save")
 	// A link in place of a tracked file is unsaved work that restore refuses to lose, so plant only in .v2.
-	plant(links[:4]...)
+	plant(links[:5]...)
 	restore(t, proj, "v1")
 	untouched("restore")
+}
+
+func TestConcurrentSavesSerialize(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+
+	put(t, proj, "src/a.txt", "from A\n")
+	put(t, proj, "src/b.txt", "from B\n")
+
+	type res struct {
+		out  string
+		code int
+	}
+	results := make([]res, 2)
+	var wg sync.WaitGroup
+	for i, name := range []string{"A", "B"} {
+		wg.Add(1)
+		go func(idx int, who string) {
+			defer wg.Done()
+			out, code := v2(t, proj, nil, "save", "-m", "save "+who, "--prompt", "prompt "+who, "--change", "change "+who)
+			results[idx] = res{out: out, code: code}
+		}(i, name)
+	}
+	wg.Wait()
+
+	for i, r := range results {
+		if r.code != 0 {
+			t.Fatalf("concurrent save %d exited %d:\n%s", i, r.code, r.out)
+		}
+	}
+	if exists(filepath.Join(proj, ".git", "index.lock")) {
+		t.Fatal("stale .git/index.lock left behind")
+	}
+	git(t, proj, "fsck", "--full")
+	if out := mustRun(t, proj, nil, "log"); !strings.Contains(out, "v2") {
+		t.Fatalf("expected v2 in log:\n%s", out)
+	}
+}
+
+func TestRestoreIgnoresLockInPre012Repo(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	put(t, proj, "src/a.txt", "v2\n")
+	save(t, proj, "-m", "v2", "--change", "update")
+
+	// Pre-v0.12 repos listed individual files inside .v2 instead of .v2/* and had no /.v2/.lock exclude.
+	oldGitignore := "# stored by v2, not git (written by v2 save, don't edit)\n.v2/objects/\n.v2/hashcache\n.v2/hashcache.tmp\n.v2/clock\n._*\n/assets/\n/out/\n# end v2\n"
+	put(t, proj, ".gitignore", oldGitignore)
+	git(t, proj, "add", ".gitignore")
+	git(t, proj, "commit", "--amend", "--no-edit")
+	git(t, proj, "tag", "-f", "v2")
+	must(t, os.Remove(filepath.Join(proj, ".v2", ".lock")))
+	put(t, proj, ".git/info/exclude", "")
+
+	if status := git(t, proj, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("expected clean pre-v0.12 repo before restore:\n%s", status)
+	}
+	restore(t, proj, "v1")
+	if got := read(t, filepath.Join(proj, "src", "a.txt")); got != "v1\n" {
+		t.Fatalf("src/a.txt after restore: %q", got)
+	}
+	if status := git(t, proj, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("status dirty after restore:\n%s", status)
+	}
+	if old := os.Getenv("V2_OLD_BIN"); old != "" {
+		oldProj := t.TempDir()
+		if out, code := runBin(t, old, oldProj, nil, "init"); code != 0 {
+			t.Fatalf("old init failed (%d):\n%s", code, out)
+		}
+		put(t, oldProj, "src/a.txt", "old-v1\n")
+		if out, code := runBin(t, old, oldProj, nil, "save", "-m", "v1", "--prompt", "p1", "--change", "start"); code != 0 {
+			t.Fatalf("old save v1 failed (%d):\n%s", code, out)
+		}
+		put(t, oldProj, "src/a.txt", "old-v2\n")
+		if out, code := runBin(t, old, oldProj, nil, "save", "-m", "v2", "--prompt", "p2", "--change", "update"); code != 0 {
+			t.Fatalf("old save v2 failed (%d):\n%s", code, out)
+		}
+		restore(t, oldProj, "v1")
+		if got := read(t, filepath.Join(oldProj, "src", "a.txt")); got != "old-v1\n" {
+			t.Fatalf("oldProj src/a.txt after restore: %q", got)
+		}
+	}
+}
+
+func TestReadOnlyLockFileWorks(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	must(t, os.Chmod(filepath.Join(proj, ".v2", ".lock"), 0o444))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(proj, ".v2", ".lock"), 0o644) })
+
+	put(t, proj, "src/a.txt", "v2\n")
+	save(t, proj, "-m", "v2", "--change", "update")
+	restore(t, proj, "v1")
+	mustRun(t, proj, nil, "init")
+}
+
+func TestConcurrentSaveAndMergeSerialize(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+
+	mustRun(t, proj, nil, "branch", "feat")
+	put(t, proj, "src/feat.txt", "from feat\n")
+	save(t, proj, "-m", "feat v1", "--change", "add feat")
+	mustRun(t, proj, nil, "switch", "main")
+	mustRun(t, proj, nil, "merge", "feat")
+
+	put(t, proj, "src/main.txt", "from main\n")
+	var saveOut, mergeOut string
+	var saveCode, mergeCode int
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		saveOut, saveCode = v2(t, proj, nil, "save", "-m", "main v2", "--prompt", "p", "--change", "main change")
+	}()
+	go func() {
+		defer wg.Done()
+		mergeOut, mergeCode = v2(t, proj, nil, "merge", "feat", "--yes")
+	}()
+	wg.Wait()
+
+	if saveCode != 0 {
+		t.Fatalf("concurrent save failed (%d):\n%s", saveCode, saveOut)
+	}
+	if mergeCode != 1 {
+		t.Fatalf("expected merge to refuse with unsaved/behind main, got exit %d:\n%s", mergeCode, mergeOut)
+	}
+	if exists(filepath.Join(proj, ".git", "v2-move")) {
+		t.Fatal("stale .git/v2-move left behind after concurrent save and merge")
+	}
+	if exists(filepath.Join(proj, ".git", "index.lock")) {
+		t.Fatal("stale .git/index.lock left behind after concurrent save and merge")
+	}
+	git(t, proj, "fsck", "--full")
+	put(t, proj, "src/after.txt", "recovered\n")
+	save(t, proj, "-m", "after", "--change", "still usable")
+
+	clean := t.TempDir()
+	newProject(t, clean)
+	put(t, clean, "src/a.txt", "v1\n")
+	save(t, clean, "-m", "v1", "--change", "start")
+	mustRun(t, clean, nil, "branch", "feat")
+	put(t, clean, "src/feat.txt", "from feat\n")
+	save(t, clean, "-m", "feat v1", "--change", "add feat")
+	mustRun(t, clean, nil, "switch", "main")
+	mustRun(t, clean, nil, "merge", "feat")
+
+	var mOut, sOut string
+	var mCode, sCode int
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		mOut, mCode = v2(t, clean, nil, "merge", "feat", "--yes")
+	}()
+	go func() {
+		defer wg.Done()
+		sOut, sCode = v2(t, clean, nil, "switch", "feat")
+	}()
+	wg.Wait()
+
+	if mCode != 0 && sCode != 0 {
+		t.Fatalf("both merge (%d) and switch (%d) failed:\nmerge: %s\nswitch: %s", mCode, sCode, mOut, sOut)
+	}
+	if exists(filepath.Join(clean, ".git", "v2-move")) || exists(filepath.Join(clean, ".git", "index.lock")) {
+		t.Fatal("stale lock or move marker left behind after concurrent merge and switch")
+	}
+	git(t, clean, "fsck", "--full")
+}
+
+func TestFailedInitAndLockEdgeCases(t *testing.T) {
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	out, code := v2(t, repo, []string{"PATH=" + t.TempDir()}, "init")
+	if code == 0 {
+		t.Fatalf("expected init without git on PATH to fail:\n%s", out)
+	}
+	if exists(filepath.Join(repo, ".v2")) {
+		t.Fatalf("failed init leaked .v2/ directory:\n%s", out)
+	}
+
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	if os.Geteuid() != 0 {
+		gitInfo := filepath.Join(proj, ".git", "info")
+		must(t, os.WriteFile(filepath.Join(gitInfo, "exclude"), nil, 0o644))
+		must(t, os.Chmod(gitInfo, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(gitInfo, 0o755) })
+		clip := filepath.Join(t.TempDir(), "clip.mp4")
+		writeRandom(t, clip, 64)
+		mustRun(t, proj, nil, "import", clip)
+		must(t, os.Chmod(gitInfo, 0o755))
+	}
+
+	lockPath := filepath.Join(proj, ".v2", ".lock")
+	must(t, os.Remove(lockPath))
+	must(t, syscall.Mkfifo(lockPath, 0o644))
+	refused(t, proj, []string{"save", "-m", "v2", "--prompt", "p", "--change", "c"}, "is not a regular file")
 }

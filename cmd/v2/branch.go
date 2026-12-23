@@ -84,15 +84,11 @@ func branchConfig(dir, name, key string) string {
 
 // startBranches readies the folder for a branch command: its first branch is named main, and the hook
 // that keeps an older v2 off a branch is in place.
-func startBranches(dir string) (string, error) {
-	dir, err := findProject(dir)
-	if err != nil {
-		return "", err
-	}
+func startBranches(dir string) error {
 	if err := ensureMain(dir); err != nil {
-		return "", err
+		return err
 	}
-	return dir, guardBranches(dir)
+	return guardBranches(dir)
 }
 
 // branchSummary is a branch on v2.video as cli:branches lists it. MergedAs is main's version it
@@ -171,8 +167,16 @@ func newestOn(dir, refs string) (int, error) {
 // runBranch lists the branches, or makes branch args[0] from main and moves the folder onto it: from
 // main's version args[1] when it's given, or else main's newest.
 func runBranch(dir string, args []string) error {
-	dir, err := startBranches(dir)
+	dir, err := findProject(dir)
 	if err != nil {
+		return err
+	}
+	unlock, err := lockGitProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := startBranches(dir); err != nil {
 		return err
 	}
 	if len(args) == 0 {
@@ -434,8 +438,16 @@ func onSite(b branchSummary) string {
 
 // runSwitch puts the folder in branch name's newest state, files and media, and moves onto it.
 func runSwitch(dir, name string) error {
-	dir, err := startBranches(dir)
+	dir, err := findProject(dir)
 	if err != nil {
+		return err
+	}
+	unlock, err := lockGitProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := startBranches(dir); err != nil {
 		return err
 	}
 	if err := refuseVersionName(name, "switched"); err != nil {
@@ -553,8 +565,16 @@ func switchToSite(dir, name string) error {
 // yes, it makes that version main's next one if the branch hasn't changed since, and the branch is
 // closed. A changed branch gets the review again.
 func runMerge(dir, name string, yes bool) error {
-	dir, err := startBranches(dir)
+	dir, err := findProject(dir)
 	if err != nil {
+		return err
+	}
+	unlock, err := lockGitProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := startBranches(dir); err != nil {
 		return err
 	}
 	if err := refuseVersionName(name, "merged"); err != nil {

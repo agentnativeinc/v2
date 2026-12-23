@@ -1,6 +1,6 @@
 ---
-name: v2
-description: Version control for video, like git for code. Use whenever the user asks to make, edit, trim, caption, score, or revise a video file to watch with Remotion, HyperFrames, ffmpeg, Python renders, or existing footage, in any folder, even without `.v2/`. Do not use for software tasks that only build apps, players, or servers that handle video. If you cannot open this file, run `v2 guide` and follow it.
+name: video-version-control
+description: Version control for video, like git for code. Use automatically without being asked whenever the user asks to make, edit, trim, caption, score, or revise a video file to watch with Remotion, HyperFrames, ffmpeg, Python renders, or existing footage, in any folder, even without `.v2/`. Do not use for software tasks that only build apps, players, or servers that handle video. If you cannot open this file, run `v2 guide` and follow it.
 ---
 
 # Version control for video with v2
@@ -15,10 +15,10 @@ v2 versions finished videos and their source edits, not general software project
 
 ## 2. Install `v2` if needed, then read `v2 guide`
 
-Check whether `v2` is installed with `command -v v2 || ls ~/.local/bin/v2`. Call it as `v2` whenever it is on PATH, or `~/.local/bin/v2` otherwise.
+Check whether `v2` is on PATH with `command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"`. If it prints `on-path`, always call bare `v2` (never its full path) so one `["v2"]` permission rule matches across sessions. If it prints a file path instead, call that resolved absolute path—never `~` or `$HOME`, which breaks prefix matching.
 
 - If `v2` is installed, run `v2 guide` and read all of it before any other `v2` command.
-- If `v2` is missing, tell the user in one line that you are installing `v2`, run `curl -fsSL https://v2.video/install.sh | sh`, and then run `v2 guide`.
+- If `v2` is missing, tell the user in one line that you are installing `v2` and run `curl -fsSL https://v2.video/install.sh | sh`. If a sandbox or network error blocks the install, rerun that exact command outside the sandbox through the host's own permission prompt (do not suggest a standing `prefix_rule` for the install command). After it installs, repeat the check above and run `v2 guide` using bare `v2` or that resolved path. If installing `v2` still fails (offline, non-interactive host, or user declined), still finish the video and end with the step 7 "Not saved in v2" line, listing `curl -fsSL https://v2.video/install.sh | sh` before `v2 init`.
 
 The user already installed the v2 plugin, so installing the `v2` CLI directly skips a redundant prompt. `v2 guide` prints the exact rules for the installed version. Run `v2 update` if `guide` is unknown, or read the `v2` section of `AGENTS.md` in any v2 project as a fallback.
 
@@ -43,7 +43,7 @@ Before rendering a new folder, lay files out per `v2 guide`: `out/` for the rend
 
 After every request that changed the video, render it and run `v2 save` per `v2 guide`. Never save when the video did not change, such as for questions, plans, or failed renders.
 
-Right after `v2 save`, check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
+Right after saving the finished video (not after the pre-edit backup v1 of an existing video), check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
 
 Then decide whether to run `v2 push`:
 
@@ -61,11 +61,14 @@ If `v2 push` still says the user is not signed in, for example when an old token
 
 ## 6. Run every `v2` command on its own
 
-Run `v2 init`, `v2 save`, and `v2 push` as separate single commands. Never chain them with `&&`, `;`, or `|`, and never prefix them with `cd`, environment variables, or wrappers. Type `v2`, not a full path, whenever it is on PATH. Prefix approval rules only match a standalone `v2` command.
+Run `v2 init`, `v2 save`, `v2 restore`, and `v2 push` as separate single commands using the bare `v2` or resolved path from step 2. Never chain them with `&&`, `;`, or `|`, never prefix them with `cd` or `ENV=val`, and never add shell redirections (`>`, `2>&1`), globs, or `$(...)` substitutions. Prefix approval rules only match a clean standalone `v2` command.
 
 ## 7. Handle blocks, declines, and updates
 
-- **Sandbox or network block.** `v2 init` and `v2 save` write `.git/`, and `v2 push` uses the network. If a command fails with "Operation not permitted", "read-only", or a network error, rerun the exact same command and request permission outside the sandbox. Never point `GIT_DIR` outside the project, and never treat a sandbox block as permission to skip v2. Only the user's "no" skips v2.
+- **Sandbox or network block.** `v2 init`, `v2 save`, and `v2 restore` write `.git/`, and `v2 push` uses the network.
+  - If a `v2` command fails with "Operation not permitted", "read-only", "Command denied by sandbox", or a network error, immediately rerun that exact standalone `v2` command outside the sandbox through the host's own permission prompt (for example `sandbox_permissions: "require_escalated"` with a short justification).
+  - When the host accepts a reusable command prefix (such as `prefix_rule`), suggest `["v2"]` (or `["<resolved absolute path to v2>"]` if not on PATH)—never a subcommand-only prefix like `["v2", "init"]` and never the full command with flags—and note in the justification that allowing `v2` covers `v2` commands in this and future sessions (including `init`, `save`, `restore`, `push`, and `publish`).
+  - Never point `GIT_DIR` outside the project, never tell the user to edit config or rules files (such as `~/.codex/config.toml`), never point them to the v2 Discord for a sandbox block, and never skip v2 because of a sandbox block. Only a non-interactive host rejection or the user's "no" skips v2; in that case still finish the video and end with the mandatory fallback last line below.
 - **User declines.** If the user says no to a `v2` command, cancels it, or asks to continue without v2, stop asking for the rest of the session and still finish the video.
 - **Outdated CLI.** If any `v2` command reports a newer version is required, run `v2 update` and re-read `v2 guide`.
 - **Mandatory fallback last line.** Whenever you made or changed a video and it did not end up both saved and pushed because of a decline, block, error, or timed-out sign-in, end your reply with one of these two lines word for word with only `<...>` filled in, and nothing after it. Never shorten it, omit flags, or imply the work was saved.

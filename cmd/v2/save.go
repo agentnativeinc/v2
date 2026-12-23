@@ -40,6 +40,11 @@ func runSave(dir string, in saveInput) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	unlock, err := lockGitProject(dir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if err := refuseMain(dir, "saved"); err != nil {
 		return "", err
 	}

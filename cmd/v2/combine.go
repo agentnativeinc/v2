@@ -193,6 +193,11 @@ func syncKeeping(dir, side string, files []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockGitProject(root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	kept := readKept(root)
 	for _, p := range files {
 		p, err := projectPath(dir, root, p)
@@ -208,7 +213,7 @@ func syncKeeping(dir, side string, files []string) error {
 	if err := writeKept(root, kept); err != nil {
 		return err
 	}
-	return runSync(root)
+	return runSyncLocked(root)
 }
 
 // projectPath is p, given from the folder dir the command runs in, as a path in the project at root.
@@ -568,6 +573,11 @@ func undoSync(dir string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockGitProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !merging(dir) {
 		tip, said := stopped(dir)
 		if said == "" && stoppedMove(dir) == "sync" {
@@ -715,6 +725,11 @@ func keepFiles(dir string, paths []string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockGitProject(root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !merging(root) {
 		if err := refuseSync(root, "kept"); err != nil {
 			return err

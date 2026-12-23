@@ -1583,3 +1583,51 @@ func TestSetupSaysWhyAPluginDidNotInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
+	const orig = "# My Codex rules\nAlways be concise.\n"
+
+	activeHome := t.TempDir()
+	activeCodex := filepath.Join(activeHome, ".codex")
+	must(t, os.MkdirAll(filepath.Join(activeCodex, "plugins", "cache", "agentnativeinc", "v2", "0.0.3"), 0o755))
+	put(t, activeCodex, "config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = true\n")
+	put(t, activeCodex, "AGENTS.md", orig)
+
+	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup")
+	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup", "--refresh")
+	if got := read(t, filepath.Join(activeCodex, "AGENTS.md")); got != orig {
+		t.Fatalf("active plugin setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
+	}
+
+	put(t, activeCodex, "config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n")
+	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup")
+	mustRun(t, activeHome, setupEnv(activeHome, "CODEX_HOME="+activeCodex), "setup", "--refresh")
+	if got := read(t, filepath.Join(activeCodex, "AGENTS.md")); got != orig {
+		t.Fatalf("disabled plugin setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
+	}
+
+	fallbackExistingHome := t.TempDir()
+	fallbackExistingCodex := filepath.Join(fallbackExistingHome, ".codex")
+	must(t, os.MkdirAll(fallbackExistingCodex, 0o755))
+	put(t, fallbackExistingCodex, "AGENTS.md", orig)
+	mustRun(t, fallbackExistingHome, setupEnv(fallbackExistingHome, "CODEX_HOME="+fallbackExistingCodex), "setup")
+	mustRun(t, fallbackExistingHome, setupEnv(fallbackExistingHome, "CODEX_HOME="+fallbackExistingCodex), "setup", "--refresh")
+	if got := read(t, filepath.Join(fallbackExistingCodex, "AGENTS.md")); got != orig {
+		t.Fatalf("fallback setup modified $CODEX_HOME/AGENTS.md:\ngot:  %q\nwant: %q", got, orig)
+	}
+
+	for _, withActivePlugin := range []bool{false, true} {
+		home := t.TempDir()
+		codexRoot := filepath.Join(home, ".codex")
+		must(t, os.MkdirAll(codexRoot, 0o755))
+		if withActivePlugin {
+			must(t, os.MkdirAll(filepath.Join(codexRoot, "plugins", "cache", "agentnativeinc", "v2", "0.0.3"), 0o755))
+			put(t, codexRoot, "config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = true\n")
+		}
+		mustRun(t, home, setupEnv(home, "CODEX_HOME="+codexRoot), "setup")
+		mustRun(t, home, setupEnv(home, "CODEX_HOME="+codexRoot), "setup", "--refresh")
+		if exists(filepath.Join(codexRoot, "AGENTS.md")) {
+			t.Fatalf("setup created $CODEX_HOME/AGENTS.md (activePlugin=%v)", withActivePlugin)
+		}
+	}
+}
