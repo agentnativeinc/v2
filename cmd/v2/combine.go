@@ -193,7 +193,7 @@ func syncKeeping(dir, side string, files []string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockProject(root)
+	unlock, err := lockGitProject(root)
 	if err != nil {
 		return err
 	}
@@ -573,7 +573,7 @@ func undoSync(dir string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockProject(dir)
+	unlock, err := lockGitProject(dir)
 	if err != nil {
 		return err
 	}
@@ -725,7 +725,7 @@ func keepFiles(dir string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockProject(root)
+	unlock, err := lockGitProject(root)
 	if err != nil {
 		return err
 	}

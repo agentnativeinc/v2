@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -523,18 +524,26 @@ func TestConcurrentSaveAndMergeSerialize(t *testing.T) {
 	mustRun(t, proj, nil, "merge", "feat")
 
 	put(t, proj, "src/main.txt", "from main\n")
+	var saveOut, mergeOut string
+	var saveCode, mergeCode int
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = v2(t, proj, nil, "save", "-m", "main v2", "--prompt", "p", "--change", "main change")
+		saveOut, saveCode = v2(t, proj, nil, "save", "-m", "main v2", "--prompt", "p", "--change", "main change")
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = v2(t, proj, nil, "merge", "feat", "--yes")
+		mergeOut, mergeCode = v2(t, proj, nil, "merge", "feat", "--yes")
 	}()
 	wg.Wait()
 
+	if saveCode != 0 {
+		t.Fatalf("concurrent save failed (%d):\n%s", saveCode, saveOut)
+	}
+	if mergeCode != 1 {
+		t.Fatalf("expected merge to refuse with unsaved/behind main, got exit %d:\n%s", mergeCode, mergeOut)
+	}
 	if exists(filepath.Join(proj, ".git", "v2-move")) {
 		t.Fatal("stale .git/v2-move left behind after concurrent save and merge")
 	}
@@ -544,4 +553,67 @@ func TestConcurrentSaveAndMergeSerialize(t *testing.T) {
 	git(t, proj, "fsck", "--full")
 	put(t, proj, "src/after.txt", "recovered\n")
 	save(t, proj, "-m", "after", "--change", "still usable")
+
+	clean := t.TempDir()
+	newProject(t, clean)
+	put(t, clean, "src/a.txt", "v1\n")
+	save(t, clean, "-m", "v1", "--change", "start")
+	mustRun(t, clean, nil, "branch", "feat")
+	put(t, clean, "src/feat.txt", "from feat\n")
+	save(t, clean, "-m", "feat v1", "--change", "add feat")
+	mustRun(t, clean, nil, "switch", "main")
+	mustRun(t, clean, nil, "merge", "feat")
+
+	var mOut, sOut string
+	var mCode, sCode int
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		mOut, mCode = v2(t, clean, nil, "merge", "feat", "--yes")
+	}()
+	go func() {
+		defer wg.Done()
+		sOut, sCode = v2(t, clean, nil, "switch", "feat")
+	}()
+	wg.Wait()
+
+	if mCode != 0 && sCode != 0 {
+		t.Fatalf("both merge (%d) and switch (%d) failed:\nmerge: %s\nswitch: %s", mCode, sCode, mOut, sOut)
+	}
+	if exists(filepath.Join(clean, ".git", "v2-move")) || exists(filepath.Join(clean, ".git", "index.lock")) {
+		t.Fatal("stale lock or move marker left behind after concurrent merge and switch")
+	}
+	git(t, clean, "fsck", "--full")
+}
+
+func TestFailedInitAndLockEdgeCases(t *testing.T) {
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	out, code := v2(t, repo, []string{"PATH=" + t.TempDir()}, "init")
+	if code == 0 {
+		t.Fatalf("expected init without git on PATH to fail:\n%s", out)
+	}
+	if exists(filepath.Join(repo, ".v2")) {
+		t.Fatalf("failed init leaked .v2/ directory:\n%s", out)
+	}
+
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/a.txt", "v1\n")
+	save(t, proj, "-m", "v1", "--change", "start")
+	if os.Geteuid() != 0 {
+		gitInfo := filepath.Join(proj, ".git", "info")
+		must(t, os.WriteFile(filepath.Join(gitInfo, "exclude"), nil, 0o644))
+		must(t, os.Chmod(gitInfo, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(gitInfo, 0o755) })
+		clip := filepath.Join(t.TempDir(), "clip.mp4")
+		writeRandom(t, clip, 64)
+		mustRun(t, proj, nil, "import", clip)
+		must(t, os.Chmod(gitInfo, 0o755))
+	}
+
+	lockPath := filepath.Join(proj, ".v2", ".lock")
+	must(t, os.Remove(lockPath))
+	must(t, syscall.Mkfifo(lockPath, 0o644))
+	refused(t, proj, []string{"save", "-m", "v2", "--prompt", "p", "--change", "c"}, "is not a regular file")
 }

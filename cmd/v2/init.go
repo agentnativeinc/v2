@@ -96,7 +96,7 @@ func setUpProject(dir string) error {
 	if err := writeExclude(dir, nil); err != nil { // keep .v2ignore'd files out of git from the start
 		return err
 	}
-	if err := excludeLock(dir); err != nil {
+	if err := excludeLock(dir, true); err != nil {
 		return err
 	}
 

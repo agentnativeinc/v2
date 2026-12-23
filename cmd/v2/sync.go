@@ -97,7 +97,7 @@ func runSync(dir string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockProject(dir)
+	unlock, err := lockGitProject(dir)
 	if err != nil {
 		return err
 	}
