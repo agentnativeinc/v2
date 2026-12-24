@@ -82,7 +82,6 @@ func TestPushToAnOrganizationRefusesBeforeAnyUpload(t *testing.T) {
 	site, env, proj := orgSite(t, "owner")
 	refusedAs(t, proj, env, []string{"push", "--org", "acme"}, "nothing pushed: you're not in an organization called acme", "`v2 orgs`")
 	refusedAs(t, proj, env, []string{"push", "--org", " "}, "give the organization's handle")
-	refusedAs(t, proj, env, []string{"push", "--org", "acme-studio", "--folder", "Clients"}, "--org and --folder don't go together")
 	mustRun(t, proj, gitIdentity, "branch", "new-intro")
 	put(t, proj, "src/edit.txt", "on a branch")
 	save(t, proj, "-m", "intro", "--change", "an intro")
@@ -409,5 +408,14 @@ func TestOrganizationsLeaveTheUsersGlobalFilesAlone(t *testing.T) {
 	mustRun(t, proj, env, "move", "--personal")
 	if after := files(); !slices.Equal(before, after) {
 		t.Fatalf("the home folder had %v and has %v", before, after)
+	}
+}
+
+func TestOrgFolders(t *testing.T) {
+	_, env, proj := orgSite(t, "owner")
+	mustRun(t, proj, env, "push", "--org", "acme-studio", "--folder", "Clients")
+	mustRun(t, proj, env, "folders", "move", "Clients", "Short Form")
+	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, "* Clients / Short Form (1 video)") {
+		t.Fatal(out)
 	}
 }

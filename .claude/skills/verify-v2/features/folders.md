@@ -1,12 +1,14 @@
 # Folders on v2.video
 
-`v2 folders` lists the user's folders on v2.video, with how many videos each holds, and marks the one this video is in. `v2 folders move "<name>"` puts the pushed video in that folder, making it when the user has none by that name; `v2 folders remove` takes it out. `v2 push --folder "<name>"` pushes, then does the same move. These are the site's folders, not folders on disk. Needs a backend.
+`v2 folders` lists the user's folders on v2.video, with how many videos each holds, and marks the one this video is in. `v2 folders move "<name>"` puts the pushed video in that folder, making it when the user has none by that name; `v2 folders move "<name>" "<subfolder>"` names a folder inside a folder, one argument per level. `v2 folders remove` takes it out. `v2 push --folder "<name>"` pushes, then does the same move. These are the site's folders, not folders on disk. Needs a backend.
 
 ## Sub-features
 
 - `folders-not-pushed` refuses `move` and `remove` before the first push: `this project isn't on v2.video yet. Run v2 push first, then try again`.
 - `folders-empty` says `You have no folders on v2.video yet` on an account with none.
 - `folders-move-new` makes the folder and files the video: `made the folder <name> and moved this video into it: <link>`.
+- `folders-move-nested` makes or reuses a folder inside a folder and names the whole path: `made the folder <name> / <subfolder> and moved this video into it: <link>`.
+- `folders-move-org` files an organization's video in the organization's folders when the user owns it, and refuses a member.
 - `folders-move-same` changes nothing when the video is already there: `already in <name>: <link>`.
 - `folders-move-existing` reuses a folder whose name differs only by case or surrounding spaces: `moved to <stored name>: <link>`, no new folder.
 - `folders-list` prints `Your folders on v2.video:`, one `<mark> <name> (<n> videos)` line each, A to Z, with `*` on this video's folder, then `This video is in <name>.`
@@ -34,6 +36,7 @@ Preconditions:
 - **Case and spaces.** Run `folders move "  <A in upper case>  "`: `already in <A>`, and `folders` lists no second folder.
 - **Move.** Run `folders move "<B>"`: `made the folder <B> ...`; `folders` now marks `<B>`, and `<A>` says `(0 videos)`.
 - **Existing folder.** Run `folders move "  <A in upper case>  "` now: `moved to <A>: <link>`, and `folders` marks `<A>` again with no new folder. Run `folders move "<B>"` (`moved to <B>`) before the next step.
+- **Nested.** Run `folders move "<A>" "Cuts"`: `made the folder <A> / Cuts ...`, and `folders` marks `<A> / Cuts`. Run `folders move "<A>/Cuts"`: a folder at the top with a slash in its name, not the nested one. Run `folders move "<B>"` before the next step.
 - **Remove.** Run `folders remove`: `taken out of its folder`. Again: `not in a folder`. `folders` ends `This video isn't in a folder.`
 - **Empty account.** `folders-empty` shows only on an account with no folders: run `folders` there before the first move. On an account that has some, report it as not run.
 - **Not the owner.** With `D="$V2_VERIFY_DIR"`, sign a second test user in with a second new folder `D2`, running each command as `V2_VERIFY_DIR="$D2" V2_BIN="$D/bin/v2" scripts/verify.sh run ...` (login as in [push-and-clone.md](./push-and-clone.md)), and run its `folders move "<A>"`, `folders` and `folders remove` in `$P`: each exits 1 with `Error: That project doesn't exist or you can't read it.`

@@ -269,9 +269,6 @@ func pushCmd() *cobra.Command {
 				if strings.TrimSpace(org) == "" {
 					return errors.New("give the organization's handle; `v2 orgs` lists yours")
 				}
-				if to != nil {
-					return errors.New("--org and --folder don't go together: folders sort your own videos, not an organization's")
-				}
 			}
 			if err := media.Need(); err != nil {
 				return err

@@ -125,7 +125,7 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	if folder == nil {
 		return nil
 	}
-	if err := moveToFolder(l, out.VideoID, folder); err != nil {
+	if err := moveToFolder(l, out.VideoID, *folder); err != nil {
 		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
 	}
 	return nil

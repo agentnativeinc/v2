@@ -47,6 +47,11 @@ func TestFolders(t *testing.T) {
 		}
 	}
 
+	mustRun(t, proj, env, "folders", "move", "Clients", "Long Form", "Interviews")
+	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, "* Clients / Long Form / Interviews (1 video)") {
+		t.Fatal(out)
+	}
+
 	site.mu.Lock()
 	site.notOwner = true
 	site.mu.Unlock()

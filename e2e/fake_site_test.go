@@ -1174,6 +1174,10 @@ func (f *fakeSite) moveToFolder(w http.ResponseWriter, args map[string]any) {
 			refuse(w, "Give the folder a name.")
 			return
 		}
+		parents, _ := args["parents"].([]any)
+		for _, parent := range slices.Backward(parents) {
+			name = parent.(string) + " / " + name
+		}
 		for _, have := range f.folders {
 			if strings.EqualFold(have, name) {
 				to = have
