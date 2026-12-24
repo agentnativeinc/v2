@@ -389,6 +389,8 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **`push --folder` pushes first, then files the video in a second call.** Push itself is unchanged, so older builds and the site's push code are untouched, and a failed filing never loses an upload.
 - **Names follow the site.** A list people manage on the site is a plural group named by the site's word (`v2 folders`); see CONTRIBUTING.md.
 - **Each argument to `v2 folders move` names one level.** `v2 folders move "Long Form" Interviews` files the video under Long Form. A single name containing a slash still means the original folder. The pushed video determines whose library to use, so a move cannot transfer ownership. An organization's folders are its owners' to change, as on the site.
+- **The site marks the current folder, not the CLI.** A folder named "A / B" and B inside A print the same, so matching the printed name marked both.
+- **A refused filing isn't told to try again.** Only a site that couldn't be reached is worth a second `v2 folders move`.
 
 ## Collaborators push branches (2026-12-04, reworded 2026-12-05)
 - **Trigger:** collaborators could watch, comment and download a video, but their agent couldn't save work back to it. Pushing made a separate private copy in their own account.

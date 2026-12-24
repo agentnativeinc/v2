@@ -412,10 +412,38 @@ func TestOrganizationsLeaveTheUsersGlobalFilesAlone(t *testing.T) {
 }
 
 func TestOrgFolders(t *testing.T) {
-	_, env, proj := orgSite(t, "owner")
-	mustRun(t, proj, env, "push", "--org", "acme-studio", "--folder", "Clients")
-	mustRun(t, proj, env, "folders", "move", "Clients", "Short Form")
-	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, "* Clients / Short Form (1 video)") {
+	site, env, proj := orgSite(t, "owner")
+	mustRun(t, proj, env, "push", "--org", "acme-studio")
+	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, `Acme Studio has no folders on v2.video yet. v2 folders move "<name>" makes one`) {
 		t.Fatal(out)
+	}
+	mustRun(t, proj, env, "push", "--folder", "Clients")
+	mustRun(t, proj, env, "folders", "move", "Clients", "Short Form")
+	list := "Acme Studio's folders on v2.video:\n  Clients (1 video)\n* Clients / Short Form (1 video)\nThis video is in Clients / Short Form.\n"
+	if out := mustRun(t, proj, env, "folders"); out != list {
+		t.Fatal(out)
+	}
+
+	bob := orgPerson(t, site, "Bob", "member")
+	if out := mustRun(t, proj, bob, "folders"); out != list {
+		t.Fatalf("a member sees the same list: %s", out)
+	}
+	refusedAs(t, proj, bob, []string{"folders", "move", "Clients"}, "Only an owner of the organization")
+	refusedAs(t, proj, bob, []string{"folders", "remove"}, "Only an owner of the organization")
+}
+
+func TestAMemberPushesButCannotFile(t *testing.T) {
+	site, env, proj := orgSite(t, "member")
+	out, code := v2(t, proj, env, "push", "--org", "acme-studio", "--folder", "Clients")
+	if code != 1 || !strings.Contains(out, "pushed v1: ") || !strings.Contains(out, "pushed, but not moved to the folder: Only an owner of the organization") || strings.Contains(out, "again") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	if out := mustRun(t, proj, env, "folders"); out != "Acme Studio has no folders on v2.video yet.\n" {
+		t.Fatal(out)
+	}
+	site.mu.Lock()
+	defer site.mu.Unlock()
+	if len(site.folders) != 0 || len(site.filed) != 0 {
+		t.Fatalf("a refused move changed the folders: %v %v", site.folders, site.filed)
 	}
 }

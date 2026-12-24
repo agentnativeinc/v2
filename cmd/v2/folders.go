@@ -11,14 +11,14 @@ import (
 func foldersCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "folders",
-		Short: "List your folders on v2.video and the one this video is in",
+		Short: "List your folders on v2.video, or the organization's when the video is theirs, and the one this video is in",
 		Args:  cobra.NoArgs,
 		RunE:  func(*cobra.Command, []string) error { return runFolders(".") },
 	}
 	c.AddCommand(
 		&cobra.Command{
 			Use:   "move <folder> [subfolder...]",
-			Short: "Move this video into a folder on v2.video, creating missing folders (organization owners can file team videos)",
+			Short: "Move this video into a folder on v2.video, creating missing folders (only an organization's owners can file its videos)",
 			Args:  cobra.MinimumNArgs(1),
 			RunE: func(_ *cobra.Command, args []string) error {
 				return runMoveToFolder(".", args)
@@ -47,22 +47,35 @@ func runFolders(dir string) error {
 	}
 	var out struct {
 		Folders []struct {
-			Name  string `json:"name"`
-			Count whole  `json:"count"`
+			Name    string `json:"name"`
+			Count   whole  `json:"count"`
+			Current bool   `json:"current"`
 		} `json:"folders"`
 		Current *string `json:"current"`
+		Org     *struct {
+			Name string `json:"name"`
+			Role string `json:"role"`
+		} `json:"org"`
 	}
 	if err := l.call("query", "cli:folders", l.authed(args), &out); err != nil {
 		return err
 	}
+	none, whose := "You have", "Your"
+	if out.Org != nil {
+		none, whose = out.Org.Name+" has", out.Org.Name+"'s"
+	}
 	if len(out.Folders) == 0 {
-		fmt.Println(`You have no folders on v2.video yet. v2 folders move "<name>" makes one and puts this video in it.`)
+		fmt.Print(none + " no folders on v2.video yet.")
+		if out.Org == nil || out.Org.Role == "owner" {
+			fmt.Print(` v2 folders move "<name>" makes one and puts this video in it.`)
+		}
+		fmt.Println()
 		return nil
 	}
-	fmt.Println("Your folders on v2.video:")
+	fmt.Println(whose + " folders on v2.video:")
 	for _, f := range out.Folders {
 		mark := " "
-		if out.Current != nil && *out.Current == f.Name {
+		if f.Current {
 			mark = "*"
 		}
 		videos := "videos"
@@ -106,6 +119,7 @@ func moveToFolder(l login, videoID string, path ...string) error {
 	var out struct {
 		Folder  *string `json:"folder"`
 		Created bool    `json:"created"`
+		Made    string  `json:"made"` // the new folders at the end of Folder's path
 		Changed bool    `json:"changed"`
 		URL     string  `json:"url"`
 	}
@@ -118,6 +132,8 @@ func moveToFolder(l login, videoID string, path ...string) error {
 		fmt.Printf("taken out of its folder: %s\n", link)
 	case out.Folder == nil:
 		fmt.Printf("not in a folder: %s\n", link)
+	case out.Created && out.Made != "" && out.Made != *out.Folder:
+		fmt.Printf("made the folder %s and moved this video to %s: %s\n", out.Made, *out.Folder, link)
 	case out.Created:
 		fmt.Printf("made the folder %s and moved this video into it: %s\n", *out.Folder, link)
 	case out.Changed:

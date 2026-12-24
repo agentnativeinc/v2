@@ -70,20 +70,20 @@ type fakeSite struct {
 	pollError    string                      // cli:whoami fails with this message
 	revoked      bool                        // cli:whoami knows no one by the old token, as after a logout on the site; a new login clears it
 	// For v2 update: what cli:latest says, and the release files (version/file -> bytes) behind /cli/.
-	latest     string
-	release    map[string][]byte
-	tooOld     bool // refuse every call but cli:latest, as the site does a v2 below CLI_MIN
-	taken      bool // refuse a new project's cli:push: the account already has one of that name
-	visibility map[string]string
-	people     map[string]string // email -> role, for v2 people
-	reviewed   []int             // versions sent for review
-	folders    []string          // the account's folder names, in the order made
-	filed      map[string]string // videoId -> the folder it's in
-	notOwner   bool              // the video belongs to another account, as when signed in as someone else
-	stallHead  int               // hold this many cli:head calls until the caller gives up, like a site that doesn't answer
-	checking   int               // answer this many cli:merge calls with checking, as the site does while it checks a merge just pushed
-	owner      bool              // cli:clone answers the owner from the pushes and merges so far, not from project
-	gone       map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
+	latest      string
+	release     map[string][]byte
+	tooOld      bool // refuse every call but cli:latest, as the site does a v2 below CLI_MIN
+	taken       bool // refuse a new project's cli:push: the account already has one of that name
+	visibility  map[string]string
+	people      map[string]string // email -> role, for v2 people
+	reviewed    []int             // versions sent for review
+	folders     []string          // the video owner's folders, in the order made, each as its path (see slash)
+	filed       map[string]string // videoId -> the folder it's in
+	foldersDown bool              // cli:moveToFolder gets a gateway's error page
+	stallHead   int               // hold this many cli:head calls until the caller gives up, like a site that doesn't answer
+	checking    int               // answer this many cli:merge calls with checking, as the site does while it checks a merge just pushed
+	owner       bool              // cli:clone answers the owner from the pushes and merges so far, not from project
+	gone        map[string]bool   // blobs storage answers 404 for, like a render the site deleted after a merge
 	// People: who each login token is (by its hash), the name the next login gets, and who was added to
 	// the video. The video's owner is Alice.
 	byToken       map[string]string
@@ -366,9 +366,9 @@ func (f *fakeSite) call(w http.ResponseWriter, fn string, args map[string]any) {
 	case "cli:people", "cli:addPeople", "cli:removePeople", "cli:sendForReview":
 		f.peopleCall(w, fn, args)
 	case "cli:folders":
-		f.listFolders(w, args)
+		f.listFolders(w, f.who(args), args)
 	case "cli:moveToFolder":
-		f.moveToFolder(w, args)
+		f.moveToFolder(w, f.who(args), args)
 	case "cli:move":
 		f.move(w, f.who(args), args)
 	case "cli:logout":
@@ -1142,60 +1142,74 @@ func whole(n int) json.Number {
 	return json.Number(strconv.Itoa(n) + ".0")
 }
 
-func (f *fakeSite) listFolders(w http.ResponseWriter, args map[string]any) {
+// slash is how a folder's path reads. Kept paths join their names with a newline, so a name may hold a slash.
+func slash(path string) string { return strings.ReplaceAll(path, "\n", " / ") }
+
+func (f *fakeSite) listFolders(w http.ResponseWriter, who string, args map[string]any) {
+	id, _ := args["videoId"].(string)
+	if id != "" && f.role(who) != "owner" && (!f.orgVideo || f.orgRoles[who] == "") {
+		refuse(w, "That project doesn't exist or you can't read it.")
+		return
+	}
 	folders := make([]map[string]any, 0, len(f.folders))
-	for _, name := range f.folders {
+	for _, path := range f.folders {
 		n := 0
 		for _, in := range f.filed {
-			if in == name {
+			if in == path || strings.HasPrefix(in, path+"\n") {
 				n++
 			}
 		}
-		folders = append(folders, map[string]any{"name": name, "count": n})
+		folders = append(folders, map[string]any{"name": slash(path), "count": whole(n), "current": id != "" && f.filed[id] == path})
 	}
-	var current any
-	if id, ok := args["videoId"].(string); ok && f.filed[id] != "" {
-		current = f.filed[id]
+	var current, org any
+	if f.filed[id] != "" {
+		current = slash(f.filed[id])
 	}
-	reply(w, map[string]any{"folders": folders, "current": current})
+	if id != "" && f.orgVideo {
+		org = map[string]any{"name": "Acme Studio", "role": f.orgRoles[who]}
+	}
+	reply(w, map[string]any{"folders": folders, "current": current, "org": org})
 }
 
 // moveToFolder matches a name the way the site does: trimmed, ignoring case.
-func (f *fakeSite) moveToFolder(w http.ResponseWriter, args map[string]any) {
-	if f.notOwner {
+func (f *fakeSite) moveToFolder(w http.ResponseWriter, who string, args map[string]any) {
+	if f.foldersDown {
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+		return
+	}
+	if f.orgVideo && f.orgRoles[who] == "member" {
+		refuse(w, "Only an owner of the organization that owns this video can do this.")
+		return
+	}
+	if f.role(who) != "owner" {
 		refuse(w, "That project doesn't exist or you can't read it.")
 		return
 	}
 	id := args["videoId"].(string)
-	before, to, created := f.filed[id], "", false
+	before, to := f.filed[id], ""
+	var made []string
 	if name, ok := args["folder"].(string); ok {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			refuse(w, "Give the folder a name.")
-			return
-		}
 		parents, _ := args["parents"].([]any)
-		for _, parent := range slices.Backward(parents) {
-			name = parent.(string) + " / " + name
-		}
-		for _, have := range f.folders {
-			if strings.EqualFold(have, name) {
-				to = have
+		for _, part := range append(parents, name) {
+			part := strings.TrimSpace(part.(string))
+			if part == "" {
+				refuse(w, "Give the folder a name.")
+				return
 			}
-		}
-		if to == "" {
-			to, created = name, true
-			f.folders = append(f.folders, name)
+			path := strings.TrimPrefix(to+"\n"+part, "\n")
+			if at := slices.IndexFunc(f.folders, func(have string) bool { return strings.EqualFold(have, path) }); at >= 0 {
+				path = f.folders[at]
+			} else {
+				f.folders, made = append(f.folders, path), append(made, part)
+			}
+			to = path
 		}
 	}
+	var folder any
 	if to == "" {
 		delete(f.filed, id)
 	} else {
-		f.filed[id] = to
+		f.filed[id], folder = to, slash(to)
 	}
-	var folder any
-	if to != "" {
-		folder = to
-	}
-	reply(w, map[string]any{"folder": folder, "created": created, "changed": before != to, "url": "/v/demo"})
+	reply(w, map[string]any{"folder": folder, "created": len(made) > 0, "made": strings.Join(made, " / "), "changed": before != to, "url": "/v/demo"})
 }
