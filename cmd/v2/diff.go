@@ -57,7 +57,6 @@ type diffServer struct {
 	probes       *memo[media.Info]  // by render sha256, like posters and peaks
 	posters      *memo[[]byte]
 	peaks        *memo[[]byte]
-	mu           sync.Mutex // one comment edit at a time
 }
 
 // runDiff serves the versions page on this machine only, and opens it in the browser.

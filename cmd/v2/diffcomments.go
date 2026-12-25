@@ -1,7 +1,7 @@
 package main
 
 // The versions page's comment routes: list, add, tick and delete comments.
-// One lock in this process; a save writing comments at the same moment can lose a page edit.
+// Share the project lock with saves and other versions pages while changing comments.
 
 import (
 	"encoding/json"
@@ -59,8 +59,12 @@ func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := lockGitProject(s.dir)
+	if err != nil {
+		fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
 	c := comment{Version: r.FormValue("version"), At: at, Text: text}
 	if s.branch != "main" {
 		c.Branch = s.branch
@@ -76,31 +80,36 @@ func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 // editComment marks a comment done, reopens it or deletes it. Ticking done on the page marks it
 // "you"; unticking reopens it.
 func (s *diffServer) editComment(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := lockGitProject(s.dir)
+	if err != nil {
+		fail(w, err, http.StatusInternalServerError)
+		return
+	}
+	defer unlock()
 	cs, err := readComments(s.dir)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	i := commentIndex(cs, r.PathValue("id"))
+	i := commentOn(cs, r.PathValue("id"), s.branch)
 	if i < 0 {
 		http.NotFound(w, r)
 		return
 	}
+	var removed []comment
 	switch r.PathValue("action") {
 	case "done":
 		cs[i].DoneIn = "you"
 	case "reopen":
 		cs[i].DoneIn = ""
 	case "delete":
-		removeDrawing(s.dir, cs[i])
+		removed = append(removed, cs[i])
 		cs = slices.Delete(cs, i, i+1)
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	if err := writeComments(s.dir, cs); err != nil {
+	if err := writeComments(s.dir, cs, removed...); err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}

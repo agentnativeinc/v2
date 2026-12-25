@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -208,5 +210,73 @@ func TestPageEditsComments(t *testing.T) {
 	edit("c1/delete", 200)
 	if open() || exists(filepath.Join(proj, ".v2/comments/c1.png")) {
 		t.Fatal("a deleted comment or its drawing is still there")
+	}
+
+	// A second page replaces the deleted note. An old tab can still act on c1.
+	other := serveDiff(t, proj)
+	body, contentType = commentForm(t, map[string]string{"version": "v1", "at": "2", "text": "replacement"}, nil)
+	resp, err = http.Post(other+"api/comments", contentType, body)
+	must(t, err)
+	must(t, resp.Body.Close())
+	edit("c1/delete", 404)
+	if !strings.Contains(get(t, other+"api/comments", "", 200), `"id":"c2"`) {
+		t.Fatal("the replacement comment was lost")
+	}
+
+	// A save clears a completed comment. Its ID must stay retired too.
+	edit("c2/done", 200)
+	put(t, proj, "src/edit.txt", "fixed")
+	save(t, proj, "-m", "fixed", "--change", "colors")
+	if strings.Contains(get(t, other+"api/comments", "", 200), `"id":"c2"`) {
+		t.Fatal("save kept a completed comment")
+	}
+
+	// Even with a valid ID, main cannot change a comment on intro.
+	mustRun(t, proj, nil, "branch", "intro")
+	put(t, proj, "src/edit.txt", "b")
+	save(t, proj, "-m", "intro", "--change", "new title")
+	intro := serveDiff(t, proj)
+	body, contentType = commentForm(t, map[string]string{"version": "v1", "at": "1", "text": "new note"}, []byte("new drawing"))
+	resp, err = http.Post(intro+"api/comments", contentType, body)
+	must(t, err)
+	must(t, resp.Body.Close())
+	before := get(t, intro+"api/comments", "", 200)
+	if !strings.Contains(before, `"id":"c3"`) {
+		t.Fatalf("expected c3 on intro: %s", before)
+	}
+	edit("c3/done", 404)
+	edit("c3/reopen", 404)
+	edit("c3/delete", 404)
+	if get(t, intro+"api/comments", "", 200) != before || get(t, intro+"comments/c3.png", "", 200) != "new drawing" {
+		t.Fatal("the main page changed intro's comment or drawing")
+	}
+}
+
+// Two versions pages run in separate processes but write the same list.
+func TestConcurrentCommentPages(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "src/edit.txt", "a")
+	save(t, proj, "-m", "first", "--change", "title")
+	pages := []string{serveDiff(t, proj), serveDiff(t, proj)}
+	var wg sync.WaitGroup
+	const count = 20
+	for i := range count {
+		body, contentType := commentForm(t, map[string]string{"version": "v1", "at": "1", "text": "note " + strconv.Itoa(i)}, nil)
+		wg.Go(func() {
+			resp, err := http.Post(pages[i%len(pages)]+"api/comments", contentType, body)
+			if err != nil {
+				t.Errorf("post comment: %v", err)
+				return
+			}
+			if err := resp.Body.Close(); err != nil || resp.StatusCode != http.StatusOK {
+				t.Errorf("post comment: %s, close: %v", resp.Status, err)
+			}
+		})
+	}
+	wg.Wait()
+	list := get(t, pages[0]+"api/comments", "", 200)
+	if strings.Count(list, `"id":`) != count || !strings.Contains(list, `"id":"c20"`) {
+		t.Fatalf("comments missing after simultaneous posts: %s", list)
 	}
 }
