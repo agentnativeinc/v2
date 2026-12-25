@@ -2,7 +2,9 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,11 +40,6 @@ func commentOn(cs []comment, id, branch string) int {
 	return slices.IndexFunc(cs, func(c comment) bool { return c.ID == id && c.on(branch) })
 }
 
-// commentIndex is the position of comment id in cs, or -1.
-func commentIndex(cs []comment, id string) int {
-	return slices.IndexFunc(cs, func(c comment) bool { return c.ID == id })
-}
-
 // removeDrawing deletes c's drawing, if it has one.
 func removeDrawing(dir string, c comment) {
 	if c.Drawing != "" {
@@ -67,11 +64,28 @@ func readComments(dir string) ([]comment, error) {
 	return cs, nil
 }
 
-func writeComments(dir string, cs []comment) error {
+func writeComments(dir string, cs []comment, removed ...comment) error {
 	if err := protectComments(dir); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(commentsDir(dir), "comments.json"), cs)
+	// Keep IDs retired even after the last comment disappears. Record the number
+	// first, so a failed write can never make an old ID available again.
+	if len(removed) > 0 {
+		last, err := lastCommentNumber(dir, removed)
+		if err != nil {
+			return err
+		}
+		if err := writeJSON(filepath.Join(commentsDir(dir), "retired.json"), last); err != nil {
+			return err
+		}
+	}
+	if err := writeJSON(filepath.Join(commentsDir(dir), "comments.json"), cs); err != nil {
+		return err
+	}
+	for _, c := range removed {
+		removeDrawing(dir, c)
+	}
+	return nil
 }
 
 // Its own .gitignore keeps comments out of git even in projects whose ignore block predates them,
@@ -84,13 +98,19 @@ func protectComments(dir string) error {
 	return walk.WriteFile(filepath.Join(d, ".gitignore"), []byte("*\n"))
 }
 
-func nextCommentID(cs []comment) string {
-	last := 0
+func lastCommentNumber(dir string, cs []comment) (int, error) {
+	var last int
+	if err := readJSON(filepath.Join(commentsDir(dir), "retired.json"), &last); err != nil {
+		return 0, err
+	}
+	if last < 0 {
+		return 0, fmt.Errorf("invalid retired comment number %d", last)
+	}
 	for _, c := range cs {
 		n, _ := strconv.Atoi(strings.TrimPrefix(c.ID, "c"))
 		last = max(last, n)
 	}
-	return "c" + strconv.Itoa(last+1)
+	return last, nil
 }
 
 // addComment stores the drawing, if any, as <id>.png.
@@ -99,7 +119,14 @@ func addComment(dir string, c comment, drawing []byte) (comment, error) {
 	if err != nil {
 		return c, err
 	}
-	c.ID, c.CreatedAt = nextCommentID(cs), time.Now().UTC().Format(time.RFC3339)
+	last, err := lastCommentNumber(dir, cs)
+	if err != nil {
+		return c, err
+	}
+	if last == math.MaxInt {
+		return c, errors.New("no more comment IDs available")
+	}
+	c.ID, c.CreatedAt = "c"+strconv.Itoa(last+1), time.Now().UTC().Format(time.RFC3339)
 	if drawing != nil {
 		if err := protectComments(dir); err != nil { // the folder, before the drawing goes in it
 			return c, err
@@ -148,14 +175,14 @@ func settleComments(dir, version string, resolves []string) error {
 		return err
 	}
 	branch := currentBranch(dir)
-	var kept []comment
+	var kept, removed []comment
 	for _, c := range cs {
 		if !c.on(branch) {
 			kept = append(kept, c)
 			continue
 		}
 		if c.DoneIn != "" {
-			removeDrawing(dir, c)
+			removed = append(removed, c)
 			continue
 		}
 		if slices.Contains(resolves, c.ID) {
@@ -163,7 +190,7 @@ func settleComments(dir, version string, resolves []string) error {
 		}
 		kept = append(kept, c)
 	}
-	return writeComments(dir, kept)
+	return writeComments(dir, kept, removed...)
 }
 
 // resolveInLast closes comments for a save that changed no file: the fix is already in the last
