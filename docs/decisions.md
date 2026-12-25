@@ -388,6 +388,9 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **Folders are named, not picked by id.** `v2 folders move "<name>"` uses the folder with that name under the site's own rule (trimmed, ignoring case) and makes it when there is none, so "clients" lands in "Clients" instead of a near-duplicate. The agent instructions also say to run `v2 folders` first.
 - **`push --folder` pushes first, then files the video in a second call.** Push itself is unchanged, so older builds and the site's push code are untouched, and a failed filing never loses an upload.
 - **Names follow the site.** A list people manage on the site is a plural group named by the site's word (`v2 folders`); see CONTRIBUTING.md.
+- **Each argument to `v2 folders move` names one level.** `v2 folders move "Long Form" Interviews` files the video under Long Form. A single name containing a slash still means the original folder. The pushed video determines whose library to use, so a move cannot transfer ownership. An organization's folders are its owners' to change, as on the site.
+- **The site marks the current folder, not the CLI.** A folder named "A / B" and B inside A print the same, so matching the printed name marked both.
+- **A refused filing isn't told to try again.** Only a site that couldn't be reached is worth a second `v2 folders move`.
 
 ## Collaborators push branches (2026-12-04, reworded 2026-12-05)
 - **Trigger:** collaborators could watch, comment and download a video, but their agent couldn't save work back to it. Pushing made a separate private copy in their own account.
@@ -603,7 +606,7 @@ When a plugin doesn't install, setup names the agent command that failed, to run
 
 An organization on v2.video is an account that owns videos and that nobody signs in as. Its owners and the member who made a video push main; its other members push branches.
 
-- **`v2 push --org <handle>` works on the first push only.** It says whose the new video is, which is decided once. On a video that is on v2.video already it's refused and names `v2 move`, since a push that also changed who can open a video would be easy to run by habit. It's refused with `--folder` too: folders sort a person's own videos. A folder on a branch can't make a first push, with or without it.
+- **`v2 push --org <handle>` works on the first push only.** It says whose the new video is, which is decided once. On a video that is on v2.video already it's refused and names `v2 move`, since a push that also changed who can open a video would be easy to run by habit. With `--folder` too, the video is filed in the organization's folder, which only its owners can do; for a member the push stands and the filing is refused. A folder on a branch can't make a first push, with or without it.
 - **The agent never picks an organization.** The first push goes to the person's own account unless they named one, because a video moved into an organization later has been seen by nobody extra, and one pushed to an organization by mistake has been open to everyone in it. For people in an organization the first push adds one line naming `v2 orgs` and `v2 move`. Everyone else, and every later push, sees nothing new.
 - **`v2 orgs` lists, `v2 move` is one command.** Organizations are a list on the site, so they get its plural noun. Moving is a single switch on this video, like `v2 publish`. `v2 move --personal` is a flag, not a reserved word like `v2 move me`, which could be an organization's handle.
 - **Every upload for a video on v2.video names the video,** on main as on a branch, so the site counts an organization's files against the organization at once. A first push names the organization instead.

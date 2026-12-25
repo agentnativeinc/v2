@@ -6,6 +6,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -122,11 +123,19 @@ func runPush(dir string, folder *string, orgHandle string) error {
 	}
 	sayPushed(l.Site+out.URL, out.Pushed, branch)
 	fmt.Print(whose)
+	return fileAfterPush(l, out.VideoID, folder)
+}
+
+func fileAfterPush(l login, videoID string, folder *string) error {
 	if folder == nil {
 		return nil
 	}
-	if err := moveToFolder(l, out.VideoID, folder); err != nil {
+	err := moveToFolder(l, videoID, *folder)
+	switch {
+	case errors.Is(err, errUnreachable):
 		return fmt.Errorf("pushed, but not moved to the folder. Run v2 folders move again: %w", err)
+	case err != nil:
+		return fmt.Errorf("pushed, but not moved to the folder: %w", err)
 	}
 	return nil
 }

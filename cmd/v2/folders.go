@@ -11,18 +11,17 @@ import (
 func foldersCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "folders",
-		Short: "List your folders on v2.video and the one this video is in",
+		Short: "List your folders on v2.video, or the organization's when the video is theirs, and the one this video is in",
 		Args:  cobra.NoArgs,
 		RunE:  func(*cobra.Command, []string) error { return runFolders(".") },
 	}
 	c.AddCommand(
 		&cobra.Command{
-			Use:   "move <name>",
-			Short: "Put this video in your folder on v2.video with this name, making the folder if you don't have one",
-			Args:  cobra.ExactArgs(1),
+			Use:   "move <folder> [subfolder...]",
+			Short: "Move this video into a folder on v2.video, creating missing folders (only an organization's owners can file its videos)",
+			Args:  cobra.MinimumNArgs(1),
 			RunE: func(_ *cobra.Command, args []string) error {
-				name := args[0]
-				return runMoveToFolder(".", &name)
+				return runMoveToFolder(".", args)
 			},
 		},
 		&cobra.Command{
@@ -48,22 +47,35 @@ func runFolders(dir string) error {
 	}
 	var out struct {
 		Folders []struct {
-			Name  string `json:"name"`
-			Count whole  `json:"count"`
+			Name    string `json:"name"`
+			Count   whole  `json:"count"`
+			Current bool   `json:"current"`
 		} `json:"folders"`
 		Current *string `json:"current"`
+		Org     *struct {
+			Name string `json:"name"`
+			Role string `json:"role"`
+		} `json:"org"`
 	}
 	if err := l.call("query", "cli:folders", l.authed(args), &out); err != nil {
 		return err
 	}
+	none, whose := "You have", "Your"
+	if out.Org != nil {
+		none, whose = out.Org.Name+" has", out.Org.Name+"'s"
+	}
 	if len(out.Folders) == 0 {
-		fmt.Println(`You have no folders on v2.video yet. v2 folders move "<name>" makes one and puts this video in it.`)
+		fmt.Print(none + " no folders on v2.video yet.")
+		if out.Org == nil || out.Org.Role == "owner" {
+			fmt.Print(` v2 folders move "<name>" makes one and puts this video in it.`)
+		}
+		fmt.Println()
 		return nil
 	}
-	fmt.Println("Your folders on v2.video:")
+	fmt.Println(whose + " folders on v2.video:")
 	for _, f := range out.Folders {
 		mark := " "
-		if out.Current != nil && *out.Current == f.Name {
+		if f.Current {
 			mark = "*"
 		}
 		videos := "videos"
@@ -80,8 +92,7 @@ func runFolders(dir string) error {
 	return nil
 }
 
-// runMoveToFolder files the pushed video in the folder called *name, or takes it out of its folder when name is nil.
-func runMoveToFolder(dir string, name *string) error {
+func runMoveToFolder(dir string, path []string) error {
 	dir, err := findProject(dir)
 	if err != nil {
 		return err
@@ -94,21 +105,25 @@ func runMoveToFolder(dir string, name *string) error {
 	if err != nil {
 		return err
 	}
-	return moveToFolder(l, videoID, name)
+	return moveToFolder(l, videoID, path...)
 }
 
-func moveToFolder(l login, videoID string, name *string) error {
-	var folder any // JSON null takes the video out
-	if name != nil {
-		folder = *name
+func moveToFolder(l login, videoID string, path ...string) error {
+	args := map[string]any{"videoId": videoID, "folder": nil}
+	if len(path) > 0 {
+		args["folder"] = path[len(path)-1]
+	}
+	if len(path) > 1 {
+		args["parents"] = path[:len(path)-1]
 	}
 	var out struct {
 		Folder  *string `json:"folder"`
 		Created bool    `json:"created"`
+		Made    string  `json:"made"` // the new folders at the end of Folder's path
 		Changed bool    `json:"changed"`
 		URL     string  `json:"url"`
 	}
-	if err := l.call("mutation", "cli:moveToFolder", l.authed(map[string]any{"videoId": videoID, "folder": folder}), &out); err != nil {
+	if err := l.call("mutation", "cli:moveToFolder", l.authed(args), &out); err != nil {
 		return err
 	}
 	link := l.Site + out.URL
@@ -117,6 +132,8 @@ func moveToFolder(l login, videoID string, name *string) error {
 		fmt.Printf("taken out of its folder: %s\n", link)
 	case out.Folder == nil:
 		fmt.Printf("not in a folder: %s\n", link)
+	case out.Created && out.Made != "" && out.Made != *out.Folder:
+		fmt.Printf("made the folder %s and moved this video to %s: %s\n", out.Made, *out.Folder, link)
 	case out.Created:
 		fmt.Printf("made the folder %s and moved this video into it: %s\n", *out.Folder, link)
 	case out.Changed:

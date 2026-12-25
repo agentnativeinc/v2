@@ -269,9 +269,6 @@ func pushCmd() *cobra.Command {
 				if strings.TrimSpace(org) == "" {
 					return errors.New("give the organization's handle; `v2 orgs` lists yours")
 				}
-				if to != nil {
-					return errors.New("--org and --folder don't go together: folders sort your own videos, not an organization's")
-				}
 			}
 			if err := media.Need(); err != nil {
 				return err
@@ -279,7 +276,7 @@ func pushCmd() *cobra.Command {
 			return runPush(".", to, org)
 		},
 	}
-	c.Flags().StringVar(&folder, "folder", "", "then put the video in your folder on v2.video with this name, making it if needed")
+	c.Flags().StringVar(&folder, "folder", "", "then put the video in the folder with this name on v2.video, yours or the organization's, making it if needed")
 	c.Flags().StringVar(&org, "org", "", "on the first push, make the video this organization's, by its `handle` (`v2 orgs` lists yours)")
 	return c
 }

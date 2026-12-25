@@ -47,12 +47,36 @@ func TestFolders(t *testing.T) {
 		}
 	}
 
-	site.mu.Lock()
-	site.notOwner = true
-	site.mu.Unlock()
-	if out, code := v2(t, proj, env, "folders", "move", "Clients"); code != 1 || !strings.Contains(out, "you can't read it") {
-		t.Fatalf("someone else's video: exit %d: %s", code, out)
+	for _, step := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"Clients", "Long Form"}, "made the folder Long Form and moved this video to Clients / Long Form: " + link},
+		{[]string{"Clients", "Long Form", "Interviews", "2026"}, "made the folder Interviews / 2026 and moved this video to Clients / Long Form / Interviews / 2026: " + link},
+	} {
+		out := mustRun(t, proj, env, append([]string{"folders", "move"}, step.args...)...)
+		if !strings.Contains(out, step.want) {
+			t.Fatalf("%v: %s", step.args, out)
+		}
 	}
+	// A folder counts what the folders inside it hold.
+	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, "  Clients (1 video)\n") || !strings.Contains(out, "* Clients / Long Form / Interviews / 2026 (1 video)") {
+		t.Fatal(out)
+	}
+
+	// A slash is part of the one name it's in, and only the folder the video is in is marked.
+	mustRun(t, proj, env, "folders", "move", "Clients", "Reels")
+	for _, name := range []string{"Clients/Reels", "Clients / Reels"} {
+		if out := mustRun(t, proj, env, "folders", "move", name); !strings.Contains(out, "made the folder "+name+" and moved this video into it") {
+			t.Fatalf("move %q: %s", name, out)
+		}
+	}
+	if out := mustRun(t, proj, env, "folders"); !strings.Contains(out, "  Clients / Reels (0 videos)\n") || strings.Count(out, "* Clients / Reels (1 video)\n") != 1 || strings.Count(out, "*") != 1 {
+		t.Fatal(out)
+	}
+
+	carol := orgPerson(t, site, "Carol", "")
+	refusedAs(t, proj, carol, []string{"folders", "move", "Clients"}, "you can't read it")
 }
 
 func TestPushIntoAFolder(t *testing.T) {
@@ -78,8 +102,11 @@ func TestPushIntoAFolder(t *testing.T) {
 		t.Fatalf("second push --folder: %s", out)
 	}
 	site.mu.Lock()
-	defer site.mu.Unlock()
-	if site.filed["vid1"] != "Clients" || len(site.folders) != 1 {
-		t.Fatalf("site has it in %q with folders %v", site.filed["vid1"], site.folders)
+	filed, folders := site.filed["vid1"], len(site.folders)
+	site.foldersDown = true
+	site.mu.Unlock()
+	if filed != "Clients" || folders != 1 {
+		t.Fatalf("site has it in %q with %d folders", filed, folders)
 	}
+	refusedAs(t, proj, env, []string{"push", "--folder", "Clients"}, "pushed, but not moved to the folder. Run v2 folders move again: can't reach v2.video")
 }
