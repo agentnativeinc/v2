@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -46,8 +47,8 @@ func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	at, err := strconv.ParseFloat(r.FormValue("at"), 64)
 	text := strings.TrimSpace(r.FormValue("text"))
-	if err != nil || text == "" || !versionTag.MatchString(r.FormValue("version")) {
-		fail(w, errors.New("a comment needs a version, a time and some text"), http.StatusBadRequest)
+	if err != nil || math.IsNaN(at) || math.IsInf(at, 0) || at < 0 || text == "" || !versionTag.MatchString(r.FormValue("version")) {
+		fail(w, errors.New("a comment needs a version, a non-negative time and some text"), http.StatusBadRequest)
 		return
 	}
 	var drawing []byte
