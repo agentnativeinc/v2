@@ -34,7 +34,7 @@ func (s *diffServer) listComments(w http.ResponseWriter, _ *http.Request) {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	sendJSON(w, append([]comment{}, cs...))
+	sendJSON(w, slices.DeleteFunc(append([]comment{}, cs...), func(c comment) bool { return !c.on(s.branch) }))
 }
 
 // addComment takes a form: version, at, text, and optionally a drawing (PNG).
@@ -61,7 +61,11 @@ func (s *diffServer) addComment(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, err := addComment(s.dir, comment{Version: r.FormValue("version"), At: at, Text: text}, drawing)
+	c := comment{Version: r.FormValue("version"), At: at, Text: text}
+	if s.branch != "main" {
+		c.Branch = s.branch
+	}
+	c, err = addComment(s.dir, c, drawing)
 	if err != nil {
 		fail(w, err, http.StatusInternalServerError)
 		return
@@ -100,7 +104,7 @@ func (s *diffServer) editComment(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, http.StatusInternalServerError)
 		return
 	}
-	sendJSON(w, append([]comment{}, cs...))
+	sendJSON(w, slices.DeleteFunc(append([]comment{}, cs...), func(c comment) bool { return !c.on(s.branch) }))
 }
 
 func (s *diffServer) drawing(w http.ResponseWriter, r *http.Request) {

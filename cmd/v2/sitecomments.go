@@ -3,6 +3,7 @@ package main
 // Comments left on v2.video: read from the site, and the ones a save fixed queued until push closes them there.
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +19,11 @@ type siteComment struct {
 	Author  string  `json:"author"`
 	Text    string  `json:"text"`
 	Mine    bool    `json:"mine"`
+	Replies []struct {
+		Author string `json:"author"`
+		Text   string `json:"text"`
+		Mine   bool   `json:"mine"`
+	} `json:"replies"`
 }
 
 var localCommentID = regexp.MustCompile(`^c\d+$`)
@@ -31,8 +37,12 @@ func siteComments(dir string) ([]siteComment, error) {
 	if err != nil {
 		return nil, err
 	}
+	args := map[string]any{"videoId": id}
+	if branch := currentBranch(dir); branch != "main" {
+		args["branch"] = branch
+	}
 	var cs []siteComment
-	if err := l.call("query", "cli:comments", l.authed(map[string]any{"videoId": id}), &cs); err != nil {
+	if err := l.call("query", "cli:comments", l.authed(args), &cs); err != nil {
 		return nil, err
 	}
 	done, err := readSiteDone(dir)
@@ -56,6 +66,8 @@ func siteDoneFile(dir string) string {
 type siteDone struct {
 	ID      string `json:"id"`
 	Version string `json:"version"`
+	// Branch is the branch of Version, "" for main; the site closes comments one branch at a time.
+	Branch string `json:"branch,omitempty"`
 }
 
 func readSiteDone(dir string) ([]siteDone, error) {
@@ -68,9 +80,13 @@ func queueSiteResolves(dir, version string, resolves []string) error {
 	if err != nil {
 		return err
 	}
+	branch := currentBranch(dir)
+	if branch == "main" {
+		branch = ""
+	}
 	for _, id := range resolves {
 		if !localCommentID.MatchString(id) {
-			done = append(done, siteDone{id, version})
+			done = append(done, siteDone{id, version, branch})
 		}
 	}
 	if len(done) == 0 {
@@ -87,8 +103,18 @@ func sendSiteResolves(dir string, l login, videoID string) error {
 	if err != nil || len(done) == 0 {
 		return err
 	}
-	if err := l.call("mutation", "cli:resolveComments", l.authed(map[string]any{"videoId": videoID, "done": done}), nil); err != nil {
-		return err
+	byBranch := map[string][]map[string]string{}
+	for _, d := range done {
+		byBranch[d.Branch] = append(byBranch[d.Branch], map[string]string{"id": d.ID, "version": d.Version})
+	}
+	for _, branch := range slices.Sorted(maps.Keys(byBranch)) {
+		args := map[string]any{"videoId": videoID, "done": byBranch[branch]}
+		if branch != "" {
+			args["branch"] = branch
+		}
+		if err := l.call("mutation", "cli:resolveComments", l.authed(args), nil); err != nil {
+			return err
+		}
 	}
 	return os.Remove(siteDoneFile(dir))
 }

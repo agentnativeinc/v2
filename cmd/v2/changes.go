@@ -119,7 +119,7 @@ func describe(changes []change) string {
 		switch {
 		case c.Kind == "cut":
 			parts = append(parts, fmt.Sprintf("cut %s %ss %s", timecode(*c.From), strconv.FormatFloat(c.Removed, 'f', -1, 64), c.Text))
-		case c.From == nil:
+		case c.From == nil || c.To == nil: // a hand-made commit.json can have one without the other
 			parts = append(parts, c.Text)
 		case *c.From == *c.To:
 			parts = append(parts, timecode(*c.From)+" "+text)

@@ -15,11 +15,29 @@ import (
 	"github.com/agentnativeinc/v2/internal/store"
 )
 
-// whoami is what cli:whoami says about the signed-in account; nil until a login is approved.
-// A site too old to send the storage numbers leaves them nil.
-type whoami struct {
-	Name, Email             string
+// account is a person's or an organization's. A site too old to send the storage numbers leaves them nil.
+type account struct {
+	Name                    string
 	StoredBytes, LimitBytes *float64
+}
+
+// whoami is what cli:whoami says about the signed-in person; nil until a login is approved.
+type whoami struct {
+	account
+
+	Email string
+	Orgs  []org
+}
+
+func askWho(l login) (whoami, error) {
+	var who *whoami
+	if err := l.call("query", "cli:whoami", l.authed(map[string]any{}), &who); err != nil {
+		return whoami{}, err
+	}
+	if who == nil {
+		return whoami{}, errSignedOut
+	}
+	return *who, nil
 }
 
 const discordInvite = "https://discord.gg/yfjtP6wSgP"

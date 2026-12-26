@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // checkImported verifies the file landed with the right bytes, is recorded, and is in the store.
@@ -94,9 +95,19 @@ func mountDisk(t *testing.T, d disk) string {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	mnt := strings.TrimSpace(lines[len(lines)-1][strings.LastIndex(lines[len(lines)-1], "\t")+1:])
 	t.Cleanup(func() {
-		if out, err := exec.Command("hdiutil", "detach", mnt, "-force").CombinedOutput(); err != nil {
-			t.Errorf("detach %s: %s", mnt, out)
+		var out []byte
+		var err error
+		for range 10 {
+			out, err = exec.Command("hdiutil", "detach", mnt, "-force").CombinedOutput()
+			if err == nil {
+				return
+			}
+			if !strings.Contains(string(out), "Resource busy") {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
 		}
+		t.Errorf("detach %s: %s", mnt, out)
 	})
 	return mnt
 }

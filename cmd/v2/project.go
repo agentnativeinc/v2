@@ -42,6 +42,8 @@ type commitInfo struct {
 	Assemble string   `json:"assemble"`
 	Render   string   `json:"render,omitempty"`
 	SavedAt  string   `json:"saved_at"`
+	// From is set on main's version made by merging a branch.
+	From *mergedFrom `json:"from,omitempty"`
 }
 
 // findProject returns the project folder that holds dir, looking up from dir like git does.

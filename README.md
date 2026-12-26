@@ -1,3 +1,5 @@
+<img src="plugin/.claude-plugin/icon.png" alt="v2 logo" width="96" height="96">
+
 # v2
 
 v2 saves every version of a video project. Code and text go through git. Footage, music and renders go into v2's own store. Any version comes back exactly.
@@ -24,6 +26,7 @@ v2 log                  # list versions, newest first
 v2 diff                 # watch, compare and comment in the browser
 v2 restore v3            # bring back version 3 exactly, saved as a new version
 v2 push                 # upload to v2.video and print a private link
+v2 push --org acme      # the same for a new video that belongs to your organization
 ```
 
 Run `v2 --help` for every command.

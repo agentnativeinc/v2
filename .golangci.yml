@@ -2,7 +2,6 @@ version: "2"
 linters:
   default: all
   disable:
-    - depguard # no banned-import policy to enforce
     - exhaustruct # zero values are meaningful in Go; listing every field adds noise
     - varnamelen # short names in short scopes are idiomatic Go
     - wsl # whitespace style only
@@ -28,6 +27,18 @@ linters:
     - goconst # folder names, change kinds and API argument keys read clearer inline
     - gomodguard # deprecated; default: all still enables it
   settings:
+    depguard:
+      rules:
+        tests-are-e2e:
+          files: ["$test", "!**/e2e/**"]
+          deny:
+            - pkg: testing
+              desc: "tests live in e2e/ and drive the built binary with v2(t, dir, env, args...) from e2e/helpers_test.go; move this test there"
+        e2e-drives-the-binary:
+          files: ["**/e2e/**"]
+          deny:
+            - pkg: github.com/agentnativeinc/v2
+              desc: "e2e tests run the built binary, not its packages; call v2(t, dir, env, args...) from e2e/helpers_test.go instead"
     gosec:
       excludes:
         - G204 # v2 runs git and ffmpeg with arguments it builds; that's the job

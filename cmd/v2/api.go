@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultServer = "https://festive-scorpion-564.convex.cloud"
+	defaultServer = "https://festive-scorpion-564.convex.cloud" // public-ok: every released binary calls it
 	defaultSite   = "https://v2.video"
 	// Storage takes at most 10,000 parts per file, so 64 MiB parts cover a file up to 625 GiB.
 	partSize = 64 << 20
@@ -38,6 +38,7 @@ var (
 	errStalled = fmt.Errorf("no data moved for %v", stallTimeout)
 	// errUnreachable is a call that never got an answer, so an upload it was finishing may still be resumed.
 	errUnreachable = errors.New("can't reach v2.video")
+	errSignedOut   = errors.New("not signed in; run `v2 login` first")
 )
 
 type login struct {
@@ -61,7 +62,7 @@ func readLogin() (login, error) {
 		return l, err
 	}
 	if l.Token == "" {
-		return l, errors.New("not signed in; run `v2 login` first")
+		return l, errSignedOut
 	}
 	return l, nil
 }

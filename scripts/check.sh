@@ -24,5 +24,6 @@ zizmor --min-severity low .github
 echo "== text"
 typos
 gitleaks dir . --no-banner --redact
+scripts/public-words.sh
 
 echo "all checks passed"

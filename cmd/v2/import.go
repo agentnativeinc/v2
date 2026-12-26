@@ -16,6 +16,11 @@ func runImport(dir string, files []string, as string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockProject(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if as != "" && len(files) > 1 {
 		return errors.New("--as needs exactly one file")
 	}

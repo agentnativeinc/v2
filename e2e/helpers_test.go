@@ -49,8 +49,14 @@ func mustRun(t *testing.T, dir string, env []string, args ...string) string {
 // refused runs v2 in dir, fails the test unless it exits 1 naming every want, and checks it made no version.
 func refused(t *testing.T, dir string, args []string, want ...string) {
 	t.Helper()
-	tags := git(t, dir, "tag", "--list")
-	out, code := v2(t, dir, gitIdentity, args...)
+	refusedAs(t, dir, gitIdentity, args, want...)
+}
+
+// refusedAs is refused for v2 run with env, as someone signed in.
+func refusedAs(t *testing.T, dir string, env, args []string, want ...string) {
+	t.Helper()
+	tags := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/")
+	out, code := v2(t, dir, env, args...)
 	if code != 1 {
 		t.Fatalf("%v: want refusal, got exit %d: %s", args, code, out)
 	}
@@ -59,7 +65,7 @@ func refused(t *testing.T, dir string, args []string, want ...string) {
 			t.Fatalf("%v: output should mention %q:\n%s", args, w, out)
 		}
 	}
-	if after := git(t, dir, "tag", "--list"); after != tags {
+	if after := git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/"); after != tags {
 		t.Fatalf("%v: a refusal changed the versions from %q to %q", args, tags, after)
 	}
 }
@@ -84,7 +90,8 @@ func restore(t *testing.T, dir, v string) string {
 
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)
+	// Detached gc or maintenance would write into dir after the test removes it, as v2's own git (gitx) never does.
+	args = append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false"}, args...)
 	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %s", args, out)
@@ -241,4 +248,23 @@ func commentForm(t *testing.T, fields map[string]string, drawing []byte) (*bytes
 	}
 	must(t, form.Close())
 	return &body, form.FormDataContentType()
+}
+
+// stopAt is env with a git first on PATH that kills v2, its parent, the way Ctrl-C or a closed laptop
+// stops it: at the git run whose arguments contain match, before it runs, or, with after, at the git
+// run after that one.
+func stopAt(t *testing.T, env []string, match string, after bool) []string {
+	t.Helper()
+	gitBin, err := exec.LookPath("git")
+	must(t, err)
+	shim := t.TempDir()
+	seen := filepath.Join(shim, "seen")
+	script := "#!/bin/sh\nif [ -e " + seen + " ]; then kill -9 $PPID; exit 1; fi\ncase \"$*\" in *\"" + match + "\"*) "
+	if after {
+		script += "touch " + seen + ";; esac\n"
+	} else {
+		script += "kill -9 $PPID; exit 1;; esac\n"
+	}
+	must(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script+"exec "+gitBin+" \"$@\"\n"), 0o755))
+	return append(slices.Clone(env), "PATH="+shim+":"+os.Getenv("PATH"))
 }
