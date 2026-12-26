@@ -198,6 +198,23 @@ func TestInitTeachesAgents(t *testing.T) {
 	}
 }
 
+// A section whose end marker was deleted or edited by hand must still be refreshed: init must not
+// mistake the leftover start marker for "already up to date" and leave the stale text in place.
+func TestInitRefreshesASectionMissingItsEndMarker(t *testing.T) {
+	dir := t.TempDir()
+	broken := "# Alice's rules\n<!-- v2: start -->\nuse --changes and preview\nmy notes after\n"
+	put(t, dir, "AGENTS.md", broken)
+	mustRun(t, dir, nil, "init")
+	agents := read(t, filepath.Join(dir, "AGENTS.md"))
+	if strings.Contains(agents, "--changes") {
+		t.Fatalf("the stale section should have been replaced:\n%s", agents)
+	}
+	if !strings.HasPrefix(agents, "# Alice's rules\n<!-- v2: start -->") || !strings.Contains(agents, "v2 save -m") ||
+		strings.Count(agents, "<!-- v2: start -->") != 1 || strings.Count(agents, "<!-- v2: end -->") != 1 {
+		t.Fatalf("init should refresh a section with no end marker, with one start and one end:\n%s", agents)
+	}
+}
+
 func TestNeedsFFmpeg(t *testing.T) {
 	needsApt(t)
 	bare := pathWith(t, "git", "apt")
