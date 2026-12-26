@@ -282,6 +282,10 @@ Two outside reviewers, given only the code and docs, both said the core is right
 - **React + Vite.** It is the same stack as v2.video, so the player and comment column can move to the site later. Measured at 240 KB JS (75 KB gzipped) against the old 30 KB page. The binary grows by about that, and only `v2 diff` ever reads it. `dist/` isn't committed, and the build steps say to build it first.
 - Checked with a fresh `claude -p` in a copy of a test project. It found both comments, read the drawing correctly ("circles the gap between the title and the card") and planned `--resolves c1 --resolves c2`.
 
+## Image attachments in comments (2026-12-05)
+- **Comments can include one image attachment in addition to a frame drawing.** The page sends the image as multipart data, and the local diff server keeps it beside the comment in `.v2/comments/` until the comment is deleted or cleared by a save.
+- **The server chooses the file type and name.** Only PNG, JPEG, GIF and WebP content up to 10 MB is accepted; filenames from the browser are never used for storage. This keeps the temporary comment folder safe and lets the existing `/comments/` route serve both drawings and attachments.
+
 ## The change timeline: "Paper" (2026-10-29, decided from six prototype rounds)
 - **Direction:** under each version's video sits an editor-style timeline. It has a lane per kind (Text, Captions, Graphics, Video, Voice, Music, SFX, plus "All" for whole-video changes) and one block per change showing what it is, not frames. Text blocks show the quoted words, sound blocks show the real loudness of that stretch, and the rest show an icon and a few words. It is dark, on the page's own surface.
 - **It follows the video.** The playhead and the blocks on screen light up as it plays. Click or drag the ruler or an empty track to scrub, and click a block to play from it. One line under the lanes carries the words (full sentence, file, time) for what's playing, or for what you point at when paused. Overlaps stack into "Text 2" like an editor. Cuts are red marks on the ruler.

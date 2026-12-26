@@ -234,6 +234,10 @@ func envValue(env []string, key string) string {
 
 // commentForm is the multipart body the diff page posts for a comment, and its content type.
 func commentForm(t *testing.T, fields map[string]string, drawing []byte) (*bytes.Buffer, string) {
+	return commentFormWithAttachment(t, fields, drawing, nil, "")
+}
+
+func commentFormWithAttachment(t *testing.T, fields map[string]string, drawing, attachment []byte, filename string) (*bytes.Buffer, string) {
 	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -244,6 +248,12 @@ func commentForm(t *testing.T, fields map[string]string, drawing []byte) (*bytes
 		f, err := form.CreateFormFile("drawing", "frame.png")
 		must(t, err)
 		_, err = f.Write(drawing)
+		must(t, err)
+	}
+	if attachment != nil {
+		f, err := form.CreateFormFile("attachment", filename)
+		must(t, err)
+		_, err = f.Write(attachment)
 		must(t, err)
 	}
 	must(t, form.Close())
