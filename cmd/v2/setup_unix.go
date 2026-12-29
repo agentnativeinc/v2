@@ -9,7 +9,6 @@ import (
 	"syscall"
 )
 
-// killTreeOnCancel makes canceling cmd stop it and every process it started.
 func killTreeOnCancel(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

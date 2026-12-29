@@ -130,25 +130,30 @@ func spellsV2(name string) bool {
 	return strings.EqualFold(strings.TrimRight(name, ". "), ".v2")
 }
 
-// isV2 says whether top, a name at the top of the project in dir, is its .v2 folder v2 (nil when
-// there is none): spelled as one, or another name for the same folder, such as a Windows short name.
-func isV2(dir, top string, v2 os.FileInfo) bool {
-	if spellsV2(top) {
-		return true
+// v2Folder says whether a name at the top of the project in dir is its .v2 folder: spelled as one, or
+// another name Windows has for the same folder, such as its short name. A name nothing on disk answers
+// to can't be another name for .v2.
+func v2Folder(dir string) func(top string) bool {
+	v2, v2Err := os.Lstat(filepath.Join(dir, ".v2"))
+	same := map[string]bool{}
+	return func(top string) bool {
+		if spellsV2(top) {
+			return true
+		}
+		if is, ok := same[top]; ok {
+			return is
+		}
+		fi, err := os.Lstat(filepath.Join(dir, top))
+		same[top] = err == nil && v2Err == nil && os.SameFile(fi, v2)
+		return same[top]
 	}
-	if v2 == nil {
-		return false
-	}
-	fi, err := os.Lstat(filepath.Join(dir, top))
-	return err == nil && os.SameFile(fi, v2)
 }
 
 // writable is insideProject, and it also refuses going through anything that isn't a real folder,
-// so a link can't send a write somewhere else, like .git/config, or into .v2 by another name.
+// so a link can't send a write somewhere else, like .git/config.
 func writable(dir, p string) bool {
 	parts := strings.Split(p, "/")
-	v2, _ := os.Lstat(filepath.Join(dir, ".v2"))
-	if !insideProject(p) || isV2(dir, parts[0], v2) {
+	if !insideProject(p) || v2Folder(dir)(parts[0]) {
 		return false
 	}
 	here := dir

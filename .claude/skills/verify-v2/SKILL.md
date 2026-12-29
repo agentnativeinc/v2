@@ -102,7 +102,7 @@ HOME="$V2_VERIFY_DIR/home-e2e" V2_OLD_BIN="$V2_VERIFY_DIR/old/bin/v2" V2_SERVER=
 
 Without `V2_OLD_BIN` that test skips, so look for `--- PASS`, not just `ok`. The test runs the release binary with the environment it was given, and a release build checks for updates once a day and notes that in its config folder. So the command gives it a throwaway `HOME` (keeping Go's caches) and the dead `V2_SERVER`, which keeps your real v2 folder untouched and the check away from production. Use the same three settings for a full `go test ./...` with `V2_OLD_BIN` set. To check by hand, use `V2_BIN="$V2_VERIFY_DIR/old/bin/v2" scripts/verify.sh run ...` for the release's turns: see [features/restore.md](features/restore.md).
 
-**Windows.** `scripts/verify.sh` is POSIX shell. On Windows the e2e suite is the driver: see [features/windows.md](features/windows.md).
+**Windows:** [features/windows.md](features/windows.md).
 
 Before committing, run `scripts/check.sh` (every linter CI runs).
 

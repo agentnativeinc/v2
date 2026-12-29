@@ -34,7 +34,6 @@ func lockRange(f *os.File, flags uint32) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|flags, 0, 1, 0, new(windows.Overlapped))
 }
 
-// tryLockFile takes f's lock if no one holds it, and says whether it did.
 func tryLockFile(f *os.File) (bool, error) {
 	err := lockRange(f, windows.LOCKFILE_FAIL_IMMEDIATELY)
 	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
@@ -43,7 +42,6 @@ func tryLockFile(f *os.File) (bool, error) {
 	return err == nil, err
 }
 
-// lockFile waits for f's lock.
 func lockFile(f *os.File) error {
 	return lockRange(f, 0)
 }

@@ -11,8 +11,8 @@ const (
 	ReleaseFile = "v2-linux-" + runtime.GOARCH
 	// Opener opens a URL in the browser.
 	Opener = "xdg-open"
-	// ReleaseBinary is unused: ReleaseFile is the binary itself.
-	ReleaseBinary = "v2"
+	// ReleaseMember is empty: ReleaseFile is v2 itself.
+	ReleaseMember = ""
 )
 
 var installers = []struct{ bin, install string }{

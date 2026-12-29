@@ -3,10 +3,10 @@ package platform
 import "runtime"
 
 const (
-	// ReleaseFile is a zip holding v2.exe, as the Mac's holds v2.
+	// ReleaseFile is a zip holding ReleaseMember.
 	ReleaseFile = "v2-windows-" + runtime.GOARCH + ".zip"
-	// ReleaseBinary is the name of v2 inside ReleaseFile.
-	ReleaseBinary = "v2.exe"
+	// ReleaseMember is v2's name inside ReleaseFile.
+	ReleaseMember = "v2.exe"
 	// Opener opens a URL in the default browser. explorer exits 1 even when it worked, which
 	// doesn't matter: v2 starts it best effort and prints the URL either way.
 	Opener = "explorer"

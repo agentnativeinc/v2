@@ -238,7 +238,7 @@ func refusedTree(dir, rev string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v2, _ := os.Lstat(filepath.Join(dir, ".v2"))
+	isV2 := v2Folder(dir)
 	for _, e := range entries {
 		if gitWontCheckOut(e.path, e.mode == "120000") {
 			return fmt.Sprintf("git won't check out %q", e.path), nil
@@ -246,7 +246,7 @@ func refusedTree(dir, rev string) (string, error) {
 		// On exFAT the Mac writes ._name next to each of v2's records, and v0.9.2 saved them.
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
-		if isV2(dir, top, v2) && !slices.Contains(v2Records, e.path) && !macFile {
+		if isV2(top) && !slices.Contains(v2Records, e.path) && !macFile {
 			return e.path + " is inside .v2, where only v2's own records belong", nil
 		}
 		if e.mode != "120000" {

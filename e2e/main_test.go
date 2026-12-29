@@ -20,10 +20,8 @@ var (
 // exe is what a program's file name ends in here: Windows runs only .exe files.
 var exe = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
 
-// pathSep joins PATH entries: ':' everywhere but Windows, where ':' is in C:\.
 const pathSep = string(os.PathListSeparator)
 
-// skipOnWindows skips a test whose setup Windows can't build.
 func skipOnWindows(t *testing.T, why string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -74,7 +72,7 @@ func isolateHome() string {
 		err = errors.Join(err, os.Setenv(names[i], strings.TrimSpace(value)))
 	}
 	err = errors.Join(err, os.Setenv("HOME", home))
-	if runtime.GOOS == "windows" { // a test that sets no HOME must not touch the developer's real login either
+	if runtime.GOOS == "windows" {
 		err = errors.Join(err,
 			os.Setenv("USERPROFILE", home),
 			os.Setenv("APPDATA", filepath.Join(home, "appdata")),

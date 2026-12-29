@@ -186,14 +186,14 @@ func fetchVerified(v string) ([]byte, error) {
 
 // unpack returns the v2 binary in a release file: the v2 inside a zip, or the file itself.
 func unpack(file []byte) ([]byte, error) {
-	if !strings.HasSuffix(platform.ReleaseFile, ".zip") {
+	if platform.ReleaseMember == "" {
 		return file, nil
 	}
 	zr, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
 		return nil, err
 	}
-	f, err := zr.Open(platform.ReleaseBinary)
+	f, err := zr.Open(platform.ReleaseMember)
 	if err != nil {
 		return nil, fmt.Errorf("%s has no v2 inside: %w", platform.ReleaseFile, err)
 	}

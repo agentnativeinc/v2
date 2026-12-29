@@ -19,7 +19,6 @@ func openLock(lockPath string) (*os.File, error) {
 	return f, err
 }
 
-// tryLockFile takes f's lock if no one holds it, and says whether it did.
 func tryLockFile(f *os.File) (bool, error) {
 	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EINTR) {
@@ -28,7 +27,6 @@ func tryLockFile(f *os.File) (bool, error) {
 	return err == nil, err
 }
 
-// lockFile waits for f's lock.
 func lockFile(f *os.File) error {
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
