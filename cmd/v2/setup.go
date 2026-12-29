@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -404,15 +403,6 @@ func codexExtraCLI() string {
 	return ""
 }
 
-func isExecutableFile(path string) bool {
-	if path == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-
-	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
-}
-
 func findAgentCLI(name, home, extraPath string) string {
 	if path, err := exec.LookPath(name); err == nil {
 		return path
@@ -423,8 +413,9 @@ func findAgentCLI(name, home, extraPath string) string {
 		extraPath,
 	}
 	for _, candidate := range candidates {
-		if isExecutableFile(candidate) {
-			return candidate
+		// LookPath on a full path checks it runs: the execute bit, or on Windows an extension in PATHEXT.
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
 		}
 	}
 
@@ -493,18 +484,7 @@ func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...stri
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = buildCLIEnv(envOverrides)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
-		return err
-	}
+	killTreeOnCancel(cmd)
 	cmd.WaitDelay = cliWaitDelay
 	err := cmd.Run()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

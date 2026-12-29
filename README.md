@@ -14,6 +14,18 @@ macOS and Linux:
 curl -fsSL https://v2.video/install.sh | sh
 ```
 
+Windows x64 (native, no WSL), until v2.video offers it: build it in PowerShell from a clone of this repo.
+
+```powershell
+winget install Git.Git Gyan.FFmpeg GoLang.Go OpenJS.NodeJS.LTS
+# open a new terminal so the tools are on PATH, then:
+cd web; npm ci; npm run build; cd ..
+go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\.local\bin", "User")
+# open a new terminal, then:
+v2 setup
+```
+
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 
 ## Use

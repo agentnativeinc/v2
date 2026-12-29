@@ -69,7 +69,7 @@ func Place(dest string, fill func(tmp string) error) error {
 
 // Path is where the object with this hash lives in the store.
 func Path(dir, sum string) string {
-	return filepath.Join(dir, sum[:2], sum[2:])
+	return filepath.Join(dir, sum[:2], fileName(sum[2:]))
 }
 
 // Sum returns the sha256 of b, in hex.

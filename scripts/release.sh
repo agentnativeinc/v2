@@ -9,7 +9,7 @@ ACCOUNT=${V2_RELEASE_ACCOUNT:?set V2_RELEASE_ACCOUNT}
 KEY=${V2_SIGNING_KEY:?set V2_SIGNING_KEY}
 ROOT=$(pwd)
 # The release's downloads. checksums.txt and checksums.txt.sig go up beside them.
-FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64"
+FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64 v2-windows-amd64.zip"
 
 echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || {
   echo "version must look like v0.9.0" >&2
@@ -44,6 +44,18 @@ for a in arm64 amd64; do
       exit 1
     }
 done
+# Windows gets a zip holding v2.exe, the name v2 update looks for inside it. It can't run here, so its build
+# record must say Windows x64 and the file must hold $V (-trimpath leaves -ldflags out of the record).
+mkdir "$D/win"
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=$V" -o "$D/win/v2.exe" ./cmd/v2
+case $(go version -m "$D/win/v2.exe") in
+*GOARCH=amd64*GOOS=windows*) grep -aqF "$V" "$D/win/v2.exe" ;;
+*) false ;;
+esac || {
+  echo "the built v2.exe isn't a Windows x64 build of $V" >&2
+  exit 1
+}
+(cd "$D/win" && zip -q "$D/v2-windows-amd64.zip" v2.exe)
 lipo -create -output "$D/v2" "$D/v2-arm64" "$D/v2-amd64"
 [ "$("$D/v2" --version)" = "v2 version $V" ] || {
   echo "the built v2 doesn't report $V" >&2

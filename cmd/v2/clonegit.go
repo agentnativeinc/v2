@@ -238,6 +238,7 @@ func refusedTree(dir, rev string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	v2, _ := os.Lstat(filepath.Join(dir, ".v2"))
 	for _, e := range entries {
 		if gitWontCheckOut(e.path, e.mode == "120000") {
 			return fmt.Sprintf("git won't check out %q", e.path), nil
@@ -245,7 +246,7 @@ func refusedTree(dir, rev string) (string, error) {
 		// On exFAT the Mac writes ._name next to each of v2's records, and v0.9.2 saved them.
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
-		if strings.EqualFold(top, ".v2") && !slices.Contains(v2Records, e.path) && !macFile {
+		if isV2(dir, top, v2) && !slices.Contains(v2Records, e.path) && !macFile {
 			return e.path + " is inside .v2, where only v2's own records belong", nil
 		}
 		if e.mode != "120000" {
@@ -285,10 +286,13 @@ func refusedLink(p, target string) string {
 		}
 	}
 	inside := path.Join(path.Dir(p), target)
-	if path.IsAbs(target) || inside == ".." || strings.HasPrefix(inside, "../") {
+	// Windows reads a backslash or a drive (C:) in a target as a way out, so a backslash is refused on
+	// every OS: the project may be cloned on Windows later.
+	if path.IsAbs(target) || inside == ".." || strings.HasPrefix(inside, "../") ||
+		strings.Contains(target, `\`) || filepath.VolumeName(target) != "" {
 		return outside
 	}
-	if top, _, _ := strings.Cut(inside, "/"); strings.EqualFold(top, ".git") || strings.EqualFold(top, ".v2") {
+	if top, _, _ := strings.Cut(inside, "/"); hfsDot(top, "git") || ntfsDotGit(top) || spellsV2(top) {
 		return fmt.Sprintf("the symlink %s points into .git or .v2", p)
 	}
 	return ""

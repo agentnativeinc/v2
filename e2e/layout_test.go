@@ -373,6 +373,7 @@ func TestV2ignoreIsReadLikeGitignore(t *testing.T) {
 // A line break in a media file's name would split its .gitignore line in two; the second half
 // ("Video.tsx" here) would then hide every file with that name, so the save refuses instead.
 func TestLineBreakInMediaNameIsRefused(t *testing.T) {
+	skipOnWindows(t, "a file name can't hold a line break")
 	dir := t.TempDir()
 	newProject(t, dir)
 	put(t, dir, "src/Video.tsx", "a\n")

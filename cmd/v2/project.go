@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/agentnativeinc/v2/internal/walk"
@@ -118,21 +117,40 @@ func writeJSON(path string, v any) error {
 var validSum = regexp.MustCompile(`^([0-9a-f]{64}|unhashed:[A-Za-z0-9_-]+)$`)
 
 // insideProject refuses paths that aren't inside the project: older uploads recorded absolute ones, and a
-// stranger's project could name .git/hooks.
+// stranger's project could name .git/hooks, or .v2, under any name Windows reads as either. IsLocal
+// also refuses, on Windows, a ":" (a stream or a drive) and device names such as NUL.
 func insideProject(p string) bool {
-	parts := strings.Split(p, "/")
-	return !strings.EqualFold(parts[0], ".v2") && !slices.ContainsFunc(parts, func(part string) bool {
-		return part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") || strings.Contains(part, `\`)
-	})
+	top, _, _ := strings.Cut(p, "/")
+	return filepath.IsLocal(p) && !strings.Contains(p, `\`) && !gitWontCheckOut(p, false) && !spellsV2(top)
+}
+
+// spellsV2 says whether name reads as .v2: in any case, and with the trailing dots and spaces Windows
+// drops. Like git's protection of .git, this holds on every OS, so a project stays safe to clone on any.
+func spellsV2(name string) bool {
+	return strings.EqualFold(strings.TrimRight(name, ". "), ".v2")
+}
+
+// isV2 says whether top, a name at the top of the project in dir, is its .v2 folder v2 (nil when
+// there is none): spelled as one, or another name for the same folder, such as a Windows short name.
+func isV2(dir, top string, v2 os.FileInfo) bool {
+	if spellsV2(top) {
+		return true
+	}
+	if v2 == nil {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(dir, top))
+	return err == nil && os.SameFile(fi, v2)
 }
 
 // writable is insideProject, and it also refuses going through anything that isn't a real folder,
-// so a link can't send a write somewhere else, like .git/config.
+// so a link can't send a write somewhere else, like .git/config, or into .v2 by another name.
 func writable(dir, p string) bool {
-	if !insideProject(p) {
+	parts := strings.Split(p, "/")
+	v2, _ := os.Lstat(filepath.Join(dir, ".v2"))
+	if !insideProject(p) || isV2(dir, parts[0], v2) {
 		return false
 	}
-	parts := strings.Split(p, "/")
 	here := dir
 	for i, part := range parts {
 		here = filepath.Join(here, part)

@@ -142,7 +142,8 @@ func TestDrawingPathStaysInComments(t *testing.T) {
 	save(t, proj, "-m", "one", "--change", "one")
 	outside := filepath.Join(t.TempDir(), "precious.txt")
 	must(t, os.WriteFile(outside, []byte("keep"), 0o644))
-	climb := strings.Repeat("../", 40) + strings.TrimPrefix(outside, "/")
+	// Forward slashes and no drive letter, so the path is valid inside JSON on Windows too.
+	climb := strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(outside[len(filepath.VolumeName(outside)):]), "/")
 	put(t, proj, ".v2/comments/comments.json", `[{"id":"c1","version":"v1","at":1,"text":"open","drawing":"`+climb+`","created_at":"x"},`+
 		`{"id":"c2","version":"v1","at":1,"text":"done","drawing":"`+climb+`","created_at":"x","done_in":"v1"}]`)
 

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/agentnativeinc/v2/internal/walk"
 )
@@ -27,10 +26,10 @@ func lockProject(dir string) (func(), error) {
 			return nil, err
 		}
 		unlock := func() {
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			unlockFile(f)
 			_ = f.Close()
 		}
-		if err := flockExclusive(int(f.Fd())); err != nil {
+		if err := lockExclusive(f); err != nil {
 			_ = f.Close()
 			return nil, err
 		}
@@ -80,12 +79,7 @@ func openLockFile(v2Dir, lockPath string) (*os.File, error) {
 		return nil, err
 	}
 
-	// O_NONBLOCK prevents hanging on a FIFO swapped in after Lstat. Try O_RDWR first (needed by
-	// flock over NFS), falling back to O_RDONLY for 0444 lock files on local disks.
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
-	if errors.Is(err, os.ErrPermission) {
-		f, err = os.OpenFile(lockPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
-	}
+	f, err := openLock(lockPath)
 	if err != nil {
 		return nil, err
 	}
@@ -99,19 +93,12 @@ func openLockFile(v2Dir, lockPath string) (*os.File, error) {
 	return f, nil
 }
 
-func flockExclusive(fd int) error {
-	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-		return nil
-	} else if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+func lockExclusive(f *os.File) error {
+	if locked, err := tryLockFile(f); locked || err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "waiting for another v2 command in this folder...")
-	for {
-		err := syscall.Flock(fd, syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			return err
-		}
-	}
+	return lockFile(f)
 }
 
 func sameLockInode(f *os.File, lockPath string) bool {

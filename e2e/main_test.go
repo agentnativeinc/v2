@@ -12,20 +12,44 @@ import (
 	"testing"
 )
 
-var bin string
+var (
+	bin    string
+	binDir string
+)
+
+// exe is what a program's file name ends in here: Windows runs only .exe files.
+var exe = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
+
+// pathSep joins PATH entries: ':' everywhere but Windows, where ':' is in C:\.
+const pathSep = string(os.PathListSeparator)
+
+// skipOnWindows skips a test whose setup Windows can't build.
+func skipOnWindows(t *testing.T, why string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows: " + why)
+	}
+}
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "v2bin")
+	emptyGitConfig := filepath.Join(dir, "gitconfig")
+	if err == nil {
+		err = os.WriteFile(emptyGitConfig, nil, 0o644)
+	}
 	if err = errors.Join(err,
 		// Behave like a fresh machine: no global ignores or identity from the developer's git config.
-		os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null"),
+		os.Setenv("GIT_CONFIG_GLOBAL", emptyGitConfig),
 		os.Setenv("GIT_CONFIG_NOSYSTEM", "1"),
 		// Linux reads config from here before HOME, so a test's logout would delete the developer's real login.
 		os.Unsetenv("XDG_CONFIG_HOME"),
+		os.Unsetenv("CLAUDE_CONFIG_DIR"),
+		os.Unsetenv("CODEX_HOME"),
 	); err != nil {
 		panic(err)
 	}
-	bin = filepath.Join(dir, "v2")
+	binDir = dir
+	bin = filepath.Join(dir, "v2"+exe)
 	goBuild(bin, "-X main.macOSCodexCLI=")
 	home := isolateHome()
 	code := m.Run()
@@ -47,9 +71,17 @@ func isolateHome() string {
 		panic(err)
 	}
 	for i, value := range strings.Split(strings.TrimSpace(string(values)), "\n") {
-		err = errors.Join(err, os.Setenv(names[i], value))
+		err = errors.Join(err, os.Setenv(names[i], strings.TrimSpace(value)))
 	}
-	if err = errors.Join(err, os.Setenv("HOME", home)); err != nil {
+	err = errors.Join(err, os.Setenv("HOME", home))
+	if runtime.GOOS == "windows" { // a test that sets no HOME must not touch the developer's real login either
+		err = errors.Join(err,
+			os.Setenv("USERPROFILE", home),
+			os.Setenv("APPDATA", filepath.Join(home, "appdata")),
+			os.Setenv("LOCALAPPDATA", filepath.Join(home, "localappdata")),
+		)
+	}
+	if err != nil {
 		panic(err)
 	}
 	return home
@@ -109,13 +141,18 @@ func TestInitKeepsExistingRepo(t *testing.T) {
 	}
 }
 
-// pathWith is a folder holding links to just these tools, for a PATH that lacks the rest.
+// pathWith is a folder holding just these tools, for a PATH that lacks the rest.
+// Windows uses a compiled executable forwarder so tools like git.exe keep their sibling paths without symlinks.
 func pathWith(t *testing.T, tools ...string) string {
 	t.Helper()
 	bare := t.TempDir()
 	for _, tool := range tools {
 		if p, err := exec.LookPath(tool); err == nil {
-			must(t, os.Symlink(p, filepath.Join(bare, tool)))
+			if runtime.GOOS == "windows" {
+				installToolShim(t, bare, tool, p)
+			} else {
+				must(t, os.Symlink(p, filepath.Join(bare, filepath.Base(p))))
+			}
 		}
 	}
 	return bare
@@ -125,6 +162,9 @@ func pathWith(t *testing.T, tools ...string) string {
 func installHint(pkg string) string {
 	if runtime.GOOS == "darwin" {
 		return map[string]string{"git": "`xcode-select --install`", "ffmpeg": "`brew install ffmpeg`"}[pkg]
+	}
+	if runtime.GOOS == "windows" {
+		return map[string]string{"git": "`winget install Git.Git`", "ffmpeg": "`winget install Gyan.FFmpeg`"}[pkg]
 	}
 	if os.Geteuid() == 0 {
 		return "`apt install " + pkg + "`"

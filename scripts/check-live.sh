@@ -6,7 +6,7 @@ V=${1:?usage: scripts/check-live.sh vX.Y.Z}
 SITE=${V2_SITE:-https://v2.video}
 T=$(mktemp -d)
 # The release's downloads, as scripts/release.sh uploads them.
-FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64"
+FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64 v2-windows-amd64.zip"
 trap 'rm -rf "$T"' EXIT
 
 # The install.sh from before Linux runs shasum -c on all of checksums.txt, so the Linux lines fail every Mac install.

@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestThreeSaves(t *testing.T) {
@@ -92,7 +90,11 @@ func TestSaveNeedsMessageAndChanges(t *testing.T) {
 func TestSaveWeirdFileNames(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)
-	for _, name := range []string{"assets/imported/take [1].mp4", "assets/imported/a*b?.mov", "assets/imported/trailing .wav "} {
+	names := []string{"assets/imported/take [1].mp4", "assets/imported/a*b?.mov", "assets/imported/trailing .wav "}
+	if runtime.GOOS == "windows" {
+		names = names[:1] // Windows allows no * or ? in a name, nor a trailing space
+	}
+	for _, name := range names {
 		writeRandom(t, filepath.Join(proj, name), 1<<20) // big enough to contain a NUL, like real media
 	}
 	save(t, proj, "-m", "x", "--change", "y")
@@ -329,16 +331,6 @@ func TestSaveDoesNotRereadAnUnchangedFileDatedInTheFuture(t *testing.T) {
 	if got := assets(t, dir)["assets/imported/cam.mp4"].Sha256; got != want {
 		t.Fatal("a rewritten file that was dated in the future was not saved")
 	}
-}
-
-// lastRead is the file's access time, which the disk moves on a read while it is older than the mtime.
-func lastRead(t *testing.T, path string) int64 {
-	t.Helper()
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		t.Fatal(err)
-	}
-	return st.Atim.Nano()
 }
 
 // On a drive that can't hold extended attributes (exFAT, FAT) the Mac keeps them in a ._ file next to
@@ -614,6 +606,6 @@ func TestFailedInitAndLockEdgeCases(t *testing.T) {
 
 	lockPath := filepath.Join(proj, ".v2", ".lock")
 	must(t, os.Remove(lockPath))
-	must(t, syscall.Mkfifo(lockPath, 0o644))
+	makeNonRegularLock(t, lockPath)
 	refused(t, proj, []string{"save", "-m", "v2", "--prompt", "p", "--change", "c"}, "is not a regular file")
 }
