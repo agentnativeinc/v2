@@ -191,7 +191,7 @@ jobs:
     timeout-minutes: 45
     env:
       # Native Windows e2e coverage; POSIX-only shell/chmod/mount tests stay on Unix runners.
-      WINDOWS_TESTS: ^(TestWindows|TestInitTwiceIsSafe|TestInitKeepsExistingRepo|TestNoGitThroughCLI|TestUnknownCommandExits1|TestGuidePrintsTheInstructionsInitWrites|TestInitTeachesAgents|TestNeedsFFmpeg|TestThreeSaves|TestSaveNeedsMessageAndChanges|TestSaveWeirdFileNames|TestSaveTitlePromptsModel|TestCommandsWorkFromASubfolder|TestSaveSkipsAppleDouble|TestConcurrentSavesSerialize|TestRestoreIgnoresLockInPre012Repo|TestConcurrentSaveAndMergeSerialize|TestLog|TestLogShowsCutsFromOldCommitJSON|TestLogOutsideAProject|TestRenderComesBackWithItsVersion|TestSaveNamesARenderUnderAnotherName|TestRestoreExactAndForwardOnly|TestRestoreRefusesUnsavedWork|TestRestoreCorruptObjectChangesNothing|TestRestoreUnknownVersion|TestNodeModulesNeverCommittedOnFirstSave|TestRestoreKeepsIgnoredFilesOutOfGit|TestRestoreKeepsIgnoredFolderAsOneLine|TestSaveStoresStructuredChanges|TestDiffServesVersionsAndRenders|TestDiffRefusesForgedHashes|TestSaveStoresChangeSources|TestDiffServesPosterAndSound|TestCommentsReachTheAgentAndCloseOnSave|TestDiffRefusesOtherSites|TestDrawingPathStaysInComments|TestCommentsSayWhenSiteCommentsNeedALogin|TestPageEditsComments|TestUpdateReplacesTheBinary|TestUpdateRefusesABadReleaseAndKeepsTheOldBinary|TestUpdateNoticeAtMostOnceADay|TestTooOldIsRefusedInTheSitesWords|TestCloneGitProjectRoundTrip|TestCloneRefusesFilesPlantedInV2|TestCloneSkipsUploadsIntoV2InAnyCase|TestCloneStaysInItsFolder|TestCloneNamesSettingsThatRunCommands)$
+      WINDOWS_TESTS: ^(TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF|TestWindowsIncomingProtectedPathAliasesRefused|TestWindowsUpdateReplacesRunningExeFromZip|TestWindowsLockContentionSerializesConcurrentSaves|TestInitTwiceIsSafe|TestInitKeepsExistingRepo|TestNoGitThroughCLI|TestUnknownCommandExits1|TestGuidePrintsTheInstructionsInitWrites|TestInitTeachesAgents|TestNeedsFFmpeg|TestThreeSaves|TestSaveNeedsMessageAndChanges|TestSaveWeirdFileNames|TestSaveTitlePromptsModel|TestCommandsWorkFromASubfolder|TestSaveSkipsAppleDouble|TestConcurrentSavesSerialize|TestRestoreIgnoresLockInPre012Repo|TestConcurrentSaveAndMergeSerialize|TestLog|TestLogShowsCutsFromOldCommitJSON|TestLogOutsideAProject|TestRenderComesBackWithItsVersion|TestSaveNamesARenderUnderAnotherName|TestRestoreExactAndForwardOnly|TestRestoreRefusesUnsavedWork|TestRestoreCorruptObjectChangesNothing|TestRestoreUnknownVersion|TestNodeModulesNeverCommittedOnFirstSave|TestRestoreKeepsIgnoredFilesOutOfGit|TestRestoreKeepsIgnoredFolderAsOneLine|TestSaveStoresStructuredChanges|TestDiffServesVersionsAndRenders|TestDiffRefusesForgedHashes|TestSaveStoresChangeSources|TestDiffServesPosterAndSound|TestCommentsReachTheAgentAndCloseOnSave|TestDiffRefusesOtherSites|TestDrawingPathStaysInComments|TestCommentsSayWhenSiteCommentsNeedALogin|TestPageEditsComments|TestUpdateReplacesTheBinary|TestUpdateRefusesABadReleaseAndKeepsTheOldBinary|TestUpdateNoticeAtMostOnceADay|TestTooOldIsRefusedInTheSitesWords|TestCloneGitProjectRoundTrip|TestCloneRefusesFilesPlantedInV2|TestCloneSkipsUploadsIntoV2InAnyCase|TestCloneStaysInItsFolder|TestCloneNamesSettingsThatRunCommands)$
     steps:
       # Git for Windows checks out with CRLF by default; v2's tests compare bytes.
       - run: git config --global core.autocrlf false
@@ -210,7 +210,23 @@ jobs:
           git --version
           go env GOOS GOARCH
           ffmpeg -version
-      - run: go test -count=1 -timeout 40m -v -run $env:WINDOWS_TESTS ./e2e/
+      - run: |
+          $log = Join-Path $env:RUNNER_TEMP "windows-e2e.log"
+          go test -count=1 -timeout 40m -v -run $env:WINDOWS_TESTS ./e2e/ | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Get-Content -Raw $log
+          $required = @(
+            "TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF",
+            "TestWindowsIncomingProtectedPathAliasesRefused",
+            "TestWindowsUpdateReplacesRunningExeFromZip",
+            "TestWindowsLockContentionSerializesConcurrentSaves"
+          )
+          foreach ($name in $required) {
+            if ($out -notmatch "(?m)^--- PASS: $name \(") {
+              Write-Error "Required Windows test did not pass: $name"
+              exit 1
+            }
+          }
 
   macos:
     needs: page

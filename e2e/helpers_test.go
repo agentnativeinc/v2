@@ -354,7 +354,7 @@ var (
 func installToolShim(t *testing.T, dir, tool, target string) {
 	t.Helper()
 	toolShimOnce.Do(func() {
-		srcDir := filepath.Join(binDir, "toolshim")
+		srcDir := filepath.Join(binDir, "toolshim-src")
 		src := filepath.Join(srcDir, "main.go")
 		outBin := filepath.Join(binDir, "toolshim"+exe)
 		if err := os.MkdirAll(srcDir, 0o755); err != nil {
