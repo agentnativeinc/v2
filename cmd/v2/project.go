@@ -117,17 +117,20 @@ func writeJSON(path string, v any) error {
 var validSum = regexp.MustCompile(`^([0-9a-f]{64}|unhashed:[A-Za-z0-9_-]+)$`)
 
 // insideProject refuses paths that aren't inside the project: older uploads recorded absolute ones, and a
-// stranger's project could name .git/hooks, or .v2, under any name Windows reads as either. IsLocal
-// also refuses, on Windows, a ":" (a stream or a drive) and device names such as NUL.
+// stranger's project could name .git/hooks, or .v2, under any name Windows reads as either.
 func insideProject(p string) bool {
-	top, _, _ := strings.Cut(p, "/")
-	return filepath.IsLocal(p) && !strings.Contains(p, `\`) && !gitWontCheckOut(p, false) && !spellsV2(top)
+	return filepath.IsLocal(p) && !strings.Contains(p, `\`) && !gitWontCheckOut(p, false) && !dotV2(p) && !refusedHere(p)
 }
 
-// spellsV2 says whether name reads as .v2: in any case, and with the trailing dots and spaces Windows
-// drops. Like git's protection of .git, this holds on every OS, so a project stays safe to clone on any.
-func spellsV2(name string) bool {
-	return strings.EqualFold(strings.TrimRight(name, ". "), ".v2")
+// dotV2 says whether the name p starts with reads as .v2, as ntfsDotGit reads .git: in any case, then
+// only the dots and spaces Windows drops, up to the end of the name, a backslash or a ":" (an NTFS
+// stream). Like git's protection of .git, this holds on every OS, so a project stays safe to clone on any.
+func dotV2(p string) bool {
+	if len(p) < 3 || !strings.EqualFold(p[:3], ".v2") {
+		return false
+	}
+	tail := strings.TrimLeft(p[3:], ". ")
+	return tail == "" || strings.IndexByte("/\\:", tail[0]) >= 0
 }
 
 // v2Folder says whether a name at the top of the project in dir is its .v2 folder: spelled as one, or
@@ -137,7 +140,7 @@ func v2Folder(dir string) func(top string) bool {
 	v2, v2Err := os.Lstat(filepath.Join(dir, ".v2"))
 	same := map[string]bool{}
 	return func(top string) bool {
-		if spellsV2(top) {
+		if dotV2(top) {
 			return true
 		}
 		if is, ok := same[top]; ok {

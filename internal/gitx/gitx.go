@@ -38,12 +38,13 @@ func RunInput(dir, input string, args ...string) (string, error) {
 	}
 	// Housekeeping after fetch or commit runs in the foreground, so no git outlives v2 and writes into a folder
 	// v2 renames or deletes next (a clone's .part).
-	// A version must come back byte for byte, so git never rewrites line endings (Git for Windows turns
-	// core.autocrlf on by default). core.longpaths lets Windows git reach paths past 260 characters, as deep
-	// node_modules have; other gits ignore it.
+	// A version must come back byte for byte, so git never rewrites line endings: Git for Windows turns
+	// core.autocrlf on by default, and core.eol is CRLF there, which a "* text=auto" in .gitattributes
+	// would write into every text file. core.longpaths lets Windows git reach paths past 260 characters,
+	// as deep node_modules have; other gits ignore it.
 	config := []string{
 		"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
-		"-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.longpaths=true",
+		"-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.safecrlf=false", "-c", "core.longpaths=true",
 	}
 	cmd := exec.Command("git", slices.Concat(config, args)...)
 	cmd.Dir = dir

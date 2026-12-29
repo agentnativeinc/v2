@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -92,6 +91,41 @@ func TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF(t *testing.T) {
 	assertBytesEqual(t, crlfPath, crlfV2)
 }
 
+func TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF(t *testing.T) {
+	proj := t.TempDir()
+	home := t.TempDir()
+	gitCfg := filepath.Join(t.TempDir(), "global.gitconfig")
+	must(t, os.WriteFile(gitCfg, []byte("[core]\n\teol = crlf\n"), 0o644))
+
+	env := append(slices.Clone(gitIdentity),
+		"HOME="+home,
+		"GIT_CONFIG_GLOBAL="+gitCfg,
+		"GIT_CONFIG_NOSYSTEM=1",
+	)
+
+	mustRun(t, proj, env, "init")
+	git(t, proj, "config", "core.eol", "crlf")
+
+	scriptPath := filepath.Join(proj, "src", "script.txt")
+	lfV1 := []byte("line one\nline two\n")
+	lfV2 := []byte("changed\n")
+	put(t, proj, ".gitattributes", "* text=auto\n")
+	put(t, proj, "src/script.txt", string(lfV1))
+
+	mustRun(t, proj, env, "save", "-m", "first", "--prompt", "start", "--change", "0:00-0:01 first")
+	put(t, proj, "src/script.txt", string(lfV2))
+	mustRun(t, proj, env, "save", "-m", "second", "--prompt", "edit", "--change", "0:00-0:01 second")
+
+	mustRun(t, proj, env, "restore", "v1")
+	assertBytesEqual(t, scriptPath, lfV1)
+	if out := mustRun(t, proj, env, "save", "-m", "noop", "--prompt", "check clean", "--change", "noop"); !strings.Contains(out, "nothing changed") {
+		t.Fatalf("expected clean folder under core.eol=crlf after restore v1:\n%s", out)
+	}
+
+	mustRun(t, proj, env, "restore", "v2")
+	assertBytesEqual(t, scriptPath, lfV2)
+}
+
 func assertBytesEqual(t *testing.T, path string, want []byte) {
 	t.Helper()
 	got, err := os.ReadFile(path)
@@ -121,29 +155,36 @@ func TestWindowsIncomingProtectedPathAliasesRefused(t *testing.T) {
 		{path: "gi7eba~1", mode: "120000", want: "git won't check out"},
 		{path: "GITMOD~4", mode: "120000", want: "git won't check out"},
 		{path: ".V2/comments/comments.json", mode: "100644", want: "is inside .v2"},
+		{path: ".v2./comments/comments.json", mode: "100644", want: "is inside .v2"},
+		{path: ".v2 /comments/comments.json", mode: "100644", want: "is inside .v2"},
+		{path: ".v2::$INDEX_ALLOCATION/comments/comments.json", mode: "100644", want: "is inside .v2"},
+		{path: ".v2:stream", mode: "100644", want: "is inside .v2"},
+		{path: `.v2\comments\comments.json`, mode: "100644", want: "is inside .v2"},
+		{path: "link_v2_ads.txt", mode: "120000", target: ".v2::$INDEX_ALLOCATION/comments/comments.json", want: "points into .git or .v2"},
+		{path: "link_v2_stream.txt", mode: "120000", target: ".v2:stream", want: "points into .git or .v2"},
 		{path: "escape.txt", mode: "120000", target: `..\outside.txt`, want: "points outside the project"},
 		{path: "drive.txt", mode: "120000", target: `C:\outside.txt`, want: "points outside the project"},
-	}
-	if runtime.GOOS == "windows" {
-		cases = append(cases, aliasCase{path: "drive_slash.txt", mode: "120000", target: "C:/outside.txt", want: "points outside the project"})
+		{path: "drive_slash.txt", mode: "120000", target: "C:/outside.txt", want: "points outside the project"},
 	}
 
 	for _, c := range cases {
-		v2Version["commit"], v2Version["bundle"] = pushedCommit, pushedBundle
-		if c.target != "" {
-			forgePath(t, site, owner, v2Version, c.path, c.mode, c.target)
-		} else {
-			forgePath(t, site, owner, v2Version, c.path, c.mode)
-		}
-		where := t.TempDir()
-		dst := filepath.Join(where, "cloned")
-		out, code := v2(t, where, alice, "clone", "alice/demo", dst)
-		if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "refusing to clone it") {
-			t.Fatalf("%q (%s -> %q): exit %d:\n%s", c.path, c.mode, c.target, code, out)
-		}
-		if exists(dst) {
-			t.Fatalf("%q: refused clone left %s behind", c.path, dst)
-		}
+		t.Run(c.path, func(t *testing.T) {
+			v2Version["commit"], v2Version["bundle"] = pushedCommit, pushedBundle
+			if c.target != "" {
+				forgePath(t, site, owner, v2Version, c.path, c.mode, c.target)
+			} else {
+				forgePath(t, site, owner, v2Version, c.path, c.mode)
+			}
+			where := t.TempDir()
+			dst := filepath.Join(where, "cloned")
+			out, code := v2(t, where, alice, "clone", "alice/demo", dst)
+			if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "refusing to clone it") {
+				t.Fatalf("%q (%s -> %q): exit %d:\n%s", c.path, c.mode, c.target, code, out)
+			}
+			if exists(dst) {
+				t.Fatalf("%q: refused clone left %s behind", c.path, dst)
+			}
+		})
 	}
 
 	v2Version["commit"], v2Version["bundle"] = pushedCommit, pushedBundle
