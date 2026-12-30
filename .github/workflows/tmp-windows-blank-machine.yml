@@ -1,0 +1,596 @@
+name: tmp-windows-blank-machine
+
+on:
+  push:
+    branches: [tmp/win-blank-machine-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-blank-machine:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Probe public v2.video endpoints, build v2.exe (v0.12.99), and stage public prerequisites
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Write-Host "=== Host Runner Environment ==="
+          Write-Host "HEAD: $(git rev-parse HEAD)"
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}, @{N='UsedGB';E={[math]::Round($_.Used/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          Write-Host "=== Safe Read-Only Probe of Public v2.video Endpoints (NO execution) ==="
+          try {
+            $resp = Invoke-WebRequest -UseBasicParsing -Uri 'https://v2.video/install.ps1' -TimeoutSec 20
+            $ct = $resp.Headers['Content-Type']
+            $head = $resp.Content.Substring(0, [Math]::Min(160, $resp.Content.Length)) -replace "`r|`n", ' '
+            Write-Host "GET https://v2.video/install.ps1 -> status=$($resp.StatusCode) contentType=$ct isHtml=$($resp.Content -match '<html') head=$head"
+          } catch {
+            Write-Host "GET https://v2.video/install.ps1 -> error=$($_.Exception.Message)"
+          }
+          try {
+            $cresp = Invoke-WebRequest -UseBasicParsing -Uri 'https://v2.video/releases/latest/checksums.txt' -TimeoutSec 20
+            $ct2 = $cresp.Headers['Content-Type']
+            $hasWin = ($cresp.Content -match 'v2-windows-amd64\.zip')
+            Write-Host "GET https://v2.video/releases/latest/checksums.txt -> status=$($cresp.StatusCode) contentType=$ct2 hasWindowsZip=$hasWin"
+            Write-Host ($cresp.Content.Substring(0, [Math]::Min(500, $cresp.Content.Length)))
+          } catch {
+            Write-Host "GET https://v2.video/releases/latest/checksums.txt -> error=$($_.Exception.Message)"
+          }
+
+          Write-Host "=== Build Real v2.exe from 488741d with release-style version v0.12.99 ==="
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $staging = Join-Path $env:RUNNER_TEMP 'blank-win-staging'
+          $relDir = Join-Path $staging 'release\latest'
+          $prereqDir = Join-Path $staging 'prereqs'
+          $buildDir = Join-Path $staging 'build'
+          New-Item -ItemType Directory -Force -Path $relDir, $prereqDir, $buildDir | Out-Null
+
+          $v2Exe = Join-Path $buildDir 'v2.exe'
+          go build -trimpath -ldflags '-X main.version=v0.12.99' -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+          $v2Ver = (& $v2Exe --version | Out-String).Trim()
+          Write-Host "Built v2.exe: $v2Ver ($((Get-Item $v2Exe).Length) bytes)"
+          if ($v2Ver -ne 'v2 version v0.12.99') { throw "Unexpected version: $v2Ver" }
+
+          $zipPath = Join-Path $relDir 'v2-windows-amd64.zip'
+          Compress-Archive -Path $v2Exe -DestinationPath $zipPath -Force
+          $zipSha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $relDir 'checksums.txt'), "$zipSha  v2-windows-amd64.zip`n", [Text.UTF8Encoding]::new($false))
+          Write-Host "Staged release zip sha256=$zipSha"
+
+          Write-Host "=== Download Official Public Windows Prerequisites (Git for Windows, FFmpeg, Node.js) ==="
+          $gitRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' -Headers @{ 'User-Agent' = 'v2-blank-win-test' }
+          $gitAsset = $gitRel.assets | Where-Object { $_.name -match '^Git-.*-64-bit\.exe$' } | Select-Object -First 1
+          if (-not $gitAsset) { throw "Could not find Git-*-64-bit.exe in git-for-windows latest release" }
+          Write-Host "Downloading $($gitAsset.name)..."
+          Invoke-WebRequest -UseBasicParsing -Uri $gitAsset.browser_download_url -OutFile (Join-Path $prereqDir 'git-setup.exe')
+
+          $nodeVer = (node --version).Trim()
+          $nodeUrl = "https://nodejs.org/dist/$nodeVer/node-$nodeVer-win-x64.zip"
+          Write-Host "Downloading node-$nodeVer-win-x64.zip..."
+          Invoke-WebRequest -UseBasicParsing -Uri $nodeUrl -OutFile (Join-Path $prereqDir 'node.zip')
+
+          Write-Host "Downloading ffmpeg-release-essentials.zip (Gyan.FFmpeg)..."
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile (Join-Path $prereqDir 'ffmpeg.zip')
+
+          Get-ChildItem $prereqDir | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+          "STAGING_DIR=$staging" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Check Windows Docker Server Core container support
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Write-Host "=== Checking Windows Docker Engine and Existing Images ==="
+          $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
+          if (-not $dockerCmd) {
+            Write-Host "docker CLI not found; falling back to local-user mode."
+            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+            exit 0
+          }
+          docker version
+          docker info --format 'OSType={{.OSType}} Isolation={{.Isolation}} ServerVersion={{.ServerVersion}}'
+          docker images
+
+          $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          $existing = (docker images -q $image 2>$null | Out-String).Trim()
+          if (-not $existing) {
+            Write-Host "Pulling $image ..."
+            docker pull $image
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "docker pull $image failed (exit $LASTEXITCODE); falling back to local-user mode."
+              "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+              exit 0
+            }
+          }
+          $smoke = (docker run --rm --isolation=process $image cmd /c echo DOCKER_SERVERCORE_OK 2>&1 | Out-String)
+          Write-Host "Container smoke output: $($smoke.Trim()) (exit=$LASTEXITCODE)"
+          if ($LASTEXITCODE -eq 0 -and $smoke -match 'DOCKER_SERVERCORE_OK') {
+            "BLANK_MODE=docker" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+            "BLANK_IMAGE=$image" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          } else {
+            Write-Host "Container smoke failed; falling back to local-user mode."
+            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          }
+
+      - name: Write blank-machine test script into staging
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptPath = Join-Path $env:STAGING_DIR 'run-scenario.ps1'
+          $lines = @(
+            'param([ValidateSet("agents-before-v2", "v2-before-agents")][string]$Scenario)',
+            '$ErrorActionPreference = "Stop"',
+            '$ProgressPreference = "SilentlyContinue"',
+            'foreach ($drop in @("GITHUB_TOKEN","GH_TOKEN","ANTHROPIC_API_KEY","OPENAI_API_KEY","CLAUDE_CONFIG_DIR","CODEX_HOME")) {',
+            '  Remove-Item "Env:$drop" -ErrorAction SilentlyContinue',
+            '}',
+            '',
+            '$failures = New-Object System.Collections.Generic.List[string]',
+            '$passCount = 0',
+            'function Assert-True([string]$Label, [bool]$Cond, [string]$Detail = "") {',
+            '  if ($Cond) {',
+            '    $script:passCount++',
+            '    if ($Detail) { Write-Host "[PASS] $Label ($Detail)" } else { Write-Host "[PASS] $Label" }',
+            '  } else {',
+            '    $msg = if ($Detail) { "$Label -- $Detail" } else { $Label }',
+            '    Write-Host "[FAIL] $msg"',
+            '    $script:failures.Add($msg)',
+            '  }',
+            '}',
+            '',
+            'function Redact([string]$Text) {',
+            '  if (-not $Text) { return "" }',
+            '  $t = [regex]::Replace($Text, "https?://[^\s""''<>]+", {',
+            '    param($m)',
+            '    $u = $m.Value',
+            '    if ($u -match "^https://(v2\.video/mcp|v2\.video/install\.(sh|ps1)|github\.com/agentnativeinc/v2([/#].*)?)$|^http://127\.0\.0\.1:[0-9]+(/[^\s""''<>]*)?$") { return $u }',
+            '    return "<redacted-url>"',
+            '  })',
+            '  return ($t -replace "(?i)(bearer\s+|token[""=:\s]+|code_challenge=|state=|client_id=|redirect_uri=)[^\s&"",}]+", "`$1<redacted>")',
+            '}',
+            '',
+            'function Get-NormalizedSha([string]$Path) {',
+            '  $raw = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false))',
+            '  $norm = $raw -replace "`r`n", "`n"',
+            '  $bytes = [Text.Encoding]::UTF8.GetBytes($norm)',
+            '  return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "").ToLowerInvariant()',
+            '}',
+            '',
+            'function Get-PersistentPath {',
+            '  $m = [Environment]::GetEnvironmentVariable("Path", "Machine")',
+            '  $u = [Environment]::GetEnvironmentVariable("Path", "User")',
+            '  return (@($m, $u) | Where-Object { $_ }) -join ";"',
+            '}',
+            '',
+            'function Add-PersistentPath([string]$Dir, [string]$Target = "Machine") {',
+            '  $cur = [Environment]::GetEnvironmentVariable("Path", $Target)',
+            '  $parts = @($cur -split ";" | Where-Object { $_ })',
+            '  if (($parts | ForEach-Object { $_.TrimEnd("\") }) -notcontains $Dir.TrimEnd("\")) {',
+            '    [Environment]::SetEnvironmentVariable("Path", (@($cur, $Dir) | Where-Object { $_ }) -join ";", $Target)',
+            '  }',
+            '}',
+            '',
+            'function Invoke-Bounded {',
+            '  param([string]$FilePath, [string[]]$Arguments = @(), [hashtable]$ExtraEnv = @{}, [string]$WorkDir = $HOME, [int]$TimeoutSec = 60, [switch]$UsePersistentPath)',
+            '  $psi = New-Object System.Diagnostics.ProcessStartInfo',
+            '  $quoted = $Arguments | ForEach-Object { if ($_ -match "[\s""&|<>^]") { """" + ($_ -replace """", "\""") + """" } else { $_ } }',
+            '  if ($FilePath -match "\.(cmd|bat)$") {',
+            '    $psi.FileName = $env:ComSpec',
+            '    $psi.Arguments = "/d /c `"`"$FilePath`" $($quoted -join '' '')`""',
+            '  } else {',
+            '    $psi.FileName = $FilePath',
+            '    $psi.Arguments = ($quoted -join " ")',
+            '  }',
+            '  $psi.WorkingDirectory = $WorkDir',
+            '  $psi.UseShellExecute = $false',
+            '  $psi.RedirectStandardOutput = $true',
+            '  $psi.RedirectStandardError = $true',
+            '  $psi.CreateNoWindow = $true',
+            '  foreach ($drop in @("GITHUB_TOKEN","GH_TOKEN","ANTHROPIC_API_KEY","OPENAI_API_KEY","CLAUDE_CONFIG_DIR","CODEX_HOME")) {',
+            '    if ($psi.EnvironmentVariables.ContainsKey($drop)) { $psi.EnvironmentVariables.Remove($drop) }',
+            '  }',
+            '  $psi.EnvironmentVariables["V2_SERVER"] = "http://127.0.0.1:1"',
+            '  if ($UsePersistentPath) { $psi.EnvironmentVariables["PATH"] = Get-PersistentPath }',
+            '  foreach ($k in $ExtraEnv.Keys) {',
+            '    if ($null -eq $ExtraEnv[$k]) { if ($psi.EnvironmentVariables.ContainsKey($k)) { $psi.EnvironmentVariables.Remove($k) } }',
+            '    else { $psi.EnvironmentVariables[$k] = [string]$ExtraEnv[$k] }',
+            '  }',
+            '  $proc = New-Object System.Diagnostics.Process',
+            '  $proc.StartInfo = $psi',
+            '  [void]$proc.Start()',
+            '  $outTask = $proc.StandardOutput.ReadToEndAsync()',
+            '  $errTask = $proc.StandardError.ReadToEndAsync()',
+            '  $exited = $proc.WaitForExit($TimeoutSec * 1000)',
+            '  $timedOut = -not $exited',
+            '  if ($timedOut) { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null; $proc.WaitForExit(5000) | Out-Null }',
+            '  $code = if ($timedOut) { 124 } else { $proc.ExitCode }',
+            '  return [pscustomobject]@{ ExitCode = $code; TimedOut = $timedOut; Stdout = Redact($outTask.GetAwaiter().GetResult()); Stderr = Redact($errTask.GetAwaiter().GetResult()) }',
+            '}',
+            '',
+            'function Invoke-FreshPS([string]$Snippet, [string]$WorkDir = $HOME, [int]$TimeoutSec = 90, [hashtable]$ExtraEnv = @{}) {',
+            '  $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Snippet))',
+            '  return Invoke-Bounded "powershell.exe" @("-NoProfile", "-NonInteractive", "-EncodedCommand", $b64) $ExtraEnv $WorkDir $TimeoutSec -UsePersistentPath',
+            '}',
+            '',
+            'function Log-Res([string]$Title, $Res) {',
+            '  Write-Host ">>> $Title | exit=$($Res.ExitCode) timedOut=$($Res.TimedOut)"',
+            '  if ($Res.Stdout.Trim()) { Write-Host "STDOUT:`n$($Res.Stdout.TrimEnd())" }',
+            '  if ($Res.Stderr.Trim()) { Write-Host "STDERR:`n$($Res.Stderr.TrimEnd())" }',
+            '}',
+            '',
+            'function Check-BeforeState {',
+            '  Write-Host "================================================================"',
+            '  Write-Host "BEFORE-STATE ($Scenario): Proving blank Windows environment"',
+            '  Write-Host "================================================================"',
+            '  Write-Host "OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"',
+            '  Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"',
+            '  Write-Host "User: $env:USERNAME | HOME=$HOME | USERPROFILE=$env:USERPROFILE | APPDATA=$env:APPDATA"',
+            '  Write-Host "Initial Machine PATH: $([Environment]::GetEnvironmentVariable(''Path'',''Machine''))"',
+            '  Write-Host "Initial User PATH: $([Environment]::GetEnvironmentVariable(''Path'',''User''))"',
+            '  $winget = Get-Command winget -ErrorAction SilentlyContinue',
+            '  Write-Host "winget present: $($null -ne $winget)"',
+            '  foreach ($tool in @("v2","git","ffmpeg","node","npm","go","claude","codex")) {',
+            '    $found = Get-Command $tool -ErrorAction SilentlyContinue',
+            '    Assert-True "BEFORE no $tool on PATH" ($null -eq $found) "found=$(if ($found) { $found.Source } else { ''none'' })"',
+            '  }',
+            '  foreach ($dir in @("$HOME\.local\bin\v2.exe","$HOME\.claude","$HOME\.codex","$HOME\.cursor","$HOME\.gemini","$env:APPDATA\v2")) {',
+            '    Assert-True "BEFORE absent: $dir" (-not (Test-Path $dir))',
+            '  }',
+            '}',
+            '',
+            'function Install-Prerequisites {',
+            '  Write-Host "================================================================"',
+            '  Write-Host "PREREQUISITES ($Scenario): winget check + official public Git, FFmpeg, Node.js"',
+            '  Write-Host "================================================================"',
+            '  $winget = Get-Command winget -ErrorAction SilentlyContinue',
+            '  if ($winget) { Write-Host "winget found at $($winget.Source)" } else { Write-Host "SUBSTITUTION: winget is absent in Windows Server Core; installing official public Git-*-64-bit.exe, Gyan.FFmpeg zip, and nodejs.org win-x64 zip directly." }',
+            '  $gitProc = Start-Process -FilePath "C:\staging\prereqs\git-setup.exe" -ArgumentList @("/VERYSILENT","/NORESTART","/SP-","/SUPPRESSMSGBOXES","/DIR=C:\Program Files\Git") -PassThru',
+            '  if (-not $gitProc.WaitForExit(180000)) { & taskkill /PID $gitProc.Id /T /F 2>&1 | Out-Null; throw "Git installer timed out" }',
+            '  if ($gitProc.ExitCode -ne 0) { throw "Git installer failed with exit $($gitProc.ExitCode)" }',
+            '  Add-PersistentPath "C:\Program Files\Git\cmd" "Machine"',
+            '  Expand-Archive -Path "C:\staging\prereqs\ffmpeg.zip" -DestinationPath "C:\tools\ffmpeg" -Force',
+            '  $ffExe = Get-ChildItem -Recurse "C:\tools\ffmpeg" -Filter "ffmpeg.exe" | Select-Object -First 1',
+            '  if (-not $ffExe) { throw "ffmpeg.exe not found after unzip" }',
+            '  Add-PersistentPath $ffExe.Directory.FullName "Machine"',
+            '  Expand-Archive -Path "C:\staging\prereqs\node.zip" -DestinationPath "C:\tools\node" -Force',
+            '  $nodeExe = Get-ChildItem -Recurse "C:\tools\node" -Filter "node.exe" | Select-Object -First 1',
+            '  if (-not $nodeExe) { throw "node.exe not found after unzip" }',
+            '  Add-PersistentPath $nodeExe.Directory.FullName "Machine"',
+            '  $npmGlobalBin = Join-Path $env:APPDATA "npm"',
+            '  New-Item -ItemType Directory -Force -Path $npmGlobalBin | Out-Null',
+            '  Add-PersistentPath $npmGlobalBin "User"',
+            '  $check = Invoke-FreshPS ''Write-Output "git=$(git --version)"; Write-Output "ffmpeg=$((ffmpeg -version | Select-Object -First 1))"; Write-Output "node=$(node --version)"; Write-Output "npm=$(npm --version)"'' $HOME 30',
+            '  Log-Res "Fresh terminal prerequisite check" $check',
+            '  Assert-True "Prerequisites work from fresh persistent PATH" ($check.ExitCode -eq 0 -and $check.Stdout -match "git version" -and $check.Stdout -match "ffmpeg version" -and $check.Stdout -match "node=v")',
+            '  Assert-True "Git Bash binary present" (Test-Path "C:\Program Files\Git\bin\bash.exe")',
+            '}',
+            '',
+            'function Install-RealAgents {',
+            '  Write-Host "================================================================"',
+            '  Write-Host "AGENTS ($Scenario): Installing real Claude Code 2.1.358 and Codex 0.180.0 (no pre-seeded config)"',
+            '  Write-Host "================================================================"',
+            '  $inst = Invoke-FreshPS ''npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0; exit $LASTEXITCODE'' $HOME 180',
+            '  Log-Res "npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0" $inst',
+            '  Assert-True "Global npm install of Claude Code and Codex succeeded" ($inst.ExitCode -eq 0)',
+            '  Write-Host "After npm install -g (before running CLIs): .claude=$(Test-Path "$HOME\.claude") .codex=$(Test-Path "$HOME\.codex")"',
+            '  $v = Invoke-FreshPS ''Write-Output "claude_src=$((Get-Command claude).Source)"; Write-Output "claude_ver=$(claude --version)"; Write-Output "codex_src=$((Get-Command codex).Source)"; Write-Output "codex_ver=$(codex --version)"'' $HOME 45',
+            '  Log-Res "Auth-free real provider launch (--version)" $v',
+            '  Assert-True "Real Claude 2.1.358 and Codex 0.180.0 run from fresh persistent PATH" ($v.ExitCode -eq 0 -and $v.Stdout -match "2\.1\.358" -and $v.Stdout -match "0\.180\.0")',
+            '  Write-Host "After --version: .claude=$(Test-Path "$HOME\.claude") .codex=$(Test-Path "$HOME\.codex")"',
+            '  $pl = Invoke-FreshPS ''Write-Output "===CLAUDE_LIST==="; claude plugin list; Write-Output "===CODEX_LIST==="; codex plugin list --json'' $HOME 45',
+            '  Log-Res "Auth-free real provider plugin list (before v2)" $pl',
+            '  Write-Host "After plugin list: .claude=$(Test-Path "$HOME\.claude") .codex=$(Test-Path "$HOME\.codex")"',
+            '  Assert-True "No v2 plugin pre-seeded in Claude or Codex" ($pl.Stdout -notmatch "v2@agentnativeinc")',
+            '}',
+            '',
+            'function Run-SyntheticInstaller([string]$SiteUrl, [string]$Label) {',
+            '  Write-Host "--- SYNTHETIC INSTALL HARNESS ($Label): local zip + SHA256 + persistent User PATH + git/ffmpeg warnings + setup --refresh ONLY ---"',
+            '  $code = @(',
+            '    "$ErrorActionPreference = ''Stop''",',
+            '    "$ProgressPreference = ''SilentlyContinue''",',
+            '    "$site = ''" + $SiteUrl + "''",',
+            '    "$file = ''v2-windows-amd64.zip''",',
+            '    "$bin = Join-Path (Join-Path $HOME ''.local'') ''bin''",',
+            '    "$exe = Join-Path $bin ''v2.exe''",',
+            '    "$tmp = Join-Path ([IO.Path]::GetTempPath()) (''v2-synth-install-'' + [guid]::NewGuid())",',
+            '    "New-Item -ItemType Directory -Path $tmp | Out-Null",',
+            '    "try {",',
+            '    "  $sums = Join-Path $tmp ''checksums.txt''",',
+            '    "  $zip = Join-Path $tmp $file",',
+            '    "  $unzipped = Join-Path $tmp ''unzipped''",',
+            '    "  Invoke-WebRequest -UseBasicParsing -Uri ($site + ''/latest/checksums.txt'') -OutFile $sums",',
+            '    "  $want = (Get-Content $sums | ForEach-Object { $s,$n = -split $_; if ($n -ceq $file) { $s } } | Select-Object -First 1)",',
+            '    "  if (-not $want) { throw ''no windows zip in checksums.txt'' }",',
+            '    "  Invoke-WebRequest -UseBasicParsing -Uri ($site + ''/latest/'' + $file) -OutFile $zip",',
+            '    "  if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $want) { throw ''checksum mismatch'' }",',
+            '    "  Expand-Archive -Path $zip -DestinationPath $unzipped",',
+            '    "  $new = Join-Path $unzipped ''v2.exe''",',
+            '    "  $ver = & $new --version",',
+            '    "  if ($LASTEXITCODE -ne 0 -or $ver -notmatch ''^v2 version '') { throw ''downloaded v2 failed'' }",',
+            '    "  New-Item -ItemType Directory -Force -Path $bin | Out-Null",',
+            '    "  if (Test-Path $exe) { Remove-Item ($exe + ''.old'') -Force -ErrorAction SilentlyContinue; Move-Item $exe ($exe + ''.old'') }",',
+            '    "  Move-Item $new $exe",',
+            '    "} finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }",',
+            '    "$up = [Environment]::GetEnvironmentVariable(''Path'', ''User'')",',
+            '    "if (($up -split '';'' | ForEach-Object { $_.TrimEnd(''\'') }) -notcontains $bin) { [Environment]::SetEnvironmentVariable(''Path'', ((@($up, $bin) | Where-Object { $_ }) -join '';''), ''User'') }",',
+            '    "if (($env:Path -split '';'' | ForEach-Object { $_.TrimEnd(''\'') }) -notcontains $bin) { $env:Path = $bin + '';'' + $env:Path }",',
+            '    "if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning ''v2 needs git: run winget install Git.Git, then open a new terminal'' }",',
+            '    "if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning ''v2 needs ffmpeg: run winget install Gyan.FFmpeg, then open a new terminal'' }",',
+            '    "& $exe setup --refresh",',
+            '    "Write-Output (''SYNTHETIC_INSTALLED='' + $ver + ''|'' + $exe)"',
+            '  ) -join "`n"',
+            '  $res = Invoke-FreshPS $code $HOME 90',
+            '  Log-Res "SYNTHETIC INSTALL ($Label)" $res',
+            '  return $res',
+            '}',
+            '',
+            'function Inspect-Providers([string]$Tag) {',
+            '  $svFile = Join-Path $env:APPDATA "v2\setup-version"',
+            '  $sv = if (Test-Path $svFile) { (Get-Content -Raw $svFile).Trim() } else { "(absent)" }',
+            '  Write-Host "[$Tag] APPDATA\\v2\\setup-version=$sv | .claude=$(Test-Path "$HOME\.claude") | .codex=$(Test-Path "$HOME\.codex")"',
+            '  $cl = Invoke-FreshPS "claude plugin list" $HOME 30',
+            '  $cx = Invoke-FreshPS "codex plugin list --json" $HOME 30',
+            '  Log-Res "[$Tag] claude plugin list" $cl',
+            '  Log-Res "[$Tag] codex plugin list --json" $cx',
+            '  $clFb = Test-Path "$HOME\.claude\skills\v2\SKILL.md"',
+            '  $cxFb = Test-Path "$HOME\.codex\skills\v2\SKILL.md"',
+            '  $clCache = Get-ChildItem -Recurse -Force "$HOME\.claude\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
+            '  $cxCache = Get-ChildItem -Recurse -Force "$HOME\.codex\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
+            '  Write-Host "[$Tag] fallback(claude=$clFb, codex=$cxFb) | cache(claude=$(if ($clCache) { $clCache.FullName } else { ''none'' }), codex=$(if ($cxCache) { $cxCache.FullName } else { ''none'' }))"',
+            '  return [pscustomobject]@{ SetupVer = $sv; ClaudeList = $cl; CodexList = $cx; ClaudeFallback = $clFb; CodexFallback = $cxFb; ClaudeCache = $clCache; CodexCache = $cxCache }',
+            '}',
+            '',
+            'function Run-RealVideoRoundTrip([string]$Tag) {',
+            '  Write-Host "================================================================"',
+            '  Write-Host "VIDEO ROUND-TRIP ($Tag): nested folder with spaces + media SHA256 + Git Bash"',
+            '  Write-Host "================================================================"',
+            '  $proj = Join-Path $HOME "Work Space\Client Cut 01"',
+            '  New-Item -ItemType Directory -Force -Path $proj | Out-Null',
+            '  $clip = Join-Path $proj "clip 01.mp4"',
+            '  $notes = Join-Path $proj "notes.txt"',
+            '  [IO.File]::WriteAllText($notes, "line1`nline2`n", [Text.UTF8Encoding]::new($false))',
+            '  $ff = Invoke-FreshPS ''ffmpeg -nostdin -y -f lavfi -i testsrc=duration=1:size=160x90:rate=15 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac "clip 01.mp4"; exit $LASTEXITCODE'' $proj 45',
+            '  Assert-True "$Tag ffmpeg generated clip 01.mp4" ($ff.ExitCode -eq 0 -and (Test-Path $clip))',
+            '  $clipSha1 = (Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant()',
+            '  $notesSha1 = (Get-FileHash -Algorithm SHA256 $notes).Hash.ToLowerInvariant()',
+            '  $gitId = Invoke-FreshPS ''git config --global user.name "Blank User"; git config --global user.email "blank@example.com"; v2 init; $c=$LASTEXITCODE; Write-Output "INIT_EXIT=$c"; exit $c'' $proj 45',
+            '  Log-Res "$Tag v2 init" $gitId',
+            '  Assert-True "$Tag v2 init succeeded in nested folder with spaces" ($gitId.ExitCode -eq 0)',
+            '  $s1 = Invoke-FreshPS ''v2 save -m "v1" --prompt "initial cut" --change "added clip 01" --render "clip 01.mp4"; exit $LASTEXITCODE'' $proj 60',
+            '  Log-Res "$Tag v2 save v1" $s1',
+            '  Assert-True "$Tag v2 save v1 succeeded" ($s1.ExitCode -eq 0)',
+            '  [IO.File]::WriteAllText($notes, "line1`nline2 edited`n", [Text.UTF8Encoding]::new($false))',
+            '  $ff2 = Invoke-FreshPS ''ffmpeg -nostdin -y -f lavfi -i testsrc=duration=2:size=160x90:rate=15 -f lavfi -i sine=frequency=660:duration=2 -c:v libx264 -pix_fmt yuv420p -c:a aac "clip 01.mp4"; exit $LASTEXITCODE'' $proj 45',
+            '  Assert-True "$Tag ffmpeg generated edited clip v2" ($ff2.ExitCode -eq 0 -and ((Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant() -ne $clipSha1))',
+            '  $s2 = Invoke-FreshPS ''v2 save -m "v2" --prompt "extend clip" --change "extended clip 01" --render "clip 01.mp4"; exit $LASTEXITCODE'' $proj 60',
+            '  Log-Res "$Tag v2 save v2" $s2',
+            '  Assert-True "$Tag v2 save v2 succeeded" ($s2.ExitCode -eq 0)',
+            '  $lg = Invoke-FreshPS ''v2 log; exit $LASTEXITCODE'' $proj 30',
+            '  Log-Res "$Tag v2 log" $lg',
+            '  Assert-True "$Tag v2 log lists v1 and v2" ($lg.ExitCode -eq 0 -and $lg.Stdout -match "v1" -and $lg.Stdout -match "v2")',
+            '  $rs = Invoke-FreshPS ''v2 restore v1; exit $LASTEXITCODE'' $proj 60',
+            '  Log-Res "$Tag v2 restore v1" $rs',
+            '  $clipShaRestored = (Get-FileHash -Algorithm SHA256 $clip).Hash.ToLowerInvariant()',
+            '  $notesShaRestored = (Get-FileHash -Algorithm SHA256 $notes).Hash.ToLowerInvariant()',
+            '  Write-Host "$Tag SHA256 clip: orig=$clipSha1 restored=$clipShaRestored | notes: orig=$notesSha1 restored=$notesShaRestored"',
+            '  Assert-True "$Tag v2 restore v1 exact media+text bytes" ($rs.ExitCode -eq 0 -and $clipShaRestored -eq $clipSha1 -and $notesShaRestored -eq $notesSha1)',
+            '  $gb = Invoke-Bounded "C:\Program Files\Git\bin\bash.exe" @("-lc", "v2 --version && v2 log") @{} $proj 30 -UsePersistentPath',
+            '  Log-Res "$Tag Git Bash v2 --version && v2 log" $gb',
+            '  Assert-True "$Tag Git Bash runs v2 cleanly" ($gb.ExitCode -eq 0 -and $gb.Stdout -match "v2 version v0\.12\.99" -and $gb.Stdout -match "v1")',
+            '}',
+            '',
+            'function Run-PublishedVsPatchedAndMcp([string]$Tag, $State) {',
+            '  Write-Host "================================================================"',
+            '  Write-Host "PUBLISHED vs PATCHED PAYLOAD + BOUNDED MCP ($Tag)"',
+            '  Write-Host "================================================================"',
+            '  $srcSkillSha = Get-NormalizedSha "C:\patched-repo\plugin\skills\v2\SKILL.md"',
+            '  $srcHookSha = Get-NormalizedSha "C:\patched-repo\plugin\claude\session-start.sh"',
+            '  if ($State.ClaudeCache) {',
+            '    $pubClSha = Get-NormalizedSha $State.ClaudeCache.FullName',
+            '    Write-Host "$Tag Claude published SKILL.md sha=$pubClSha vs patched 488741d=$srcSkillSha (equal=$($pubClSha -eq $srcSkillSha))"',
+            '    Assert-True "$Tag Claude v2 setup installed published main payload (differs from unmerged 488741d)" ($pubClSha -ne $srcSkillSha)',
+            '  }',
+            '  if ($State.CodexCache) {',
+            '    $pubCxSha = Get-NormalizedSha $State.CodexCache.FullName',
+            '    Write-Host "$Tag Codex published SKILL.md sha=$pubCxSha vs patched 488741d=$srcSkillSha (equal=$($pubCxSha -eq $srcSkillSha))"',
+            '    Assert-True "$Tag Codex v2 setup installed published main payload (differs from unmerged 488741d)" ($pubCxSha -ne $srcSkillSha)',
+            '  }',
+            '  $patRoot = Join-Path ([IO.Path]::GetTempPath()) "patched-local-mp"',
+            '  $patCl = Join-Path $patRoot ".claude"',
+            '  $patCx = Join-Path $patRoot ".codex"',
+            '  New-Item -ItemType Directory -Force -Path $patCl, $patCx | Out-Null',
+            '  $rPatCl = Invoke-FreshPS ''claude plugin marketplace add C:\patched-repo; claude plugin install v2@agentnativeinc --scope user; exit $LASTEXITCODE'' $HOME 60 @{ CLAUDE_CONFIG_DIR = $patCl }',
+            '  $rPatCx = Invoke-FreshPS ''codex plugin marketplace add C:\patched-repo; codex plugin add v2@agentnativeinc; exit $LASTEXITCODE'' $HOME 60 @{ CODEX_HOME = $patCx }',
+            '  $patHook = Get-ChildItem -Recurse -Force "$patCl\plugins\cache" -Filter "session-start.sh" -ErrorAction SilentlyContinue | Select-Object -First 1',
+            '  $patClSkill = Get-ChildItem -Recurse -Force "$patCl\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
+            '  $patCxSkill = Get-ChildItem -Recurse -Force "$patCx\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
+            '  Assert-True "$Tag patched local marketplace Claude+Codex payload matches 488741d" ($rPatCl.ExitCode -eq 0 -and $rPatCx.ExitCode -eq 0 -and $patHook -and $patClSkill -and $patCxSkill -and (Get-NormalizedSha $patHook.FullName) -eq $srcHookSha -and (Get-NormalizedSha $patClSkill.FullName) -eq $srcSkillSha -and (Get-NormalizedSha $patCxSkill.FullName) -eq $srcSkillSha)',
+            '  if ($patHook) {',
+            '    $hOut = Invoke-Bounded "C:\Program Files\Git\bin\bash.exe" @($patHook.FullName) @{} $HOME 15 -UsePersistentPath',
+            '    Assert-True "$Tag patched session-start.sh runs signed-out via Git Bash" ($hOut.ExitCode -eq 0 -and $hOut.Stdout -match "v2: not signed in\.")',
+            '  }',
+            '  $noBr = Join-Path ([IO.Path]::GetTempPath()) "no-browser"',
+            '  New-Item -ItemType Directory -Force -Path $noBr | Out-Null',
+            '  [IO.File]::WriteAllText((Join-Path $noBr "explorer.cmd"), "@exit /b 0`r`n", [Text.UTF8Encoding]::new($false))',
+            '  $mcpPath = "$noBr;" + (Get-PersistentPath)',
+            '  $mcpCl = Invoke-FreshPS ''claude mcp add --scope user --transport http v2 https://v2.video/mcp; claude mcp get v2; claude mcp list; claude mcp remove --scope user v2; exit $LASTEXITCODE'' $HOME 45 @{ PATH = $mcpPath; BROWSER = "cmd /c exit 0" }',
+            '  Log-Res "$Tag Claude MCP add/get/list/remove" $mcpCl',
+            '  Assert-True "$Tag Claude MCP add/get/list/remove succeeded" ($mcpCl.ExitCode -eq 0 -and $mcpCl.Stdout -match "https://v2\.video/mcp" -and $mcpCl.Stdout -match "Removed MCP server v2")',
+            '  $mcpCxAdd = Invoke-FreshPS ''codex mcp add v2 --url https://v2.video/mcp'' $HOME 10 @{ PATH = $mcpPath; BROWSER = "cmd /c exit 0" }',
+            '  Log-Res "$Tag Codex MCP add (single bounded 10s, redacted)" $mcpCxAdd',
+            '  $mcpCxOps = Invoke-FreshPS ''codex mcp get v2; codex mcp list; codex mcp remove v2; codex mcp list; exit $LASTEXITCODE'' $HOME 30 @{ PATH = $mcpPath }',
+            '  Log-Res "$Tag Codex MCP get/list/remove" $mcpCxOps',
+            '  Assert-True "$Tag Codex MCP get/list/remove succeeded" ($mcpCxOps.ExitCode -eq 0 -and $mcpCxOps.Stdout -match "https://v2\.video/mcp" -and $mcpCxOps.Stdout -match "Removed global MCP server")',
+            '}',
+            '',
+            '$port = 18765',
+            '$listener = [System.Net.HttpListener]::new()',
+            '$listener.Prefixes.Add("http://127.0.0.1:$port/")',
+            '$listener.Start()',
+            '$srvPs = [powershell]::Create().AddScript({',
+            '  param($l, $root)',
+            '  while ($l.IsListening) {',
+            '    try {',
+            '      $ctx = $l.GetContext()',
+            '      $rel = $ctx.Request.Url.AbsolutePath.TrimStart("/")',
+            '      $f = Join-Path $root $rel',
+            '      if (Test-Path $f) {',
+            '        $b = [IO.File]::ReadAllBytes($f)',
+            '        $ctx.Response.StatusCode = 200',
+            '        $ctx.Response.OutputStream.Write($b, 0, $b.Length)',
+            '      } else {',
+            '        $ctx.Response.StatusCode = 404',
+            '      }',
+            '      $ctx.Response.Close()',
+            '    } catch { break }',
+            '  }',
+            '}).AddArgument($listener).AddArgument("C:\staging\release")',
+            '$srvHandle = $srvPs.BeginInvoke()',
+            '$siteUrl = "http://127.0.0.1:$port"',
+            '',
+            'try {',
+            '  Check-BeforeState',
+            '  if ($Scenario -eq "agents-before-v2") {',
+            '    Install-Prerequisites',
+            '    Install-RealAgents',
+            '    $rInst = Run-SyntheticInstaller $siteUrl "A-fresh"',
+            '    Assert-True "A synthetic install exited 0 with no git/ffmpeg warnings" ($rInst.ExitCode -eq 0 -and $rInst.Stdout -match "SYNTHETIC_INSTALLED=v2 version v0\.12\.99" -and ($rInst.Stdout + $rInst.Stderr) -notmatch "v2 needs git" -and ($rInst.Stdout + $rInst.Stderr) -notmatch "v2 needs ffmpeg")',
+            '    $stBeforeCmd = Inspect-Providers "A-after-install-before-any-other-v2-cmd"',
+            '    Assert-True "A setup-version recorded as v0.12.99" ($stBeforeCmd.SetupVer -eq "v0.12.99")',
+            '    Write-Host "OBSERVATION A-before-other-v2: claude_enabled=$($stBeforeCmd.ClaudeList.Stdout -match ''(?s)v2@agentnativeinc.*?Status:[^\r\n]*enabled'') codex_enabled=$($stBeforeCmd.CodexList.Stdout -match ''""enabled"":\s*true'') .claude=$(Test-Path "$HOME\.claude") .codex=$(Test-Path "$HOME\.codex")"',
+            '    if (-not (Test-Path "$HOME\.claude") -or -not (Test-Path "$HOME\.codex")) {',
+            '      Write-Host "FINDING A: Real CLI did not create config dir prior to v2 install (.claude=$(Test-Path "$HOME\.claude"), .codex=$(Test-Path "$HOME\.codex")); creating empty config dir(s) to simulate post-first-launch and testing reinstall."',
+            '      New-Item -ItemType Directory -Force -Path "$HOME\.claude", "$HOME\.codex" | Out-Null',
+            '      $rRe = Run-SyntheticInstaller $siteUrl "A-reinstall-after-agent-dirs"',
+            '      Assert-True "A reinstall after agent dirs exited 0" ($rRe.ExitCode -eq 0)',
+            '      $stBeforeCmd = Inspect-Providers "A-after-reinstall-with-agent-dirs"',
+            '    }',
+            '    Assert-True "A Claude plugin installed+enabled with no fallback" ($stBeforeCmd.ClaudeList.Stdout -match "(?s)v2@agentnativeinc.*?Status:[^\r\n]*enabled" -and (-not $stBeforeCmd.ClaudeFallback) -and ($null -ne $stBeforeCmd.ClaudeCache))',
+            '    Assert-True "A Codex plugin installed+enabled with no fallback" ($stBeforeCmd.CodexList.Stdout -match ''"pluginId":\s*"v2@agentnativeinc"'' -and $stBeforeCmd.CodexList.Stdout -match ''"enabled":\s*true'' -and (-not $stBeforeCmd.CodexFallback) -and ($null -ne $stBeforeCmd.CodexCache))',
+            '    $ord = Invoke-FreshPS ''$g = v2 guide; $c = $LASTEXITCODE; $g | Select-Object -First 3; exit $c'' $HOME 30',
+            '    Assert-True "A ordinary v2 guide succeeds" ($ord.ExitCode -eq 0)',
+            '    Run-RealVideoRoundTrip "A"',
+            '    Run-PublishedVsPatchedAndMcp "A" $stBeforeCmd',
+            '  } else {',
+            '    $rInst = Run-SyntheticInstaller $siteUrl "B-fresh-no-prereqs-no-agents"',
+            '    Assert-True "B synthetic install exited 0 and warned about missing git + ffmpeg" ($rInst.ExitCode -eq 0 -and $rInst.Stdout -match "SYNTHETIC_INSTALLED=v2 version v0\.12\.99" -and ($rInst.Stdout + $rInst.Stderr) -match "v2 needs git" -and ($rInst.Stdout + $rInst.Stderr) -match "v2 needs ffmpeg")',
+            '    $svB1 = (Get-Content -Raw (Join-Path $env:APPDATA "v2\setup-version")).Trim()',
+            '    Write-Host "[B-after-install-no-prereqs] APPDATA\\v2\\setup-version=$svB1"',
+            '    Assert-True "B setup-version written as v0.12.99 on initial install" ($svB1 -eq "v0.12.99")',
+            '    $noPreDir = Join-Path $HOME "NoPrereqsTest"',
+            '    New-Item -ItemType Directory -Force -Path $noPreDir | Out-Null',
+            '    $fVer = Invoke-FreshPS ''v2 --version; exit $LASTEXITCODE'' $noPreDir 20',
+            '    $fGuide = Invoke-FreshPS ''$g = v2 guide; $c = $LASTEXITCODE; $g | Select-Object -First 2; exit $c'' $noPreDir 20',
+            '    $fInit = Invoke-FreshPS ''v2 init; exit $LASTEXITCODE'' $noPreDir 20',
+            '    $fSave = Invoke-FreshPS ''v2 save -m "v1" --prompt "p" --change "c"; exit $LASTEXITCODE'' $noPreDir 20',
+            '    Log-Res "B without prereqs: v2 --version" $fVer',
+            '    Log-Res "B without prereqs: v2 guide" $fGuide',
+            '    Log-Res "B without prereqs: v2 init (expected failure)" $fInit',
+            '    Log-Res "B without prereqs: v2 save (expected failure)" $fSave',
+            '    Assert-True "B v2 --version and v2 guide work without git/ffmpeg" ($fVer.ExitCode -eq 0 -and $fVer.Stdout.Trim() -eq "v2 version v0.12.99" -and $fGuide.ExitCode -eq 0)',
+            '    Assert-True "B v2 init fails cleanly when git/ffmpeg missing" ($fInit.ExitCode -ne 0 -and ($fInit.Stdout + $fInit.Stderr) -match "(ffmpeg|git)")',
+            '    Install-Prerequisites',
+            '    Run-RealVideoRoundTrip "B"',
+            '    Install-RealAgents',
+            '    if (-not (Test-Path "$HOME\.claude")) { New-Item -ItemType Directory -Force -Path "$HOME\.claude" | Out-Null; Write-Host "NOTE B: Created empty $HOME\.claude after real claude install because auth-free commands did not create it." }',
+            '    if (-not (Test-Path "$HOME\.codex")) { New-Item -ItemType Directory -Force -Path "$HOME\.codex" | Out-Null; Write-Host "NOTE B: Created empty $HOME\.codex after real codex install because auth-free commands did not create it." }',
+            '    $stLateBefore = Inspect-Providers "B-late-agents-before-ordinary-v2"',
+            '    Assert-True "B late agents have NO v2 plugin before ordinary v2 commands" ($stLateBefore.ClaudeList.Stdout -notmatch "v2@agentnativeinc" -and $stLateBefore.CodexList.Stdout -notmatch "v2@agentnativeinc")',
+            '    $ordB = Invoke-FreshPS ''$g = v2 guide; $g | Select-Object -First 2; v2 log; exit $LASTEXITCODE'' (Join-Path $HOME "Work Space\Client Cut 01") 30',
+            '    Log-Res "B ordinary v2 commands after late agent install" $ordB',
+            '    $stLateAfter = Inspect-Providers "B-late-agents-after-ordinary-v2"',
+            '    Write-Host "FINDING B-late-trigger: setup-version=$($stLateAfter.SetupVer) | claude_installed=$($stLateAfter.ClaudeList.Stdout -match ''v2@agentnativeinc'') | codex_installed=$($stLateAfter.CodexList.Stdout -match ''v2@agentnativeinc'')"',
+            '    Assert-True "B setup-version stayed v0.12.99 after ordinary v2 commands (setUpNewVersion skipped)" ($stLateAfter.SetupVer -eq "v0.12.99")',
+            '    $rReB = Run-SyntheticInstaller $siteUrl "B-reinstall-after-late-agents"',
+            '    Assert-True "B reinstall after late agents exited 0" ($rReB.ExitCode -eq 0)',
+            '    $stAfterRe = Inspect-Providers "B-after-reinstall"',
+            '    Assert-True "B reinstall enabled Claude plugin with no fallback" ($stAfterRe.ClaudeList.Stdout -match "(?s)v2@agentnativeinc.*?Status:[^\r\n]*enabled" -and (-not $stAfterRe.ClaudeFallback) -and ($null -ne $stAfterRe.ClaudeCache))',
+            '    Assert-True "B reinstall enabled Codex plugin with no fallback" ($stAfterRe.CodexList.Stdout -match ''"pluginId":\s*"v2@agentnativeinc"'' -and $stAfterRe.CodexList.Stdout -match ''"enabled":\s*true'' -and (-not $stAfterRe.CodexFallback) -and ($null -ne $stAfterRe.CodexCache))',
+            '    Run-PublishedVsPatchedAndMcp "B" $stAfterRe',
+            '  }',
+            '} finally {',
+            '  $listener.Stop()',
+            '  $listener.Close()',
+            '  $srvPs.Dispose()',
+            '}',
+            'Write-Host "================================================================"',
+            'Write-Host "SCENARIO $Scenario SUMMARY: passed=$passCount failed=$($failures.Count)"',
+            'Write-Host "================================================================"',
+            'if ($failures.Count -gt 0) {',
+            '  foreach ($f in $failures) { Write-Host "FAILURE: $f" }',
+            '  throw "Scenario $Scenario had $($failures.Count) assertion failure(s)."',
+            '}'
+          )
+          [IO.File]::WriteAllLines($scriptPath, $lines, [Text.UTF8Encoding]::new($false))
+          $tokens = $null; $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput((Get-Content -Raw $scriptPath), [ref]$tokens, [ref]$errs)
+          if ($errs.Count -gt 0) {
+            foreach ($e in $errs) { Write-Host "PARSE ERROR: $($e.Message) at line $($e.Extent.StartLineNumber)" }
+            throw "Generated run-scenario.ps1 has $($errs.Count) PowerShell syntax error(s)"
+          }
+          Write-Host "Generated $scriptPath ($($lines.Count) lines, AST parsed with 0 errors)."
+
+      - name: Run Scenario A (agents before v2) in blank Windows environment
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          $repoRoot = (Get-Location).Path
+          $staging = $env:STAGING_DIR
+          Write-Host "Running Scenario A in BLANK_MODE=$env:BLANK_MODE"
+          if ($env:BLANK_MODE -eq 'docker') {
+            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario agents-before-v2
+            if ($LASTEXITCODE -ne 0) { throw "Scenario A container failed with exit $LASTEXITCODE" }
+          } else {
+            throw "Docker Windows Server Core unavailable; aborting for explicit local-user review."
+          }
+
+      - name: Run Scenario B (v2 before agents) in blank Windows environment
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          $repoRoot = (Get-Location).Path
+          $staging = $env:STAGING_DIR
+          Write-Host "Running Scenario B in BLANK_MODE=$env:BLANK_MODE"
+          if ($env:BLANK_MODE -eq 'docker') {
+            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario v2-before-agents
+            if ($LASTEXITCODE -ne 0) { throw "Scenario B container failed with exit $LASTEXITCODE" }
+          } else {
+            throw "Docker Windows Server Core unavailable; aborting for explicit local-user review."
+          }
