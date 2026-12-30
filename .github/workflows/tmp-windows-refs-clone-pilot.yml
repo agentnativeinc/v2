@@ -1,0 +1,1295 @@
+name: tmp-windows-refs-clone-pilot
+
+on:
+  push:
+    branches: [tmp/win-refs-clone-pilot-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-refs-clone-pilot:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build baseline v2.exe (ee14a4c) and stage host ffmpeg
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Write-Host "HEAD: $(git rev-parse HEAD)"
+          Write-Host "Host OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $pilotDir = Join-Path $env:RUNNER_TEMP 'refs-pilot'
+          New-Item -ItemType Directory -Force -Path $pilotDir | Out-Null
+          $v2Exe = Join-Path $pilotDir 'v2.exe'
+          go build -trimpath -ldflags '-X main.version=v0.12.99' -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+          Write-Host "Built baseline v2.exe: $((& $v2Exe --version | Out-String).Trim())"
+
+          $ffZip = Join-Path $pilotDir 'ffmpeg.zip'
+          $ffDir = Join-Path $pilotDir 'ffmpeg'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath $ffDir -Force
+          Remove-Item -Force $ffZip
+          $ffBin = (Get-ChildItem -Recurse $ffDir -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+          $ffBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+          "PILOT_DIR=$pilotDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "BASELINE_V2_EXE=$v2Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Build disposable Go ReFS/NTFS pilot binary
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $srcFile = Join-Path $env:PILOT_DIR 'refs_pilot.go'
+          $goCode = @'
+          //go:build windows
+
+          package main
+
+          import (
+          	"bytes"
+          	"crypto/rand"
+          	"crypto/sha256"
+          	"encoding/binary"
+          	"encoding/hex"
+          	"errors"
+          	"flag"
+          	"fmt"
+          	"io"
+          	"os"
+          	"os/exec"
+          	"path/filepath"
+          	"sort"
+          	"strings"
+          	"syscall"
+          	"time"
+          	"unsafe"
+
+          	"golang.org/x/sys/windows"
+          )
+
+          const (
+          	fileSupportsBlockRefcounting = 0x08000000
+          	fileAttributeSparseFile      = 0x00000200
+          	checksumTypeCRC64            = 0x0002
+          	refsMaxChunkBytes            = (4 << 30) - (64 << 10)
+          	copyFileFailIfExists         = 0x00000001
+          	progressContinue             = 0
+          	announceSize                 = 100 << 20
+          )
+
+          type duplicateExtentsData struct {
+          	FileHandle       windows.Handle
+          	SourceFileOffset int64
+          	TargetFileOffset int64
+          	ByteCount        int64
+          }
+
+          type integrityInfoBuf struct {
+          	ChecksumAlgorithm        uint16
+          	Reserved                 uint16
+          	Flags                    uint32
+          	ChecksumChunkSizeInBytes uint32
+          	ClusterSizeInBytes       uint32
+          }
+
+          type setIntegrityInfoBuf struct {
+          	ChecksumAlgorithm uint16
+          	Reserved          uint16
+          	Flags             uint32
+          }
+
+          type fileStorageInfo struct {
+          	LogicalBytesPerSector                                 uint32
+          	PhysicalBytesPerSectorForAtomicity                    uint32
+          	PhysicalBytesPerSectorForPerformance                  uint32
+          	FileSystemEffectivePhysicalBytesPerSectorForAtomicity uint32
+          	Flags                                                 uint32
+          	ByteOffsetForSectorAlignment                          uint32
+          	ByteOffsetForPartitionAlignment                       uint32
+          }
+
+          type extent struct {
+          	StartVCN int64
+          	NextVCN  int64
+          	LCN      int64
+          }
+
+          var (
+          	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
+          	procGetDiskFreeSpace = kernel32.NewProc("GetDiskFreeSpaceW")
+          	procCopyFileExW      = kernel32.NewProc("CopyFileExW")
+          )
+
+          func getDiskClusterSize(path string) (uint32, error) {
+          	p16, err := windows.UTF16PtrFromString(path)
+          	if err != nil {
+          		return 0, err
+          	}
+          	root := make([]uint16, 260)
+          	if err := windows.GetVolumePathName(p16, &root[0], uint32(len(root))); err != nil {
+          		return 0, err
+          	}
+          	var spc, bps, freeC, totalC uint32
+          	r1, _, e1 := procGetDiskFreeSpace.Call(
+          		uintptr(unsafe.Pointer(&root[0])),
+          		uintptr(unsafe.Pointer(&spc)),
+          		uintptr(unsafe.Pointer(&bps)),
+          		uintptr(unsafe.Pointer(&freeC)),
+          		uintptr(unsafe.Pointer(&totalC)),
+          	)
+          	if r1 == 0 {
+          		return 0, e1
+          	}
+          	return spc * bps, nil
+          }
+
+          func getDiskFreeBytes(dir string) (uint64, uint64, error) {
+          	p16, err := windows.UTF16PtrFromString(dir)
+          	if err != nil {
+          		return 0, 0, err
+          	}
+          	var avail, total, free uint64
+          	if err := windows.GetDiskFreeSpaceEx(p16, &avail, &total, &free); err != nil {
+          		return 0, 0, err
+          	}
+          	return free, total, nil
+          }
+
+          func inspectVolume(label, dir string) (string, uint32, uint32, error) {
+          	probe := filepath.Join(dir, ".vol-probe")
+          	if err := os.WriteFile(probe, []byte("probe"), 0o644); err != nil {
+          		return "", 0, 0, err
+          	}
+          	defer os.Remove(probe)
+
+          	f, err := os.Open(probe)
+          	if err != nil {
+          		return "", 0, 0, err
+          	}
+          	defer f.Close()
+          	h := windows.Handle(f.Fd())
+
+          	volName := make([]uint16, 260)
+          	fsName := make([]uint16, 260)
+          	var serial, maxComp, flags uint32
+          	if err := windows.GetVolumeInformationByHandle(
+          		h,
+          		&volName[0], uint32(len(volName)),
+          		&serial, &maxComp, &flags,
+          		&fsName[0], uint32(len(fsName)),
+          	); err != nil {
+          		return "", 0, 0, err
+          	}
+          	fs := windows.UTF16ToString(fsName)
+          	clusterGDF, gdfErr := getDiskClusterSize(probe)
+
+          	var integ integrityInfoBuf
+          	var ret uint32
+          	integErr := windows.DeviceIoControl(
+          		h,
+          		windows.FSCTL_GET_INTEGRITY_INFORMATION,
+          		nil, 0,
+          		(*byte)(unsafe.Pointer(&integ)), uint32(unsafe.Sizeof(integ)),
+          		&ret, nil,
+          	)
+
+          	var fsi fileStorageInfo
+          	fsiErr := windows.GetFileInformationByHandleEx(
+          		h, windows.FileStorageInfo,
+          		(*byte)(unsafe.Pointer(&fsi)), uint32(unsafe.Sizeof(fsi)),
+          	)
+
+          	fmt.Printf("VOLUME [%s] dir=%s fs=%s serial=0x%08X flags=0x%08X blockRefcount=%v sparse=%v\n",
+          		label, dir, fs, serial, flags,
+          		flags&fileSupportsBlockRefcounting != 0,
+          		flags&windows.FILE_SUPPORTS_SPARSE_FILES != 0,
+          	)
+          	fmt.Printf("  clusterSize: GetDiskFreeSpace=%d (err=%v) | FSCTL_GET_INTEGRITY_INFORMATION=(alg=%d flags=0x%X chunk=%d cluster=%d err=%v) | FileStorageInfo=(logical=%d physPerf=%d err=%v)\n",
+          		clusterGDF, gdfErr,
+          		integ.ChecksumAlgorithm, integ.Flags, integ.ChecksumChunkSizeInBytes, integ.ClusterSizeInBytes, integErr,
+          		fsi.LogicalBytesPerSector, fsi.PhysicalBytesPerSectorForPerformance, fsiErr,
+          	)
+          	return fs, flags, clusterGDF, nil
+          }
+
+          func setEOF(h windows.Handle, size int64) error {
+          	return windows.SetFileInformationByHandle(
+          		h, windows.FileEndOfFileInfo,
+          		(*byte)(unsafe.Pointer(&size)), uint32(unsafe.Sizeof(size)),
+          	)
+          }
+
+          func getExtents(path string) ([]extent, error) {
+          	f, err := os.Open(path)
+          	if err != nil {
+          		return nil, err
+          	}
+          	defer f.Close()
+          	h := windows.Handle(f.Fd())
+
+          	var out []extent
+          	var startVCN int64
+          	buf := make([]byte, 64*1024)
+          	for {
+          		var ret uint32
+          		err := windows.DeviceIoControl(
+          			h,
+          			windows.FSCTL_GET_RETRIEVAL_POINTERS,
+          			(*byte)(unsafe.Pointer(&startVCN)), uint32(unsafe.Sizeof(startVCN)),
+          			&buf[0], uint32(len(buf)),
+          			&ret, nil,
+          		)
+          		if err != nil && !errors.Is(err, windows.ERROR_MORE_DATA) {
+          			if errors.Is(err, windows.ERROR_HANDLE_EOF) {
+          				break
+          			}
+          			return out, err
+          		}
+          		if ret < 16 {
+          			break
+          		}
+          		count := binary.LittleEndian.Uint32(buf[0:4])
+          		curVCN := int64(binary.LittleEndian.Uint64(buf[8:16]))
+          		for i := uint32(0); i < count; i++ {
+          			off := 16 + int(i)*16
+          			if off+16 > int(ret) {
+          				break
+          			}
+          			nextVCN := int64(binary.LittleEndian.Uint64(buf[off : off+8]))
+          			lcn := int64(binary.LittleEndian.Uint64(buf[off+8 : off+16]))
+          			out = append(out, extent{StartVCN: curVCN, NextVCN: nextVCN, LCN: lcn})
+          			curVCN = nextVCN
+          		}
+          		if !errors.Is(err, windows.ERROR_MORE_DATA) {
+          			break
+          		}
+          		startVCN = curVCN
+          	}
+          	return out, nil
+          }
+
+          func compareExtents(a, b []extent) (sharedClusters, totalClusters int64) {
+          	expand := func(es []extent) map[int64]int64 {
+          		m := map[int64]int64{}
+          		for _, e := range es {
+          			for v := e.StartVCN; v < e.NextVCN; v++ {
+          				if e.LCN >= 0 {
+          					m[v] = e.LCN + (v - e.StartVCN)
+          				} else {
+          					m[v] = -1
+          				}
+          			}
+          		}
+          		return m
+          	}
+          	ma, mb := expand(a), expand(b)
+          	for v, la := range ma {
+          		totalClusters++
+          		if lb, ok := mb[v]; ok && la == lb && la >= 0 {
+          			sharedClusters++
+          		}
+          	}
+          	return sharedClusters, totalClusters
+          }
+
+          func sha256File(path string) (string, int64, error) {
+          	f, err := os.Open(path)
+          	if err != nil {
+          		return "", 0, err
+          	}
+          	defer f.Close()
+          	h := sha256.New()
+          	n, err := io.Copy(h, f)
+          	if err != nil {
+          		return "", 0, err
+          	}
+          	return hex.EncodeToString(h.Sum(nil)), n, nil
+          }
+
+          func writeRandomFile(path string, size int64) (string, error) {
+          	f, err := os.Create(path)
+          	if err != nil {
+          		return "", err
+          	}
+          	h := sha256.New()
+          	w := io.MultiWriter(f, h)
+          	if _, err := io.CopyN(w, rand.Reader, size); err != nil {
+          		f.Close()
+          		return "", err
+          	}
+          	if err := f.Sync(); err != nil {
+          		f.Close()
+          		return "", err
+          	}
+          	if err := f.Close(); err != nil {
+          		return "", err
+          	}
+          	return hex.EncodeToString(h.Sum(nil)), nil
+          }
+
+          func errCode(err error) string {
+          	if err == nil {
+          		return "nil"
+          	}
+          	var errno syscall.Errno
+          	if errors.As(err, &errno) {
+          		return fmt.Sprintf("errno=%d (0x%X): %v", uint32(errno), uint32(errno), err)
+          	}
+          	return err.Error()
+          }
+
+          func duplicateExtents(dstH, srcH windows.Handle, off, byteCount int64) error {
+          	req := duplicateExtentsData{
+          		FileHandle:       srcH,
+          		SourceFileOffset: off,
+          		TargetFileOffset: off,
+          		ByteCount:        byteCount,
+          	}
+          	var ret uint32
+          	return windows.DeviceIoControl(
+          		dstH,
+          		windows.FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+          		(*byte)(unsafe.Pointer(&req)), uint32(unsafe.Sizeof(req)),
+          		nil, 0,
+          		&ret, nil,
+          	)
+          }
+
+          func cloneRoundUp(srcPath, dstPath string, cluster, chunkMax int64, matchSparse, matchIntegrity bool) error {
+          	src, err := os.Open(srcPath)
+          	if err != nil {
+          		return err
+          	}
+          	defer src.Close()
+          	fi, err := src.Stat()
+          	if err != nil {
+          		return err
+          	}
+          	srcSize := fi.Size()
+          	srcH := windows.Handle(src.Fd())
+
+          	dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+          	if err != nil {
+          		return err
+          	}
+          	dstH := windows.Handle(dst.Fd())
+          	ok := false
+          	defer func() {
+          		dst.Close()
+          		if !ok {
+          			os.Remove(dstPath)
+          		}
+          	}()
+
+          	if matchSparse {
+          		var bh windows.ByHandleFileInformation
+          		if err := windows.GetFileInformationByHandle(srcH, &bh); err == nil && bh.FileAttributes&fileAttributeSparseFile != 0 {
+          			var ret uint32
+          			if err := windows.DeviceIoControl(dstH, windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &ret, nil); err != nil {
+          				return fmt.Errorf("FSCTL_SET_SPARSE: %w", err)
+          			}
+          		}
+          	}
+          	if matchIntegrity {
+          		var integ integrityInfoBuf
+          		var ret uint32
+          		if err := windows.DeviceIoControl(srcH, windows.FSCTL_GET_INTEGRITY_INFORMATION, nil, 0,
+          			(*byte)(unsafe.Pointer(&integ)), uint32(unsafe.Sizeof(integ)), &ret, nil); err == nil {
+          			set := setIntegrityInfoBuf{ChecksumAlgorithm: integ.ChecksumAlgorithm, Flags: integ.Flags}
+          			if err := windows.DeviceIoControl(dstH, windows.FSCTL_SET_INTEGRITY_INFORMATION,
+          				(*byte)(unsafe.Pointer(&set)), uint32(unsafe.Sizeof(set)), nil, 0, &ret, nil); err != nil {
+          				return fmt.Errorf("FSCTL_SET_INTEGRITY_INFORMATION: %w", err)
+          			}
+          		}
+          	}
+
+          	if srcSize == 0 {
+          		ok = true
+          		return dst.Close()
+          	}
+
+          	rounded := ((srcSize + cluster - 1) / cluster) * cluster
+          	if err := setEOF(dstH, rounded); err != nil {
+          		return fmt.Errorf("setEOF(rounded=%d): %w", rounded, err)
+          	}
+          	for off := int64(0); off < rounded; {
+          		n := rounded - off
+          		if n > chunkMax {
+          			n = chunkMax
+          		}
+          		if err := duplicateExtents(dstH, srcH, off, n); err != nil {
+          			return fmt.Errorf("dup(off=%d len=%d): %w", off, n, err)
+          		}
+          		off += n
+          	}
+          	if rounded != srcSize {
+          		if err := setEOF(dstH, srcSize); err != nil {
+          			return fmt.Errorf("setEOF(exact=%d): %w", srcSize, err)
+          		}
+          	}
+          	if err := dst.Close(); err != nil {
+          		return err
+          	}
+          	ok = true
+          	return nil
+          }
+
+          func clonePrefixPlusTailCopy(srcPath, dstPath string, cluster int64) error {
+          	src, err := os.Open(srcPath)
+          	if err != nil {
+          		return err
+          	}
+          	defer src.Close()
+          	fi, err := src.Stat()
+          	if err != nil {
+          		return err
+          	}
+          	srcSize := fi.Size()
+          	srcH := windows.Handle(src.Fd())
+
+          	dst, err := os.OpenFile(dstPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+          	if err != nil {
+          		return err
+          	}
+          	dstH := windows.Handle(dst.Fd())
+          	ok := false
+          	defer func() {
+          		dst.Close()
+          		if !ok {
+          			os.Remove(dstPath)
+          		}
+          	}()
+
+          	aligned := (srcSize / cluster) * cluster
+          	if err := setEOF(dstH, srcSize); err != nil {
+          		return fmt.Errorf("setEOF(exact=%d): %w", srcSize, err)
+          	}
+          	if aligned > 0 {
+          		if err := duplicateExtents(dstH, srcH, 0, aligned); err != nil {
+          			return fmt.Errorf("dup(aligned=%d): %w", aligned, err)
+          		}
+          	}
+          	if tail := srcSize - aligned; tail > 0 {
+          		if _, err := src.Seek(aligned, io.SeekStart); err != nil {
+          			return err
+          		}
+          		if _, err := dst.Seek(aligned, io.SeekStart); err != nil {
+          			return err
+          		}
+          		if _, err := io.CopyN(dst, src, tail); err != nil {
+          			return err
+          		}
+          	}
+          	if err := dst.Close(); err != nil {
+          		return err
+          	}
+          	ok = true
+          	return nil
+          }
+
+          type progressTracker struct {
+          	Total, Done, shown int64
+          	ticks              int
+          }
+
+          func (p *progressTracker) Write(b []byte) (int, error) {
+          	p.Add(int64(len(b)))
+          	return len(b), nil
+          }
+
+          func (p *progressTracker) Add(n int64) {
+          	p.Done += n
+          	if p.Total <= 0 {
+          		return
+          	}
+          	if tens := p.Done * 10 / p.Total * 10; tens > p.shown {
+          		p.shown = tens
+          		p.ticks++
+          	}
+          }
+
+          func (p *progressTracker) Set(done, total int64) {
+          	p.Total = total
+          	p.Done = done
+          	if total <= 0 {
+          		return
+          	}
+          	if tens := done * 10 / total * 10; tens > p.shown {
+          		p.shown = tens
+          		p.ticks++
+          	}
+          }
+
+          // Mirrors exact ee14a4c internal/store/store.go copyFile (including >=100MiB MultiWriter progress).
+          func exactStoreCopyFile(src, dst string, bufSize int) (int, error) {
+          	in, err := os.Open(src)
+          	if err != nil {
+          		return 0, err
+          	}
+          	defer in.Close()
+          	fi, err := in.Stat()
+          	if err != nil {
+          		return 0, err
+          	}
+          	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+          	if err != nil {
+          		return 0, err
+          	}
+          	var w io.Writer = out
+          	var prog *progressTracker
+          	if fi.Size() >= announceSize {
+          		prog = &progressTracker{Total: fi.Size()}
+          		w = io.MultiWriter(out, prog)
+          	}
+          	if bufSize > 0 {
+          		buf := make([]byte, bufSize)
+          		_, err = io.CopyBuffer(w, in, buf)
+          	} else {
+          		_, err = io.Copy(w, in)
+          	}
+          	if err != nil {
+          		return 0, errors.Join(err, out.Close(), os.Remove(dst))
+          	}
+          	if err := out.Close(); err != nil {
+          		return 0, errors.Join(err, os.Remove(dst))
+          	}
+          	if prog != nil {
+          		return prog.ticks, nil
+          	}
+          	return 0, nil
+          }
+
+          func nativeCopyFileEx(src, dst string, withProgress bool) (int, error) {
+          	s16, err := windows.UTF16PtrFromString(src)
+          	if err != nil {
+          		return 0, err
+          	}
+          	d16, err := windows.UTF16PtrFromString(dst)
+          	if err != nil {
+          		return 0, err
+          	}
+          	var cb uintptr
+          	prog := &progressTracker{}
+          	if withProgress {
+          		cb = syscall.NewCallback(func(
+          			totalSize, totalTransferred, streamSize, streamTransferred int64,
+          			streamNum, reason uint32,
+          			srcH, dstH, data uintptr,
+          		) uintptr {
+          			prog.Set(totalTransferred, totalSize)
+          			return progressContinue
+          		})
+          	}
+          	r1, _, e1 := procCopyFileExW.Call(
+          		uintptr(unsafe.Pointer(s16)),
+          		uintptr(unsafe.Pointer(d16)),
+          		cb,
+          		0,
+          		0,
+          		uintptr(copyFileFailIfExists),
+          	)
+          	if r1 == 0 {
+          		return 0, e1
+          	}
+          	return prog.ticks, nil
+          }
+
+          func runReFSSuite(label, root string) error {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("REFS SUITE [%s] root=%s\n", label, root)
+          	fmt.Printf("================================================================\n")
+          	fs, _, cluster32, err := inspectVolume(label, root)
+          	if err != nil {
+          		return err
+          	}
+          	cluster := int64(cluster32)
+          	if fs != "ReFS" {
+          		return fmt.Errorf("expected ReFS on %s, got %s", root, fs)
+          	}
+
+          	work := filepath.Join(root, "pilot")
+          	if err := os.MkdirAll(work, 0o755); err != nil {
+          		return err
+          	}
+
+          	srcAligned := filepath.Join(work, "aligned-8m.bin")
+          	origHash, err := writeRandomFile(srcAligned, 8<<20)
+          	if err != nil {
+          		return err
+          	}
+          	dstAligned := filepath.Join(work, "aligned-8m-clone.bin")
+          	if err := cloneRoundUp(srcAligned, dstAligned, cluster, 2<<20, true, true); err != nil {
+          		return fmt.Errorf("aligned multi-chunk clone failed: %w", err)
+          	}
+          	gotHash, gotSize, err := sha256File(dstAligned)
+          	if err != nil {
+          		return err
+          	}
+          	extSrc, err := getExtents(srcAligned)
+          	if err != nil {
+          		return fmt.Errorf("getExtents(src): %w", err)
+          	}
+          	extDst, err := getExtents(dstAligned)
+          	if err != nil {
+          		return fmt.Errorf("getExtents(dst): %w", err)
+          	}
+          	shared, total := compareExtents(extSrc, extDst)
+          	fmt.Printf("[%s] CASE 1 Aligned 8MiB (2MiB chunks): hashMatch=%v size=%d srcExtents=%d dstExtents=%d sharedClusters=%d/%d (%.1f%%)\n",
+          		label, gotHash == origHash, gotSize, len(extSrc), len(extDst), shared, total, 100*float64(shared)/float64(total))
+          	if gotHash != origHash || shared != total || total == 0 {
+          		return fmt.Errorf("CASE 1 failed: hashMatch=%v shared=%d/%d", gotHash == origHash, shared, total)
+          	}
+
+          	fMut, err := os.OpenFile(dstAligned, os.O_RDWR, 0)
+          	if err != nil {
+          		return err
+          	}
+          	patch := bytes.Repeat([]byte{0xA5}, int(cluster))
+          	if _, err := fMut.WriteAt(patch, 4<<20); err != nil {
+          		fMut.Close()
+          		return err
+          	}
+          	fMut.Sync()
+          	fMut.Close()
+
+          	srcAfterHash, _, err := sha256File(srcAligned)
+          	if err != nil {
+          		return err
+          	}
+          	dstAfterHash, _, err := sha256File(dstAligned)
+          	if err != nil {
+          		return err
+          	}
+          	extDstMut, _ := getExtents(dstAligned)
+          	sharedAfter, totalAfter := compareExtents(extSrc, extDstMut)
+          	fmt.Printf("[%s] CASE 1b CoW write isolation (mutated 1 cluster at 4MiB): srcUnchanged=%v dstChanged=%v sharedClusters=%d/%d (diverged=%d)\n",
+          		label, srcAfterHash == origHash, dstAfterHash != origHash, sharedAfter, totalAfter, totalAfter-sharedAfter)
+          	if srcAfterHash != origHash || dstAfterHash == origHash || sharedAfter >= totalAfter {
+          		return fmt.Errorf("CASE 1b CoW isolation failed")
+          	}
+
+          	// Bonus: check whether Windows CopyFileExW shares physical extents on ReFS.
+          	cfDst := filepath.Join(work, "aligned-8m-copyfileex.bin")
+          	_, cfErr := nativeCopyFileEx(srcAligned, cfDst, false)
+          	if cfErr == nil {
+          		cfHash, _, _ := sha256File(cfDst)
+          		extCF, _ := getExtents(cfDst)
+          		cfShared, cfTotal := compareExtents(extSrc, extCF)
+          		fmt.Printf("[%s] CASE 1c CopyFileExW on ReFS (8MiB): err=nil hashMatch=%v sharedClusters=%d/%d\n",
+          			label, cfHash == origHash, cfShared, cfTotal)
+          	} else {
+          		fmt.Printf("[%s] CASE 1c CopyFileExW on ReFS (8MiB): err=%s\n", label, errCode(cfErr))
+          	}
+
+          	freeBeforeClones, _, _ := getDiskFreeBytes(root)
+          	for i := 0; i < 20; i++ {
+          		cPath := filepath.Join(work, fmt.Sprintf("bulk-clone-%02d.bin", i))
+          		if err := cloneRoundUp(srcAligned, cPath, cluster, refsMaxChunkBytes, true, true); err != nil {
+          			return fmt.Errorf("bulk clone %d: %w", i, err)
+          		}
+          	}
+          	freeAfterClones, _, _ := getDiskFreeBytes(root)
+          	cloneDeltaMiB := float64(int64(freeBeforeClones)-int64(freeAfterClones)) / (1 << 20)
+
+          	freeBeforeCopies, _, _ := getDiskFreeBytes(root)
+          	for i := 0; i < 5; i++ {
+          		cPath := filepath.Join(work, fmt.Sprintf("bulk-copy-%02d.bin", i))
+          		in, _ := os.Open(srcAligned)
+          		out, _ := os.Create(cPath)
+          		_, _ = io.Copy(out, in)
+          		out.Sync()
+          		out.Close()
+          		in.Close()
+          	}
+          	freeAfterCopies, _, _ := getDiskFreeBytes(root)
+          	copyDeltaMiB := float64(int64(freeBeforeCopies)-int64(freeAfterCopies)) / (1 << 20)
+          	fmt.Printf("[%s] CASE 2 Controlled allocation delta: 20x8MiB clones (160MiB logical) used=%.2f MiB | 5x8MiB real copies (40MiB logical) used=%.2f MiB\n",
+          		label, cloneDeltaMiB, copyDeltaMiB)
+
+          	for _, tc := range []struct {
+          		name string
+          		size int64
+          	}{
+          		{"unaligned-8m-plus-12345", (8 << 20) + 12345},
+          		{"subcluster-123b", 123},
+          		{"empty-0b", 0},
+          	} {
+          		sp := filepath.Join(work, tc.name+".src")
+          		sh, err := writeRandomFile(sp, tc.size)
+          		if err != nil {
+          			return err
+          		}
+          		dpRound := filepath.Join(work, tc.name+".roundup")
+          		errRound := cloneRoundUp(sp, dpRound, cluster, refsMaxChunkBytes, true, true)
+          		var roundMatch bool
+          		var roundSize, rShared, rTotal int64
+          		if errRound == nil {
+          			h, sz, _ := sha256File(dpRound)
+          			roundMatch = (h == sh && sz == tc.size)
+          			roundSize = sz
+          			if tc.size > 0 {
+          				e1, _ := getExtents(sp)
+          				e2, _ := getExtents(dpRound)
+          				rShared, rTotal = compareExtents(e1, e2)
+          			}
+          		}
+          		dpTail := filepath.Join(work, tc.name+".tailcopy")
+          		errTail := clonePrefixPlusTailCopy(sp, dpTail, cluster)
+          		var tailMatch bool
+          		var tailSize, tShared, tTotal int64
+          		if errTail == nil {
+          			h, sz, _ := sha256File(dpTail)
+          			tailMatch = (h == sh && sz == tc.size)
+          			tailSize = sz
+          			if tc.size > 0 {
+          				e1, _ := getExtents(sp)
+          				e2, _ := getExtents(dpTail)
+          				tShared, tTotal = compareExtents(e1, e2)
+          			}
+          		}
+          		fmt.Printf("[%s] CASE 3 %s (size=%d): roundUp=(err=%s match=%v size=%d shared=%d/%d) | prefix+tailCopy=(err=%s match=%v size=%d shared=%d/%d)\n",
+          			label, tc.name, tc.size,
+          			errCode(errRound), roundMatch, roundSize, rShared, rTotal,
+          			errCode(errTail), tailMatch, tailSize, tShared, tTotal,
+          		)
+          		if tc.name == "unaligned-8m-plus-12345" && errRound == nil {
+          			fm, ferr := os.OpenFile(dpRound, os.O_RDWR, 0)
+          			if ferr == nil {
+          				_, _ = fm.WriteAt([]byte{0xFF, 0xEE, 0xDD}, tc.size-3)
+          				fm.Sync()
+          				fm.Close()
+          				shAfter, szAfter, _ := sha256File(sp)
+          				dhAfter, dzAfter, _ := sha256File(dpRound)
+          				fmt.Printf("[%s] CASE 3b Tail CoW write after roundUp+truncate: srcUnchanged=%v (size=%d) dstChanged=%v (size=%d)\n",
+          					label, shAfter == sh && szAfter == tc.size, szAfter, dhAfter != sh && dzAfter == tc.size, dzAfter)
+          			}
+          		}
+          	}
+
+          	{
+          		s, err := os.Open(srcAligned)
+          		if err == nil {
+          			dpWO := filepath.Join(work, "aligned-writeonly-dst.bin")
+          			d, derr := os.OpenFile(dpWO, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+          			var woErr error
+          			if derr == nil {
+          				dh := windows.Handle(d.Fd())
+          				if woErr = setEOF(dh, 8<<20); woErr == nil {
+          					woErr = duplicateExtents(dh, windows.Handle(s.Fd()), 0, 8<<20)
+          				}
+          				d.Close()
+          			} else {
+          				woErr = derr
+          			}
+          			s.Close()
+          			woHash, _, _ := sha256File(dpWO)
+          			fmt.Printf("[%s] CASE 3c O_WRONLY dst handle: err=%s hashMatch=%v\n", label, errCode(woErr), woHash == origHash)
+          		}
+          	}
+
+          	unalignedSrc := filepath.Join(work, "unaligned-8m-plus-12345.src")
+          	{
+          		s, _ := os.Open(unalignedSrc)
+          		d1, _ := os.Create(filepath.Join(work, "neg-no-eof.bin"))
+          		errNoEOF := duplicateExtents(windows.Handle(d1.Fd()), windows.Handle(s.Fd()), 0, 8<<20)
+          		d1.Close()
+
+          		d2, _ := os.Create(filepath.Join(work, "neg-unaligned-len.bin"))
+          		_ = setEOF(windows.Handle(d2.Fd()), (8<<20)+12345)
+          		errUnaligned := duplicateExtents(windows.Handle(d2.Fd()), windows.Handle(s.Fd()), 0, (8<<20)+12345)
+          		d2.Close()
+          		s.Close()
+          		fmt.Printf("[%s] CASE 4 Negative checks: missingSetEOF=%s | unalignedByteCount=%s\n",
+          			label, errCode(errNoEOF), errCode(errUnaligned))
+          	}
+
+          	sparseSrc := filepath.Join(work, "sparse-4m.bin")
+          	{
+          		f, err := os.Create(sparseSrc)
+          		if err != nil {
+          			return err
+          		}
+          		var ret uint32
+          		setSpErr := windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &ret, nil)
+          		_, _ = f.WriteAt([]byte("head-block"), 0)
+          		_, _ = f.WriteAt([]byte("tail-block"), (4<<20)-10)
+          		f.Sync()
+          		f.Close()
+          		spHash, spSize, _ := sha256File(sparseSrc)
+          		errNoMatch := cloneRoundUp(sparseSrc, filepath.Join(work, "sparse-nomatch.bin"), cluster, refsMaxChunkBytes, false, true)
+          		errWithMatch := cloneRoundUp(sparseSrc, filepath.Join(work, "sparse-match.bin"), cluster, refsMaxChunkBytes, true, true)
+          		mHash, mSize, _ := sha256File(filepath.Join(work, "sparse-match.bin"))
+          		fmt.Printf("[%s] CASE 5 Sparse src (setSparseErr=%v size=%d): withoutMatch=%s | withMatch=%s (hashMatch=%v size=%d)\n",
+          			label, setSpErr, spSize, errCode(errNoMatch), errCode(errWithMatch), mHash == spHash, mSize)
+          	}
+
+          	integSrc := filepath.Join(work, "integ-crc64.bin")
+          	{
+          		f, err := os.Create(integSrc)
+          		if err != nil {
+          			return err
+          		}
+          		set := setIntegrityInfoBuf{ChecksumAlgorithm: checksumTypeCRC64}
+          		var ret uint32
+          		setIErr := windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_SET_INTEGRITY_INFORMATION,
+          			(*byte)(unsafe.Pointer(&set)), uint32(unsafe.Sizeof(set)), nil, 0, &ret, nil)
+          		_, _ = io.CopyN(f, rand.Reader, 2<<20)
+          		f.Sync()
+          		f.Close()
+          		ih, isz, _ := sha256File(integSrc)
+          		errNoMatch := cloneRoundUp(integSrc, filepath.Join(work, "integ-nomatch.bin"), cluster, refsMaxChunkBytes, true, false)
+          		errWithMatch := cloneRoundUp(integSrc, filepath.Join(work, "integ-match.bin"), cluster, refsMaxChunkBytes, true, true)
+          		mh, msz, _ := sha256File(filepath.Join(work, "integ-match.bin"))
+          		fmt.Printf("[%s] CASE 6 Integrity CRC64 src (setIntegErr=%s size=%d): withoutMatch=%s | withMatch=%s (hashMatch=%v size=%d)\n",
+          			label, errCode(setIErr), isz, errCode(errNoMatch), errCode(errWithMatch), mh == ih, msz)
+          	}
+
+          	roSrc := filepath.Join(work, "readonly-1m.bin")
+          	roHash, err := writeRandomFile(roSrc, 1<<20)
+          	if err != nil {
+          		return err
+          	}
+          	ro16, _ := windows.UTF16PtrFromString(roSrc)
+          	_ = windows.SetFileAttributes(ro16, windows.FILE_ATTRIBUTE_READONLY)
+          	errRO := cloneRoundUp(roSrc, filepath.Join(work, "readonly-clone.bin"), cluster, refsMaxChunkBytes, true, true)
+          	roGot, _, _ := sha256File(filepath.Join(work, "readonly-clone.bin"))
+          	_ = windows.SetFileAttributes(ro16, windows.FILE_ATTRIBUTE_NORMAL)
+          	fmt.Printf("[%s] CASE 7 Read-only source: err=%s hashMatch=%v\n", label, errCode(errRO), roGot == roHash)
+
+          	return nil
+          }
+
+          func runCrossAndNTFSChecks(refs4k, refs64k, ntfsDir string) {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("UNSUPPORTED & CROSS-VOLUME ERROR CODES\n")
+          	fmt.Printf("================================================================\n")
+          	_, _, ntfsCluster, _ := inspectVolume("NTFS-host", ntfsDir)
+
+          	ntfsSrc := filepath.Join(ntfsDir, "ntfs-src-1m.bin")
+          	_, _ = writeRandomFile(ntfsSrc, 1<<20)
+          	errNtfs := cloneRoundUp(ntfsSrc, filepath.Join(ntfsDir, "ntfs-dst.bin"), int64(ntfsCluster), refsMaxChunkBytes, true, false)
+          	fmt.Printf("[NTFS->NTFS] direct FSCTL_DUPLICATE_EXTENTS_TO_FILE: %s\n", errCode(errNtfs))
+
+          	if refs4k != "" {
+          		r4Src := filepath.Join(refs4k, "pilot", "aligned-8m.bin")
+          		errR4ToNtfs := cloneRoundUp(r4Src, filepath.Join(ntfsDir, "cross-r4-to-ntfs.bin"), 4096, refsMaxChunkBytes, true, false)
+          		errNtfsToR4 := cloneRoundUp(ntfsSrc, filepath.Join(refs4k, "pilot", "cross-ntfs-to-r4.bin"), 4096, refsMaxChunkBytes, true, false)
+          		fmt.Printf("[ReFS4K->NTFS] cross-volume: %s\n", errCode(errR4ToNtfs))
+          		fmt.Printf("[NTFS->ReFS4K] cross-volume: %s\n", errCode(errNtfsToR4))
+          		if refs64k != "" {
+          			errR4ToR64 := cloneRoundUp(r4Src, filepath.Join(refs64k, "pilot", "cross-r4-to-r64.bin"), 65536, refsMaxChunkBytes, true, false)
+          			fmt.Printf("[ReFS4K->ReFS64K] cross-volume: %s\n", errCode(errR4ToR64))
+          		}
+          	}
+          }
+
+          func runBaselineV2Check(v2Exe, refs4k string) {
+          	if v2Exe == "" || refs4k == "" {
+          		return
+          	}
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("BASELINE REAL v2.exe (ee14a4c) ON ReFS 4K\n")
+          	fmt.Printf("================================================================\n")
+          	proj := filepath.Join(refs4k, "v2-baseline-proj")
+          	if err := os.MkdirAll(filepath.Join(proj, "assets", "imported"), 0o755); err != nil {
+          		fmt.Printf("baseline mkdir failed: %v\n", err)
+          		return
+          	}
+          	clip := filepath.Join(proj, "assets", "imported", "sample.mp4")
+          	origHash, err := writeRandomFile(clip, (8<<20)+12345)
+          	if err != nil {
+          		fmt.Printf("baseline write failed: %v\n", err)
+          		return
+          	}
+          	run := func(args ...string) (string, error) {
+          		cmd := exec.Command(v2Exe, args...)
+          		cmd.Dir = proj
+          		cmd.Env = append(os.Environ(), "V2_SERVER=http://127.0.0.1:1")
+          		out, err := cmd.CombinedOutput()
+          		return string(out), err
+          	}
+          	if out, err := run("--version"); err == nil {
+          		fmt.Printf("baseline v2 --version: %s", out)
+          	}
+          	_ = exec.Command("git", "config", "--global", "user.name", "Pilot User").Run()
+          	_ = exec.Command("git", "config", "--global", "user.email", "pilot@example.com").Run()
+
+          	if out, err := run("init"); err != nil {
+          		fmt.Printf("baseline v2 init failed: %v\n%s\n", err, out)
+          		return
+          	}
+          	freeBeforeSave, _, _ := getDiskFreeBytes(refs4k)
+          	if out, err := run("save", "-m", "v1", "--prompt", "baseline", "--change", "added sample"); err != nil {
+          		fmt.Printf("baseline v2 save failed: %v\n%s\n", err, out)
+          		return
+          	}
+          	freeAfterSave, _, _ := getDiskFreeBytes(refs4k)
+
+          	objPath := filepath.Join(proj, ".v2", "objects", origHash[:2], origHash[2:])
+          	extWork, errW := getExtents(clip)
+          	extObj, errO := getExtents(objPath)
+          	shared, total := compareExtents(extWork, extObj)
+          	deltaMiB := float64(int64(freeBeforeSave)-int64(freeAfterSave)) / (1 << 20)
+          	fmt.Printf("BASELINE ee14a4c v2 save (8MiB+12345B): objExists=%v extErr=(%v,%v) sharedClusters=%d/%d freeDelta=%.2f MiB\n",
+          		errO == nil, errW, errO, shared, total, deltaMiB)
+          }
+
+          func summarizeDurations(name string, sizeBytes int64, durs []time.Duration, ticks int) {
+          	sorted := append([]time.Duration(nil), durs...)
+          	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+          	med := sorted[len(sorted)/2]
+          	minD, maxD := sorted[0], sorted[len(sorted)-1]
+          	mib := float64(sizeBytes) / (1 << 20)
+          	var runs []string
+          	for _, d := range durs {
+          		runs = append(runs, fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000.0))
+          	}
+          	fmt.Printf("  %-28s median=%.1fms (%.0f MiB/s) min=%.1fms max=%.1fms spread=%.1fms progTicks=%d runs=[%s]\n",
+          		name,
+          		float64(med.Microseconds())/1000.0,
+          		mib/med.Seconds(),
+          		float64(minD.Microseconds())/1000.0,
+          		float64(maxD.Microseconds())/1000.0,
+          		float64((maxD-minD).Microseconds())/1000.0,
+          		ticks,
+          		strings.Join(runs, ", "),
+          	)
+          }
+
+          func runNTFSCopyBenchmark(ntfsDir string) error {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("NTFS COPY BENCHMARK (same input, alternating order, distinct dsts, warm page cache, no Sync)\n")
+          	fmt.Printf("================================================================\n")
+          	benchDir := filepath.Join(ntfsDir, "bench")
+          	if err := os.MkdirAll(benchDir, 0o755); err != nil {
+          		return err
+          	}
+          	defer os.RemoveAll(benchDir)
+
+          	type impl struct {
+          		name string
+          		fn   func(src, dst string, size int64) (int, error)
+          	}
+          	impls := []impl{
+          		{"store.copyFile (io.Copy 32K)", func(s, d string, _ int64) (int, error) { return exactStoreCopyFile(s, d, 0) }},
+          		{"io.CopyBuffer (1MiB+MultiW)", func(s, d string, _ int64) (int, error) { return exactStoreCopyFile(s, d, 1<<20) }},
+          		{"Win32 CopyFileExW (progress)", func(s, d string, sz int64) (int, error) { return nativeCopyFileEx(s, d, sz >= announceSize) }},
+          	}
+
+          	for _, size := range []int64{16 << 20, 128 << 20} {
+          		src := filepath.Join(benchDir, fmt.Sprintf("src-%dMiB.bin", size>>20))
+          		srcHash, err := writeRandomFile(src, size)
+          		if err != nil {
+          			return err
+          		}
+          		// Warm up once (no machine cache clearing) so all methods see consistent warm cache.
+          		warmDst := filepath.Join(benchDir, "warmup.bin")
+          		_, _ = exactStoreCopyFile(src, warmDst, 0)
+          		_ = os.Remove(warmDst)
+
+          		const rounds = 5
+          		results := make([][]time.Duration, len(impls))
+          		lastTicks := make([]int, len(impls))
+          		for r := 0; r < rounds; r++ {
+          			for k := 0; k < len(impls); k++ {
+          				idx := (r + k) % len(impls)
+          				dst := filepath.Join(benchDir, fmt.Sprintf("dst-%dMiB-r%d-m%d.bin", size>>20, r, idx))
+          				t0 := time.Now()
+          				ticks, err := impls[idx].fn(src, dst, size)
+          				dur := time.Since(t0)
+          				if err != nil {
+          					return fmt.Errorf("bench %s round %d: %w", impls[idx].name, r, err)
+          				}
+          				gotHash, gotSz, err := sha256File(dst)
+          				_ = os.Remove(dst)
+          				if err != nil || gotHash != srcHash || gotSz != size {
+          					return fmt.Errorf("bench hash mismatch %s: got=%s want=%s sz=%d err=%v", impls[idx].name, gotHash, srcHash, gotSz, err)
+          				}
+          				results[idx] = append(results[idx], dur)
+          				lastTicks[idx] = ticks
+          			}
+          		}
+          		_ = os.Remove(src)
+          		fmt.Printf("Size=%d MiB (announceSize=%d MiB, %d alternating rounds, SHA256 verified outside timer):\n",
+          			size>>20, announceSize>>20, rounds)
+          		for i, im := range impls {
+          			summarizeDurations(im.name, size, results[i], lastTicks[i])
+          		}
+          	}
+          	return nil
+          }
+
+          func runLowSpaceFeasibility(v2Exe, lowRoot string) error {
+          	if v2Exe == "" || lowRoot == "" {
+          		return nil
+          	}
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("LOW-SPACE E2E FEASIBILITY ON TINY DISPOSABLE NTFS VHDX (%s)\n", lowRoot)
+          	fmt.Printf("================================================================\n")
+          	_, _, _, _ = inspectVolume("NTFS-lowspace", lowRoot)
+          	free0, total0, err := getDiskFreeBytes(lowRoot)
+          	if err != nil {
+          		return err
+          	}
+          	fmt.Printf("[LOWSPACE] Initial volume: total=%.2f MiB free=%.2f MiB\n", float64(total0)/(1<<20), float64(free0)/(1<<20))
+
+          	proj := filepath.Join(lowRoot, "proj")
+          	if err := os.MkdirAll(filepath.Join(proj, "assets", "imported"), 0o755); err != nil {
+          		return err
+          	}
+          	run := func(args ...string) (string, error) {
+          		cmd := exec.Command(v2Exe, args...)
+          		cmd.Dir = proj
+          		cmd.Env = append(os.Environ(), "V2_SERVER=http://127.0.0.1:1")
+          		out, err := cmd.CombinedOutput()
+          		return string(out), err
+          	}
+          	if out, err := run("init"); err != nil {
+          		return fmt.Errorf("lowspace v2 init: %w\n%s", err, out)
+          	}
+
+          	// Write a 12 MiB footage file, then fill remaining space leaving ~4 MiB free so v2 save (copying 12 MiB) hits ENOSPC.
+          	clip := filepath.Join(proj, "assets", "imported", "footage.mp4")
+          	origHash, err := writeRandomFile(clip, 12<<20)
+          	if err != nil {
+          		return err
+          	}
+          	freeAfterClip, _, _ := getDiskFreeBytes(lowRoot)
+          	filler := filepath.Join(lowRoot, "outside-filler.bin")
+          	if freeAfterClip > (5 << 20) {
+          		fillSize := int64(freeAfterClip) - (4 << 20)
+          		if _, err := writeRandomFile(filler, fillSize); err != nil {
+          			return fmt.Errorf("write filler (%d): %w", fillSize, err)
+          		}
+          	}
+          	freeBeforeFail, _, _ := getDiskFreeBytes(lowRoot)
+          	fmt.Printf("[LOWSPACE] Before low-space v2 save: clip=12.00 MiB, free=%.2f MiB\n", float64(freeBeforeFail)/(1<<20))
+
+          	failOut, failErr := run("save", "-m", "v1", "--prompt", "lowspace", "--change", "added footage")
+          	fmt.Printf("[LOWSPACE] v2 save under ENOSPC: err=%v | output=%q\n", failErr, strings.TrimSpace(failOut))
+          	if failErr == nil {
+          		return fmt.Errorf("expected low-space v2 save to fail, but it succeeded")
+          	}
+
+          	// Check footage untouched and no stray .tmp-* files in .v2/objects.
+          	afterFailHash, afterFailSz, err := sha256File(clip)
+          	if err != nil {
+          		return err
+          	}
+          	var leftoverTmp []string
+          	_ = filepath.Walk(filepath.Join(proj, ".v2", "objects"), func(p string, info os.FileInfo, err error) error {
+          		if err == nil && !info.IsDir() && strings.HasPrefix(info.Name(), ".tmp-") {
+          			leftoverTmp = append(leftoverTmp, p)
+          		}
+          		return nil
+          	})
+          	fmt.Printf("[LOWSPACE] After ENOSPC: footageUnchanged=%v (size=%d) leftoverTmp=%v\n",
+          		afterFailHash == origHash && afterFailSz == 12<<20, afterFailSz, leftoverTmp)
+          	if afterFailHash != origHash || len(leftoverTmp) != 0 {
+          		return fmt.Errorf("lowspace safety check failed: hashMatch=%v leftoverTmp=%v", afterFailHash == origHash, leftoverTmp)
+          	}
+
+          	// Recovery: remove outside filler to free space, then re-run v2 save.
+          	_ = os.Remove(filler)
+          	freeAfterClean, _, _ := getDiskFreeBytes(lowRoot)
+          	recOut, recErr := run("save", "-m", "v1", "--prompt", "lowspace", "--change", "added footage")
+          	fmt.Printf("[LOWSPACE] Recovery v2 save (free=%.2f MiB): err=%v | output=%q\n",
+          		float64(freeAfterClean)/(1<<20), recErr, strings.TrimSpace(recOut))
+          	if recErr != nil {
+          		return fmt.Errorf("recovery v2 save failed: %w\n%s", recErr, recOut)
+          	}
+          	objPath := filepath.Join(proj, ".v2", "objects", origHash[:2], origHash[2:])
+          	objHash, objSz, err := sha256File(objPath)
+          	fmt.Printf("[LOWSPACE] Recovery object verified: hashMatch=%v size=%d err=%v\n", objHash == origHash, objSz, err)
+          	if err != nil || objHash != origHash {
+          		return fmt.Errorf("recovery object hash mismatch: %v", err)
+          	}
+          	return nil
+          }
+
+          func main() {
+          	refs4k := flag.String("refs4k", "", "ReFS 4KB root path")
+          	refs64k := flag.String("refs64k", "", "ReFS 64KB root path")
+          	ntfsDir := flag.String("ntfs", "", "NTFS temp dir")
+          	lowRoot := flag.String("lowspace", "", "Tiny disposable NTFS volume root")
+          	v2Exe := flag.String("v2", "", "Path to baseline v2.exe")
+          	flag.Parse()
+
+          	var failed bool
+          	if *refs4k != "" {
+          		if err := runReFSSuite("ReFS-4K", *refs4k); err != nil {
+          			fmt.Printf("ERROR ReFS-4K: %v\n", err)
+          			failed = true
+          		}
+          	}
+          	if *refs64k != "" {
+          		if err := runReFSSuite("ReFS-64K", *refs64k); err != nil {
+          			fmt.Printf("ERROR ReFS-64K: %v\n", err)
+          			failed = true
+          		}
+          	}
+          	if *ntfsDir != "" {
+          		runCrossAndNTFSChecks(*refs4k, *refs64k, *ntfsDir)
+          		if err := runNTFSCopyBenchmark(*ntfsDir); err != nil {
+          			fmt.Printf("ERROR NTFS bench: %v\n", err)
+          			failed = true
+          		}
+          	}
+          	runBaselineV2Check(*v2Exe, *refs4k)
+          	if *lowRoot != "" {
+          		if err := runLowSpaceFeasibility(*v2Exe, *lowRoot); err != nil {
+          			fmt.Printf("ERROR Low-space feasibility: %v\n", err)
+          			failed = true
+          		}
+          	}
+          	if failed {
+          		os.Exit(1)
+          	}
+          }
+          '@
+          [IO.File]::WriteAllText($srcFile, $goCode + "`n", [Text.UTF8Encoding]::new($false))
+
+          $pilotExe = Join-Path $env:PILOT_DIR 'refs_pilot.exe'
+          go build -o $pilotExe $srcFile
+          if ($LASTEXITCODE -ne 0) { throw "go build refs_pilot.exe failed" }
+          Write-Host "Built $pilotExe ($((Get-Item $pilotExe).Length) bytes)"
+          "PILOT_EXE=$pilotExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Run fail-closed ReFS (4K + 64K), NTFS copy benchmark, and low-space NTFS VHDX pilot
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+          $createdVhds = New-Object System.Collections.Generic.List[string]
+          $preDrives = @((Get-PSDrive -PSProvider FileSystem).Name)
+          Write-Host "Pre-existing drives (never touched): $($preDrives -join ', ')"
+          Get-Disk | Select-Object Number, FriendlyName, BusType, PartitionStyle, IsSystem, IsBoot, @{N='SizeGB';E={[math]::Round($_.Size/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          function New-DisposableVHDX([string]$Tag, [int]$SizeMB, [string]$FS, [int]$ClusterBytes, [string]$VolLabel) {
+            $vhdPath = Join-Path $env:PILOT_DIR "v2-pilot-$Tag-$runId.vhdx"
+            if (Test-Path $vhdPath) { throw "Refusing to reuse existing file: $vhdPath" }
+            $dpFile = Join-Path $env:PILOT_DIR "create-$Tag-$runId.txt"
+            [IO.File]::WriteAllText($dpFile, "create vdisk file=`"$vhdPath`" maximum=$SizeMB type=expandable`r`n", [Text.ASCIIEncoding]::new())
+            $dpOut = (& diskpart /s $dpFile 2>&1 | Out-String).Trim()
+            Remove-Item -Force $dpFile -ErrorAction SilentlyContinue
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vhdPath)) {
+              throw "diskpart create vdisk failed for $vhdPath (exit=$LASTEXITCODE): $dpOut"
+            }
+            $createdVhds.Add($vhdPath)
+
+            Mount-DiskImage -ImagePath $vhdPath -NoDriveLetter | Out-Null
+            Start-Sleep -Seconds 2
+            $img = Get-DiskImage -ImagePath $vhdPath
+            $fullWanted = [IO.Path]::GetFullPath($vhdPath)
+            if (-not $img.Attached) { throw "Fail-closed: VHDX not attached ($vhdPath)" }
+            if ([IO.Path]::GetFullPath($img.ImagePath).ToLowerInvariant() -ne $fullWanted.ToLowerInvariant()) { throw "Fail-closed: ImagePath mismatch ($($img.ImagePath) vs $fullWanted)" }
+            if ($null -eq $img.Number -or $img.Number -le 0) { throw "Fail-closed: invalid attached disk number ($($img.Number))" }
+
+            $disk = Get-Disk -Number $img.Number
+            Write-Host "Verified candidate VHDX [$Tag]: Number=$($disk.Number) BusType=$($disk.BusType) Style=$($disk.PartitionStyle) Parts=$($disk.NumberOfPartitions) IsSys=$($disk.IsSystem) IsBoot=$($disk.IsBoot) Size=$($disk.Size) Location=$($disk.Location)"
+            if ($disk.BusType -ne 'File Backed Virtual') { throw "Fail-closed: BusType=$($disk.BusType)" }
+            if ($disk.IsSystem -or $disk.IsBoot) { throw "Fail-closed: disk marked system/boot" }
+            if ($disk.PartitionStyle -ne 'RAW') { throw "Fail-closed: PartitionStyle=$($disk.PartitionStyle) (expected RAW)" }
+            if ($disk.NumberOfPartitions -ne 0) { throw "Fail-closed: NumberOfPartitions=$($disk.NumberOfPartitions)" }
+            if ([IO.Path]::GetFullPath($disk.Location).ToLowerInvariant() -ne $fullWanted.ToLowerInvariant()) { throw "Fail-closed: disk Location mismatch ($($disk.Location) vs $fullWanted)" }
+            $minBytes = [int64]($SizeMB * 0.9 * 1MB)
+            $maxBytes = [int64]($SizeMB * 1.1 * 1MB)
+            if ($disk.Size -lt $minBytes -or $disk.Size -gt $maxBytes) { throw "Fail-closed: unexpected disk size $($disk.Size) for ${SizeMB}MB" }
+
+            Initialize-Disk -Number $disk.Number -PartitionStyle GPT | Out-Null
+            $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+            if (-not $part.DriveLetter) { throw "Fail-closed: no drive letter assigned" }
+            if ($preDrives -contains [string]$part.DriveLetter) { throw "Fail-closed: drive letter $($part.DriveLetter) was pre-existing" }
+
+            $null = Format-Volume -Partition $part -FileSystem $FS -AllocationUnitSize $ClusterBytes -NewFileSystemLabel $VolLabel -Confirm:$false
+            $vCheck = Get-Volume -DriveLetter $part.DriveLetter
+            Write-Host "Formatted disposable $FS [$Tag]: Drive=$($part.DriveLetter):\ FS=$($vCheck.FileSystem) Cluster=$($vCheck.AllocationUnitSize) Label=$($vCheck.FileSystemLabel) FreeMB=$([math]::Round($vCheck.SizeRemaining/1MB,1))"
+            if ($vCheck.FileSystem -ne $FS -or $vCheck.AllocationUnitSize -ne $ClusterBytes -or $vCheck.FileSystemLabel -ne $VolLabel) {
+              throw "Fail-closed: volume check failed ($($vCheck.FileSystem), $($vCheck.AllocationUnitSize), $($vCheck.FileSystemLabel))"
+            }
+            return "$($part.DriveLetter):\"
+          }
+
+          $ntfsDir = Join-Path $env:PILOT_DIR "ntfs-$runId"
+          New-Item -ItemType Directory -Force -Path $ntfsDir | Out-Null
+          $refs4k = ''
+          $refs64k = ''
+          $lowNtfs = ''
+          $vhdErr = ''
+
+          try {
+            try {
+              $refs4k = New-DisposableVHDX 'refs4k' 2048 'ReFS' 4096 'V2REFS4K'
+              $refs64k = New-DisposableVHDX 'refs64k' 2048 'ReFS' 65536 'V2REFS64K'
+              $lowNtfs = New-DisposableVHDX 'lowntfs' 64 'NTFS' 4096 'V2LOWSPC'
+            } catch {
+              $vhdErr = $_.Exception.Message
+              Write-Host "VHDX_SETUP_ERROR: $vhdErr"
+            }
+
+            $args = @('-ntfs', $ntfsDir)
+            if ($refs4k) { $args += @('-refs4k', $refs4k, '-v2', $env:BASELINE_V2_EXE) }
+            if ($refs64k) { $args += @('-refs64k', $refs64k) }
+            if ($lowNtfs) { $args += @('-lowspace', $lowNtfs) }
+
+            $oldEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $env:PILOT_EXE @args
+            $pilotCode = $LASTEXITCODE
+            $ErrorActionPreference = $oldEap
+            if ($vhdErr) { throw "VHDX setup failed: $vhdErr" }
+            if ($pilotCode -ne 0) { throw "refs_pilot.exe exited $pilotCode" }
+          } finally {
+            foreach ($vp in $createdVhds) {
+              if (Test-Path $vp) {
+                try {
+                  Dismount-DiskImage -ImagePath $vp -ErrorAction Continue | Out-Null
+                  Start-Sleep -Seconds 1
+                  $after = Get-DiskImage -ImagePath $vp -ErrorAction SilentlyContinue
+                  Write-Host "Cleanup dismounted $vp (Attached=$($after.Attached))"
+                } catch {
+                  Write-Host "Cleanup dismount warning for $vp : $($_.Exception.Message)"
+                }
+                Remove-Item -Force $vp -ErrorAction Continue
+                Write-Host "Cleanup removed $vp (Exists=$(Test-Path $vp))"
+              }
+            }
+            Remove-Item -Recurse -Force $ntfsDir -ErrorAction SilentlyContinue
+          }
