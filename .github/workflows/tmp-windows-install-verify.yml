@@ -204,7 +204,7 @@ jobs:
           "FIXTURE_SRV_EXE=$srvExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Focused native install proof (real interactive cmd.exe stdin, LF/CRLF/404/badhash/prefix-trap, prototype fix, PS 5.1/7 aliases absent, Git Bash, PATH/setup)
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -261,6 +261,7 @@ jobs:
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $psi.RedirectStandardInput = ($null -ne $StdinLines)
+            if ($null -ne $StdinLines) { $psi.StandardInputEncoding = [Text.ASCIIEncoding]::new() }
             $psi.CreateNoWindow = $true
 
             $psi.EnvironmentVariables.Remove('GITHUB_TOKEN')
@@ -286,9 +287,10 @@ jobs:
             $outTask = $p.StandardOutput.ReadToEndAsync()
             $errTask = $p.StandardError.ReadToEndAsync()
             if ($null -ne $StdinLines) {
-              $stdinBytes = [Text.UTF8Encoding]::new($false).GetBytes(($StdinLines -join "`r`n") + "`r`nexit`r`n")
-              $p.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
-              $p.StandardInput.BaseStream.Flush()
+              foreach ($ln in $StdinLines) {
+                $p.StandardInput.WriteLine($ln)
+              }
+              $p.StandardInput.WriteLine('exit')
               $p.StandardInput.Close()
             }
             $p.WaitForExit()
