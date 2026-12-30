@@ -224,7 +224,8 @@ jobs:
             "TestWindowsSessionStartHookUsesOSLoginPath",
             "TestWindowsSaveRefusesWhenTheDiskHasNoRoom",
             "TestWindowsRestoreRefusesWhenTheDiskHasNoRoom",
-            "TestWindowsSaveAndRestoreCloneOnReFS"
+            "TestWindowsSaveAndRestoreCloneOnReFS",
+            "TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt"
           )
           foreach ($name in $required) {
             if ($out -notmatch "(?m)^--- PASS: $name \(") {

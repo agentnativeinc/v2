@@ -42,6 +42,25 @@ type duplicateExtents struct {
 // Clone makes dst share src's blocks when both are on one volume that can (ReFS, Dev Drives), and copies
 // otherwise: NTFS can't, and no volume shares blocks with another.
 func Clone(src, dst string) error {
+	err := cloneOrCopy(src, dst)
+	if errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) {
+		return errors.Join(err, noRoomFor(src, dst))
+	}
+	return err
+}
+
+// noRoomFor says how much more room a copy of src at dst needs, after something else took the space
+// v2 checked for before writing. It is nil when that can't be told.
+func noRoomFor(src, dst string) error {
+	if fi, err := os.Stat(src); err == nil {
+		if v, ok := VolumeOf(dst); ok && v.Takes(fi.Size(), false) > v.Free {
+			return NoRoomError{Volume: v, Need: v.Takes(fi.Size(), false)}
+		}
+	}
+	return nil
+}
+
+func cloneOrCopy(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -51,7 +70,8 @@ func Clone(src, dst string) error {
 	if windows.GetVolumeInformationByHandle(windows.Handle(in.Fd()), nil, 0, nil, nil, &flags, nil, 0) != nil || flags&fileSupportsBlockRefcounting == 0 {
 		return copyFile(src, dst)
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	// Setting integrity checksums needs a handle that can read as well as write.
+	out, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -69,12 +89,8 @@ func Clone(src, dst string) error {
 // copyRefused copies src to dst after the volume refused to clone it, once there is room: what v2
 // checked before writing counted a clone.
 func copyRefused(src, dst string) error {
-	fi, err := os.Stat(src)
-	if err != nil {
+	if err := noRoomFor(src, dst); err != nil {
 		return err
-	}
-	if v, ok := VolumeOf(dst); ok && v.Takes(fi.Size(), false) > v.Free {
-		return NoRoomError{Volume: v, Need: v.Takes(fi.Size(), false)}
 	}
 	return copyFile(src, dst)
 }

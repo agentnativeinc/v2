@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -58,6 +60,34 @@ func TestWindowsRestoreRefusesWhenTheDiskHasNoRoom(t *testing.T) {
 	must(t, os.Remove(filler))
 	restore(t, proj, "v1")
 	assertBytesEqual(t, clipPath, first)
+}
+
+// Something else filling the disk after v2 checked for room fails the save with the drive and how
+// much more room it needs, and leaves nothing half written.
+func TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt(t *testing.T) {
+	disk := testVolume(t, "NTFS", 192)
+	proj := filepath.Join(disk.dir, "Client Cut")
+	must(t, os.MkdirAll(proj, 0o755))
+	newProject(t, proj)
+	clipPath := filepath.Join(proj, "assets", "imported", "clip.mp4")
+	clip := writeRandom(t, clipPath, 64<<20)
+	filler := disk.fill(t, 66<<20)
+	objects := filepath.Join(proj, ".v2", "objects")
+	taker := filepath.Join(disk.dir, "taker.bin")
+	took := make(chan error, 1)
+	go func() { took <- disk.takeRoomOnceWriting(objects, taker) }()
+
+	refused(t, proj, []string{"save", "-m", "first", "--change", "first cut", "--prompt", "make it"},
+		filepath.Join("assets", "imported", "clip.mp4"), "it needs about 64 MB free on ", "short)")
+	must(t, <-took)
+	assertBytesEqual(t, clipPath, clip)
+	if left := filesUnder(t, objects); len(left) > 0 {
+		t.Fatalf("a failed save left files in the store: %v", left)
+	}
+
+	must(t, os.Remove(taker))
+	must(t, os.Remove(filler))
+	save(t, proj, "-m", "first", "--change", "first cut")
 }
 
 // On a volume that shares blocks, a save and a restore clone instead of copying, so they work with less
@@ -197,6 +227,32 @@ func (d testDisk) fill(t *testing.T, leave int64) string {
 	must(t, f.Close())
 	t.Logf("%s has %d bytes free", d.dir, freeOn(t, d.dir))
 	return filler
+}
+
+// takeRoomOnceWriting waits for a file to appear under dir, then writes the file taker until the disk is
+// full, never more than d.max.
+func (d testDisk) takeRoomOnceWriting(dir, taker string) error {
+	for deadline := time.Now().Add(time.Minute); len(entries(dir)) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			return errors.New("nothing was written under " + dir)
+		}
+	}
+	f, err := os.OpenFile(taker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	chunk := make([]byte, 1<<20)
+	for n := int64(0); n < d.max; n += int64(len(chunk)) {
+		if _, err := f.Write(chunk); err != nil {
+			break
+		}
+	}
+	return f.Close()
+}
+
+func entries(dir string) []os.DirEntry {
+	list, _ := os.ReadDir(dir)
+	return list
 }
 
 func freeOn(t *testing.T, dir string) int64 {
