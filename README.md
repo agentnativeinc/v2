@@ -14,16 +14,22 @@ macOS and Linux:
 curl -fsSL https://v2.video/install.sh | sh
 ```
 
-Windows x64 (native, no WSL), until v2.video offers it: build it in PowerShell from a clone of this repo.
+The installer also sets v2 up in every coding agent it finds (Claude Code, Codex, Cursor, OpenCode, Antigravity), so there is nothing to run after it.
+
+Windows x64 (native, no WSL): v2.video has no Windows installer yet, so build v2 from source as below. The build sets up your coding agents the same way.
+
+### Windows: build from source
+
+In PowerShell:
 
 ```powershell
 winget install Git.Git Gyan.FFmpeg GoLang.Go OpenJS.NodeJS.LTS
 # open a new terminal so the tools are on PATH, then:
+git clone --branch feat/windows-provider-setup https://github.com/agentnativeinc/v2; cd v2
 cd web; npm ci; npm run build; cd ..
 go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\.local\bin", "User")
-# open a new terminal, then:
-v2 setup
+& "$HOME\.local\bin\v2.exe" setup --refresh   # sets up your coding agents, as the installer does
 ```
 
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
