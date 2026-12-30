@@ -95,6 +95,12 @@ jobs:
           Write-Host "Downloading $($gitAsset.name)..."
           Invoke-WebRequest -UseBasicParsing -Uri $gitAsset.browser_download_url -OutFile (Join-Path $prereqDir 'git-setup.exe')
 
+          $minGitAsset = $gitRel.assets | Where-Object { $_.name -match '^MinGit-.*-64-bit\.zip$' -and $_.name -notmatch 'busybox' } | Select-Object -First 1
+          if ($minGitAsset) {
+            Write-Host "Downloading $($minGitAsset.name) (fallback for non-admin local-user mode)..."
+            Invoke-WebRequest -UseBasicParsing -Uri $minGitAsset.browser_download_url -OutFile (Join-Path $prereqDir 'mingit.zip')
+          }
+
           $nodeVer = (node --version).Trim()
           $nodeUrl = "https://nodejs.org/dist/$nodeVer/node-$nodeVer-win-x64.zip"
           Write-Host "Downloading node-$nodeVer-win-x64.zip..."
@@ -113,7 +119,15 @@ jobs:
           Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
           Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
 
-          Write-Host "=== Checking Windows Docker Engine and Existing Images ==="
+          Write-Host "=== Checking Windows Docker Engine, Services, and Existing Images ==="
+          Get-Service *docker*, *container* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
+          $dockerSvc = Get-Service docker -ErrorAction SilentlyContinue
+          if ($dockerSvc -and $dockerSvc.Status -ne 'Running') {
+            Write-Host "Attempting Start-Service docker..."
+            Start-Service docker -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 5
+            Get-Service docker -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
+          }
           $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
           if (-not $dockerCmd) {
             Write-Host "docker CLI not found; falling back to local-user mode."
@@ -122,6 +136,11 @@ jobs:
           }
           docker version
           docker info --format 'OSType={{.OSType}} Isolation={{.Isolation}} ServerVersion={{.ServerVersion}}'
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Docker daemon unavailable on this runner; falling back to local-user mode."
+            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+            exit 0
+          }
           docker images
 
           $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
@@ -145,15 +164,18 @@ jobs:
             "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
           }
 
-      - name: Write blank-machine test script into staging
+      - id: prep
+        name: Write blank-machine test script into staging
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $scriptPath = Join-Path $env:STAGING_DIR 'run-scenario.ps1'
           $lines = @(
-            'param([ValidateSet("agents-before-v2", "v2-before-agents")][string]$Scenario)',
+            'param([ValidateSet("agents-before-v2", "v2-before-agents")][string]$Scenario, [ValidateSet("docker", "local-user")][string]$Mode = "docker", [string]$StagingDir = "C:\staging", [string]$PatchedRepo = "C:\patched-repo", [string]$ExternalSiteUrl = "")',
             '$ErrorActionPreference = "Stop"',
             '$ProgressPreference = "SilentlyContinue"',
+            '$minimalSysPath = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"',
+            'if ($Mode -eq "local-user") { $env:Path = $minimalSysPath }',
             'foreach ($drop in @("GITHUB_TOKEN","GH_TOKEN","ANTHROPIC_API_KEY","OPENAI_API_KEY","CLAUDE_CONFIG_DIR","CODEX_HOME")) {',
             '  Remove-Item "Env:$drop" -ErrorAction SilentlyContinue',
             '}',
@@ -190,16 +212,18 @@ jobs:
             '}',
             '',
             'function Get-PersistentPath {',
-            '  $m = [Environment]::GetEnvironmentVariable("Path", "Machine")',
             '  $u = [Environment]::GetEnvironmentVariable("Path", "User")',
+            '  if ($Mode -eq "local-user") { return (@($minimalSysPath, $u) | Where-Object { $_ }) -join ";" }',
+            '  $m = [Environment]::GetEnvironmentVariable("Path", "Machine")',
             '  return (@($m, $u) | Where-Object { $_ }) -join ";"',
             '}',
             '',
             'function Add-PersistentPath([string]$Dir, [string]$Target = "Machine") {',
-            '  $cur = [Environment]::GetEnvironmentVariable("Path", $Target)',
+            '  $effTarget = if ($Mode -eq "local-user") { "User" } else { $Target }',
+            '  $cur = [Environment]::GetEnvironmentVariable("Path", $effTarget)',
             '  $parts = @($cur -split ";" | Where-Object { $_ })',
             '  if (($parts | ForEach-Object { $_.TrimEnd("\") }) -notcontains $Dir.TrimEnd("\")) {',
-            '    [Environment]::SetEnvironmentVariable("Path", (@($cur, $Dir) | Where-Object { $_ }) -join ";", $Target)',
+            '    [Environment]::SetEnvironmentVariable("Path", (@($cur, $Dir) | Where-Object { $_ }) -join ";", $effTarget)',
             '  }',
             '}',
             '',
@@ -253,15 +277,15 @@ jobs:
             '',
             'function Check-BeforeState {',
             '  Write-Host "================================================================"',
-            '  Write-Host "BEFORE-STATE ($Scenario): Proving blank Windows environment"',
+            '  Write-Host "BEFORE-STATE ($Scenario | mode=$Mode): Proving blank Windows environment"',
             '  Write-Host "================================================================"',
             '  Write-Host "OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"',
             '  Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"',
             '  Write-Host "User: $env:USERNAME | HOME=$HOME | USERPROFILE=$env:USERPROFILE | APPDATA=$env:APPDATA"',
-            '  Write-Host "Initial Machine PATH: $([Environment]::GetEnvironmentVariable(''Path'',''Machine''))"',
+            '  Write-Host "Effective Initial PATH: $env:Path"',
             '  Write-Host "Initial User PATH: $([Environment]::GetEnvironmentVariable(''Path'',''User''))"',
             '  $winget = Get-Command winget -ErrorAction SilentlyContinue',
-            '  Write-Host "winget present: $($null -ne $winget)"',
+            '  Write-Host "winget present on effective PATH: $($null -ne $winget)"',
             '  foreach ($tool in @("v2","git","ffmpeg","node","npm","go","claude","codex")) {',
             '    $found = Get-Command $tool -ErrorAction SilentlyContinue',
             '    Assert-True "BEFORE no $tool on PATH" ($null -eq $found) "found=$(if ($found) { $found.Source } else { ''none'' })"',
@@ -271,22 +295,34 @@ jobs:
             '  }',
             '}',
             '',
+            '$script:bashExePath = "C:\Program Files\Git\bin\bash.exe"',
             'function Install-Prerequisites {',
             '  Write-Host "================================================================"',
-            '  Write-Host "PREREQUISITES ($Scenario): winget check + official public Git, FFmpeg, Node.js"',
+            '  Write-Host "PREREQUISITES ($Scenario | mode=$Mode): winget check + official public Git, FFmpeg, Node.js"',
             '  Write-Host "================================================================"',
             '  $winget = Get-Command winget -ErrorAction SilentlyContinue',
-            '  if ($winget) { Write-Host "winget found at $($winget.Source)" } else { Write-Host "SUBSTITUTION: winget is absent in Windows Server Core; installing official public Git-*-64-bit.exe, Gyan.FFmpeg zip, and nodejs.org win-x64 zip directly." }',
-            '  $gitProc = Start-Process -FilePath "C:\staging\prereqs\git-setup.exe" -ArgumentList @("/VERYSILENT","/NORESTART","/SP-","/SUPPRESSMSGBOXES","/DIR=C:\Program Files\Git") -PassThru',
-            '  if (-not $gitProc.WaitForExit(180000)) { & taskkill /PID $gitProc.Id /T /F 2>&1 | Out-Null; throw "Git installer timed out" }',
-            '  if ($gitProc.ExitCode -ne 0) { throw "Git installer failed with exit $($gitProc.ExitCode)" }',
-            '  Add-PersistentPath "C:\Program Files\Git\cmd" "Machine"',
-            '  Expand-Archive -Path "C:\staging\prereqs\ffmpeg.zip" -DestinationPath "C:\tools\ffmpeg" -Force',
-            '  $ffExe = Get-ChildItem -Recurse "C:\tools\ffmpeg" -Filter "ffmpeg.exe" | Select-Object -First 1',
+            '  if ($winget) { Write-Host "winget found at $($winget.Source)" } else { Write-Host "SUBSTITUTION: winget unavailable in $Mode; installing official public Git for Windows, Gyan.FFmpeg zip, and nodejs.org win-x64 zip directly." }',
+            '  $toolsBase = if ($Mode -eq "local-user") { Join-Path $HOME "tools" } else { "C:\tools" }',
+            '  New-Item -ItemType Directory -Force -Path $toolsBase | Out-Null',
+            '  if ($Mode -eq "docker") {',
+            '    $gitProc = Start-Process -FilePath (Join-Path $StagingDir "prereqs\git-setup.exe") -ArgumentList @("/VERYSILENT","/NORESTART","/SP-","/SUPPRESSMSGBOXES","/DIR=C:\Program Files\Git") -PassThru',
+            '    if (-not $gitProc.WaitForExit(180000)) { & taskkill /PID $gitProc.Id /T /F 2>&1 | Out-Null; throw "Git installer timed out" }',
+            '    if ($gitProc.ExitCode -ne 0) { throw "Git installer failed with exit $($gitProc.ExitCode)" }',
+            '    Add-PersistentPath "C:\Program Files\Git\cmd" "Machine"',
+            '    $script:bashExePath = "C:\Program Files\Git\bin\bash.exe"',
+            '  } else {',
+            '    $gitDir = Join-Path $toolsBase "mingit"',
+            '    Expand-Archive -Path (Join-Path $StagingDir "prereqs\mingit.zip") -DestinationPath $gitDir -Force',
+            '    Add-PersistentPath (Join-Path $gitDir "cmd") "User"',
+            '    $candBash = @( (Join-Path $gitDir "bin\bash.exe"), (Join-Path $gitDir "usr\bin\bash.exe"), "C:\Program Files\Git\bin\bash.exe" ) | Where-Object { Test-Path $_ } | Select-Object -First 1',
+            '    $script:bashExePath = $candBash',
+            '  }',
+            '  Expand-Archive -Path (Join-Path $StagingDir "prereqs\ffmpeg.zip") -DestinationPath (Join-Path $toolsBase "ffmpeg") -Force',
+            '  $ffExe = Get-ChildItem -Recurse (Join-Path $toolsBase "ffmpeg") -Filter "ffmpeg.exe" | Select-Object -First 1',
             '  if (-not $ffExe) { throw "ffmpeg.exe not found after unzip" }',
             '  Add-PersistentPath $ffExe.Directory.FullName "Machine"',
-            '  Expand-Archive -Path "C:\staging\prereqs\node.zip" -DestinationPath "C:\tools\node" -Force',
-            '  $nodeExe = Get-ChildItem -Recurse "C:\tools\node" -Filter "node.exe" | Select-Object -First 1',
+            '  Expand-Archive -Path (Join-Path $StagingDir "prereqs\node.zip") -DestinationPath (Join-Path $toolsBase "node") -Force',
+            '  $nodeExe = Get-ChildItem -Recurse (Join-Path $toolsBase "node") -Filter "node.exe" | Select-Object -First 1',
             '  if (-not $nodeExe) { throw "node.exe not found after unzip" }',
             '  Add-PersistentPath $nodeExe.Directory.FullName "Machine"',
             '  $npmGlobalBin = Join-Path $env:APPDATA "npm"',
@@ -295,7 +331,7 @@ jobs:
             '  $check = Invoke-FreshPS ''Write-Output "git=$(git --version)"; Write-Output "ffmpeg=$((ffmpeg -version | Select-Object -First 1))"; Write-Output "node=$(node --version)"; Write-Output "npm=$(npm --version)"'' $HOME 30',
             '  Log-Res "Fresh terminal prerequisite check" $check',
             '  Assert-True "Prerequisites work from fresh persistent PATH" ($check.ExitCode -eq 0 -and $check.Stdout -match "git version" -and $check.Stdout -match "ffmpeg version" -and $check.Stdout -match "node=v")',
-            '  Assert-True "Git Bash binary present" (Test-Path "C:\Program Files\Git\bin\bash.exe")',
+            '  Assert-True "Git Bash binary present" ($null -ne $script:bashExePath -and (Test-Path $script:bashExePath)) "bash=$script:bashExePath"',
             '}',
             '',
             'function Install-RealAgents {',
@@ -407,7 +443,7 @@ jobs:
             '  $notesShaRestored = (Get-FileHash -Algorithm SHA256 $notes).Hash.ToLowerInvariant()',
             '  Write-Host "$Tag SHA256 clip: orig=$clipSha1 restored=$clipShaRestored | notes: orig=$notesSha1 restored=$notesShaRestored"',
             '  Assert-True "$Tag v2 restore v1 exact media+text bytes" ($rs.ExitCode -eq 0 -and $clipShaRestored -eq $clipSha1 -and $notesShaRestored -eq $notesSha1)',
-            '  $gb = Invoke-Bounded "C:\Program Files\Git\bin\bash.exe" @("-lc", "v2 --version && v2 log") @{} $proj 30 -UsePersistentPath',
+            '  $gb = Invoke-Bounded $script:bashExePath @("-lc", "v2 --version && v2 log") @{} $proj 30 -UsePersistentPath',
             '  Log-Res "$Tag Git Bash v2 --version && v2 log" $gb',
             '  Assert-True "$Tag Git Bash runs v2 cleanly" ($gb.ExitCode -eq 0 -and $gb.Stdout -match "v2 version v0\.12\.99" -and $gb.Stdout -match "v1")',
             '}',
@@ -416,8 +452,8 @@ jobs:
             '  Write-Host "================================================================"',
             '  Write-Host "PUBLISHED vs PATCHED PAYLOAD + BOUNDED MCP ($Tag)"',
             '  Write-Host "================================================================"',
-            '  $srcSkillSha = Get-NormalizedSha "C:\patched-repo\plugin\skills\v2\SKILL.md"',
-            '  $srcHookSha = Get-NormalizedSha "C:\patched-repo\plugin\claude\session-start.sh"',
+            '  $srcSkillSha = Get-NormalizedSha (Join-Path $PatchedRepo "plugin\skills\v2\SKILL.md")',
+            '  $srcHookSha = Get-NormalizedSha (Join-Path $PatchedRepo "plugin\claude\session-start.sh")',
             '  if ($State.ClaudeCache) {',
             '    $pubClSha = Get-NormalizedSha $State.ClaudeCache.FullName',
             '    Write-Host "$Tag Claude published SKILL.md sha=$pubClSha vs patched 488741d=$srcSkillSha (equal=$($pubClSha -eq $srcSkillSha))"',
@@ -432,14 +468,14 @@ jobs:
             '  $patCl = Join-Path $patRoot ".claude"',
             '  $patCx = Join-Path $patRoot ".codex"',
             '  New-Item -ItemType Directory -Force -Path $patCl, $patCx | Out-Null',
-            '  $rPatCl = Invoke-FreshPS ''claude plugin marketplace add C:\patched-repo; claude plugin install v2@agentnativeinc --scope user; exit $LASTEXITCODE'' $HOME 60 @{ CLAUDE_CONFIG_DIR = $patCl }',
-            '  $rPatCx = Invoke-FreshPS ''codex plugin marketplace add C:\patched-repo; codex plugin add v2@agentnativeinc; exit $LASTEXITCODE'' $HOME 60 @{ CODEX_HOME = $patCx }',
+            '  $rPatCl = Invoke-FreshPS ("claude plugin marketplace add `"$PatchedRepo`"; claude plugin install v2@agentnativeinc --scope user; exit `$LASTEXITCODE") $HOME 60 @{ CLAUDE_CONFIG_DIR = $patCl }',
+            '  $rPatCx = Invoke-FreshPS ("codex plugin marketplace add `"$PatchedRepo`"; codex plugin add v2@agentnativeinc; exit `$LASTEXITCODE") $HOME 60 @{ CODEX_HOME = $patCx }',
             '  $patHook = Get-ChildItem -Recurse -Force "$patCl\plugins\cache" -Filter "session-start.sh" -ErrorAction SilentlyContinue | Select-Object -First 1',
             '  $patClSkill = Get-ChildItem -Recurse -Force "$patCl\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
             '  $patCxSkill = Get-ChildItem -Recurse -Force "$patCx\plugins\cache" -Filter "SKILL.md" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "[/\\]skills[/\\]v2[/\\]SKILL\.md$" } | Select-Object -First 1',
             '  Assert-True "$Tag patched local marketplace Claude+Codex payload matches 488741d" ($rPatCl.ExitCode -eq 0 -and $rPatCx.ExitCode -eq 0 -and $patHook -and $patClSkill -and $patCxSkill -and (Get-NormalizedSha $patHook.FullName) -eq $srcHookSha -and (Get-NormalizedSha $patClSkill.FullName) -eq $srcSkillSha -and (Get-NormalizedSha $patCxSkill.FullName) -eq $srcSkillSha)',
             '  if ($patHook) {',
-            '    $hOut = Invoke-Bounded "C:\Program Files\Git\bin\bash.exe" @($patHook.FullName) @{} $HOME 15 -UsePersistentPath',
+            '    $hOut = Invoke-Bounded $script:bashExePath @($patHook.FullName) @{} $HOME 15 -UsePersistentPath',
             '    Assert-True "$Tag patched session-start.sh runs signed-out via Git Bash" ($hOut.ExitCode -eq 0 -and $hOut.Stdout -match "v2: not signed in\.")',
             '  }',
             '  $noBr = Join-Path ([IO.Path]::GetTempPath()) "no-browser"',
@@ -456,30 +492,36 @@ jobs:
             '  Assert-True "$Tag Codex MCP get/list/remove succeeded" ($mcpCxOps.ExitCode -eq 0 -and $mcpCxOps.Stdout -match "https://v2\.video/mcp" -and $mcpCxOps.Stdout -match "Removed global MCP server")',
             '}',
             '',
-            '$port = 18765',
-            '$listener = [System.Net.HttpListener]::new()',
-            '$listener.Prefixes.Add("http://127.0.0.1:$port/")',
-            '$listener.Start()',
-            '$srvPs = [powershell]::Create().AddScript({',
-            '  param($l, $root)',
-            '  while ($l.IsListening) {',
-            '    try {',
-            '      $ctx = $l.GetContext()',
-            '      $rel = $ctx.Request.Url.AbsolutePath.TrimStart("/")',
-            '      $f = Join-Path $root $rel',
-            '      if (Test-Path $f) {',
-            '        $b = [IO.File]::ReadAllBytes($f)',
-            '        $ctx.Response.StatusCode = 200',
-            '        $ctx.Response.OutputStream.Write($b, 0, $b.Length)',
-            '      } else {',
-            '        $ctx.Response.StatusCode = 404',
-            '      }',
-            '      $ctx.Response.Close()',
-            '    } catch { break }',
-            '  }',
-            '}).AddArgument($listener).AddArgument("C:\staging\release")',
-            '$srvHandle = $srvPs.BeginInvoke()',
-            '$siteUrl = "http://127.0.0.1:$port"',
+            '$listener = $null',
+            '$srvPs = $null',
+            'if ($ExternalSiteUrl) {',
+            '  $siteUrl = $ExternalSiteUrl',
+            '} else {',
+            '  $port = 18765',
+            '  $listener = [System.Net.HttpListener]::new()',
+            '  $listener.Prefixes.Add("http://127.0.0.1:$port/")',
+            '  $listener.Start()',
+            '  $srvPs = [powershell]::Create().AddScript({',
+            '    param($l, $root)',
+            '    while ($l.IsListening) {',
+            '      try {',
+            '        $ctx = $l.GetContext()',
+            '        $rel = $ctx.Request.Url.AbsolutePath.TrimStart("/")',
+            '        $f = Join-Path $root $rel',
+            '        if (Test-Path $f) {',
+            '          $b = [IO.File]::ReadAllBytes($f)',
+            '          $ctx.Response.StatusCode = 200',
+            '          $ctx.Response.OutputStream.Write($b, 0, $b.Length)',
+            '        } else {',
+            '          $ctx.Response.StatusCode = 404',
+            '        }',
+            '        $ctx.Response.Close()',
+            '      } catch { break }',
+            '    }',
+            '  }).AddArgument($listener).AddArgument((Join-Path $StagingDir "release"))',
+            '  $srvHandle = $srvPs.BeginInvoke()',
+            '  $siteUrl = "http://127.0.0.1:$port"',
+            '}',
             '',
             'try {',
             '  Check-BeforeState',
@@ -542,9 +584,8 @@ jobs:
             '    Run-PublishedVsPatchedAndMcp "B" $stAfterRe',
             '  }',
             '} finally {',
-            '  $listener.Stop()',
-            '  $listener.Close()',
-            '  $srvPs.Dispose()',
+            '  if ($listener) { $listener.Stop(); $listener.Close() }',
+            '  if ($srvPs) { $srvPs.Dispose() }',
             '}',
             'Write-Host "================================================================"',
             'Write-Host "SCENARIO $Scenario SUMMARY: passed=$passCount failed=$($failures.Count)"',
@@ -573,13 +614,57 @@ jobs:
           $staging = $env:STAGING_DIR
           Write-Host "Running Scenario A in BLANK_MODE=$env:BLANK_MODE"
           if ($env:BLANK_MODE -eq 'docker') {
-            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario agents-before-v2
+            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario agents-before-v2 -Mode docker
             if ($LASTEXITCODE -ne 0) { throw "Scenario A container failed with exit $LASTEXITCODE" }
           } else {
-            throw "Docker Windows Server Core unavailable; aborting for explicit local-user review."
+            Write-Host "LIMITATION: Docker daemon unavailable on this runner; using NEW local standard Windows user v2blankA with real profile and minimal system PATH. Host runner still has preinstalled tools on disk outside minimal PATH (e.g. Git, Go, Node in Program Files)."
+            $pubStage = 'C:\v2-blank-staging'
+            $pubRepo = 'C:\v2-blank-patched-repo'
+            if (-not (Test-Path $pubStage)) { Copy-Item -Recurse -Force $staging $pubStage }
+            if (-not (Test-Path $pubRepo)) { New-Item -ItemType Directory -Force -Path $pubRepo | Out-Null; Copy-Item -Recurse -Force (Join-Path $repoRoot '.claude-plugin'), (Join-Path $repoRoot '.agents'), (Join-Path $repoRoot 'plugin') $pubRepo }
+            & icacls $pubStage /grant 'Users:(OI)(CI)RX' /T /Q | Out-Null
+            & icacls $pubRepo /grant 'Users:(OI)(CI)RX' /T /Q | Out-Null
+            $logDir = 'C:\v2-blank-logs'
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+            & icacls $logDir /grant 'Users:(OI)(CI)M' /Q | Out-Null
+            $logOut = Join-Path $logDir 'A.out.log'
+            $logErr = Join-Path $logDir 'A.err.log'
+            $pwPlain = "V2Blank!" + [guid]::NewGuid().ToString('N').Substring(0, 12)
+            $pwSec = ConvertTo-SecureString $pwPlain -AsPlainText -Force
+            Remove-LocalUser -Name 'v2blankA' -ErrorAction SilentlyContinue
+            New-LocalUser -Name 'v2blankA' -Password $pwSec -PasswordNeverExpires -AccountNeverExpires | Out-Null
+            Add-LocalGroupMember -Group 'Users' -Member 'v2blankA' -ErrorAction SilentlyContinue
+            $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\v2blankA", $pwSec)
+            $srvPort = 18765
+            $listener = [System.Net.HttpListener]::new()
+            $listener.Prefixes.Add("http://127.0.0.1:$srvPort/")
+            $listener.Start()
+            $srvPs = [powershell]::Create().AddScript({
+              param($l, $root)
+              while ($l.IsListening) {
+                try {
+                  $ctx = $l.GetContext()
+                  $rel = $ctx.Request.Url.AbsolutePath.TrimStart('/')
+                  $f = Join-Path $root $rel
+                  if (Test-Path $f) { $b = [IO.File]::ReadAllBytes($f); $ctx.Response.StatusCode = 200; $ctx.Response.OutputStream.Write($b, 0, $b.Length) } else { $ctx.Response.StatusCode = 404 }
+                  $ctx.Response.Close()
+                } catch { break }
+              }
+            }).AddArgument($listener).AddArgument((Join-Path $pubStage 'release'))
+            $srvHandle = $srvPs.BeginInvoke()
+            try {
+              $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$pubStage\run-scenario.ps1",'-Scenario','agents-before-v2','-Mode','local-user','-StagingDir',$pubStage,'-PatchedRepo',$pubRepo,'-ExternalSiteUrl',"http://127.0.0.1:$srvPort") -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Windows\Temp' -RedirectStandardOutput $logOut -RedirectStandardError $logErr -PassThru
+              if (-not $proc.WaitForExit(600000)) { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null; throw "Scenario A local-user timed out" }
+              if (Test-Path $logOut) { Write-Host (Get-Content -Raw $logOut) }
+              if (Test-Path $logErr) { $e = Get-Content -Raw $logErr; if ($e) { Write-Host "STDERR:`n$e" } }
+              if ($proc.ExitCode -ne 0) { throw "Scenario A local-user failed with exit $($proc.ExitCode)" }
+            } finally {
+              $listener.Stop(); $listener.Close(); $srvPs.Dispose()
+            }
           }
 
       - name: Run Scenario B (v2 before agents) in blank Windows environment
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -589,8 +674,50 @@ jobs:
           $staging = $env:STAGING_DIR
           Write-Host "Running Scenario B in BLANK_MODE=$env:BLANK_MODE"
           if ($env:BLANK_MODE -eq 'docker') {
-            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario v2-before-agents
+            docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:BLANK_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-scenario.ps1 -Scenario v2-before-agents -Mode docker
             if ($LASTEXITCODE -ne 0) { throw "Scenario B container failed with exit $LASTEXITCODE" }
           } else {
-            throw "Docker Windows Server Core unavailable; aborting for explicit local-user review."
+            $pubStage = 'C:\v2-blank-staging'
+            $pubRepo = 'C:\v2-blank-patched-repo'
+            if (-not (Test-Path $pubStage)) { Copy-Item -Recurse -Force $staging $pubStage }
+            if (-not (Test-Path $pubRepo)) { New-Item -ItemType Directory -Force -Path $pubRepo | Out-Null; Copy-Item -Recurse -Force (Join-Path $repoRoot '.claude-plugin'), (Join-Path $repoRoot '.agents'), (Join-Path $repoRoot 'plugin') $pubRepo }
+            & icacls $pubStage /grant 'Users:(OI)(CI)RX' /T /Q | Out-Null
+            & icacls $pubRepo /grant 'Users:(OI)(CI)RX' /T /Q | Out-Null
+            $logDir = 'C:\v2-blank-logs'
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+            & icacls $logDir /grant 'Users:(OI)(CI)M' /Q | Out-Null
+            $logOut = Join-Path $logDir 'B.out.log'
+            $logErr = Join-Path $logDir 'B.err.log'
+            $pwPlain = "V2Blank!" + [guid]::NewGuid().ToString('N').Substring(0, 12)
+            $pwSec = ConvertTo-SecureString $pwPlain -AsPlainText -Force
+            Remove-LocalUser -Name 'v2blankB' -ErrorAction SilentlyContinue
+            New-LocalUser -Name 'v2blankB' -Password $pwSec -PasswordNeverExpires -AccountNeverExpires | Out-Null
+            Add-LocalGroupMember -Group 'Users' -Member 'v2blankB' -ErrorAction SilentlyContinue
+            $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\v2blankB", $pwSec)
+            $srvPort = 18766
+            $listener = [System.Net.HttpListener]::new()
+            $listener.Prefixes.Add("http://127.0.0.1:$srvPort/")
+            $listener.Start()
+            $srvPs = [powershell]::Create().AddScript({
+              param($l, $root)
+              while ($l.IsListening) {
+                try {
+                  $ctx = $l.GetContext()
+                  $rel = $ctx.Request.Url.AbsolutePath.TrimStart('/')
+                  $f = Join-Path $root $rel
+                  if (Test-Path $f) { $b = [IO.File]::ReadAllBytes($f); $ctx.Response.StatusCode = 200; $ctx.Response.OutputStream.Write($b, 0, $b.Length) } else { $ctx.Response.StatusCode = 404 }
+                  $ctx.Response.Close()
+                } catch { break }
+              }
+            }).AddArgument($listener).AddArgument((Join-Path $pubStage 'release'))
+            $srvHandle = $srvPs.BeginInvoke()
+            try {
+              $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$pubStage\run-scenario.ps1",'-Scenario','v2-before-agents','-Mode','local-user','-StagingDir',$pubStage,'-PatchedRepo',$pubRepo,'-ExternalSiteUrl',"http://127.0.0.1:$srvPort") -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Windows\Temp' -RedirectStandardOutput $logOut -RedirectStandardError $logErr -PassThru
+              if (-not $proc.WaitForExit(600000)) { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null; throw "Scenario B local-user timed out" }
+              if (Test-Path $logOut) { Write-Host (Get-Content -Raw $logOut) }
+              if (Test-Path $logErr) { $e = Get-Content -Raw $logErr; if ($e) { Write-Host "STDERR:`n$e" } }
+              if ($proc.ExitCode -ne 0) { throw "Scenario B local-user failed with exit $($proc.ExitCode)" }
+            } finally {
+              $listener.Stop(); $listener.Close(); $srvPs.Dispose()
+            }
           }
