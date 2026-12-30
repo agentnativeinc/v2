@@ -448,6 +448,14 @@ jobs:
           		}
           		last := s.versions[len(s.versions)-1]
           		okReply(w, map[string]any{"n": last["n"], "commit": last["commit"], "role": "owner"})
+          	case "cli:latest":
+          		okReply(w, map[string]string{"latest": "v0.12.9-windows-beta.c0c52e2", "min": "v0.8.0"})
+          	case "cli:branches":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		okReply(w, []any{})
           	case "cli:comments":
           		if _, ok := s.checkAuth(args); !ok {
           			errReply(w, "not signed in; run `v2 login` first")
