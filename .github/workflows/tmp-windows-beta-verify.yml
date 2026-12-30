@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   windows-beta-followup:
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - run: git config --global core.autocrlf false
