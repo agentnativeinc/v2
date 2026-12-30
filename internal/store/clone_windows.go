@@ -63,6 +63,19 @@ func Clone(src, dst string) error {
 	if removeErr := os.Remove(dst); err != nil || removeErr != nil {
 		return errors.Join(err, removeErr)
 	}
+	return copyRefused(src, dst)
+}
+
+// copyRefused copies src to dst after the volume refused to clone it, once there is room: what v2
+// checked before writing counted a clone.
+func copyRefused(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if v, ok := VolumeOf(dst); ok && v.Takes(fi.Size(), false) > v.Free {
+		return NoRoomError{Volume: v, Need: v.Takes(fi.Size(), false)}
+	}
 	return copyFile(src, dst)
 }
 
@@ -84,6 +97,10 @@ func cloneInto(out, in *os.File) (bool, error) {
 	if err := fsctl(src, windows.FSCTL_GET_INTEGRITY_INFORMATION, none, &integrity); err != nil {
 		return false, unlessCannotShare(err)
 	}
+	cluster := int64(integrity.ClusterSize)
+	if cluster <= 0 || cluster&(cluster-1) != 0 {
+		return false, nil
+	}
 
 	// ReFS shares blocks only between files alike in sparseness and integrity checksums.
 	if from.FileAttributes&windows.FILE_ATTRIBUTE_SPARSE_FILE != 0 {
@@ -101,7 +118,6 @@ func cloneInto(out, in *os.File) (bool, error) {
 	if err := out.Truncate(size); err != nil {
 		return false, err
 	}
-	cluster := int64(integrity.ClusterSize)
 	whole := size / cluster * cluster
 	// One call shares whole clusters only, and less than 4 GiB of them.
 	most := (1<<32 - 1) / cluster * cluster
@@ -113,7 +129,7 @@ func cloneInto(out, in *os.File) (bool, error) {
 		}
 		at += n
 	}
-	_, err := io.Copy(io.NewOffsetWriter(out, whole), io.NewSectionReader(in, whole, size-whole))
+	_, err := io.CopyN(io.NewOffsetWriter(out, whole), io.NewSectionReader(in, whole, size-whole), size-whole)
 	return err == nil, err
 }
 

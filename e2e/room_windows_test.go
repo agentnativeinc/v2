@@ -13,13 +13,13 @@ import (
 )
 
 func TestWindowsSaveRefusesWhenTheDiskHasNoRoom(t *testing.T) {
-	vol := testVolume(t, "ntfs", 64)
-	proj := filepath.Join(vol, "Client Cut")
+	disk := testVolume(t, "NTFS", 64)
+	proj := filepath.Join(disk.dir, "Client Cut")
 	must(t, os.MkdirAll(proj, 0o755))
 	newProject(t, proj)
 	clipPath := filepath.Join(proj, "assets", "imported", "clip.mp4")
 	clip := writeRandom(t, clipPath, 16<<20)
-	filler := fillVolume(t, vol, 8<<20)
+	filler := disk.fill(t, 8<<20)
 
 	refused(t, proj, []string{"save", "-m", "first", "--change", "first cut", "--prompt", "make it"},
 		"can't save, nothing was changed: it needs about 16 MB free on ", "short)")
@@ -36,8 +36,8 @@ func TestWindowsSaveRefusesWhenTheDiskHasNoRoom(t *testing.T) {
 }
 
 func TestWindowsRestoreRefusesWhenTheDiskHasNoRoom(t *testing.T) {
-	vol := testVolume(t, "ntfs", 96)
-	proj := filepath.Join(vol, "Client Cut")
+	disk := testVolume(t, "NTFS", 96)
+	proj := filepath.Join(disk.dir, "Client Cut")
 	must(t, os.MkdirAll(proj, 0o755))
 	newProject(t, proj)
 	clipPath := filepath.Join(proj, "assets", "imported", "clip.mp4")
@@ -45,7 +45,7 @@ func TestWindowsRestoreRefusesWhenTheDiskHasNoRoom(t *testing.T) {
 	save(t, proj, "-m", "first", "--change", "first cut")
 	second := writeRandom(t, clipPath, 16<<20)
 	save(t, proj, "-m", "second", "--change", "second cut")
-	filler := fillVolume(t, vol, 8<<20)
+	filler := disk.fill(t, 8<<20)
 
 	refused(t, proj, []string{"restore", "v1"}, "can't restore v1, nothing was changed: it needs about 16 MB free on ", "short)")
 	assertBytesEqual(t, clipPath, second)
@@ -63,62 +63,139 @@ func TestWindowsRestoreRefusesWhenTheDiskHasNoRoom(t *testing.T) {
 // On a volume that shares blocks, a save and a restore clone instead of copying, so they work with less
 // free space than the clip takes.
 func TestWindowsSaveAndRestoreCloneOnReFS(t *testing.T) {
-	vol := testVolume(t, "refs", 2048)
-	proj := filepath.Join(vol, "Client Cut")
+	disk := testVolume(t, "ReFS", 2048)
+	proj := filepath.Join(disk.dir, "Client Cut")
 	must(t, os.MkdirAll(proj, 0o755))
 	newProject(t, proj)
 	clipPath := filepath.Join(proj, "assets", "imported", "clip.mp4")
 	first := writeRandom(t, clipPath, 64<<20)
-	filler := fillVolume(t, vol, 32<<20)
+	filler := disk.fill(t, 32<<20)
 	save(t, proj, "-m", "first", "--change", "first cut")
 	must(t, os.Remove(filler))
 
 	second := writeRandom(t, clipPath, 64<<20)
 	save(t, proj, "-m", "second", "--change", "second cut")
-	fillVolume(t, vol, 32<<20)
+	disk.fill(t, 32<<20)
 	restore(t, proj, "v1")
 	assertBytesEqual(t, clipPath, first)
 	restore(t, proj, "v2")
 	assertBytesEqual(t, clipPath, second)
 }
 
+// testDisk is a volume a test made, mounted at the empty folder dir and at most max bytes big.
+type testDisk struct {
+	dir string
+	max int64
+}
+
 // testVolume makes a disk of mb megabytes formatted as fs, mounted at an empty folder, and removes it
-// when the test ends.
-func testVolume(t *testing.T, fs string, mb int) string {
+// when the test ends. It formats nothing but the new, empty virtual disk it made.
+func testVolume(t *testing.T, fs string, mb int) testDisk {
 	t.Helper()
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		t.Skip("making a test disk needs an administrator")
 	}
-	vhdx := filepath.Join(t.TempDir(), "test.vhdx")
-	mount := t.TempDir()
-	diskpart(t, fmt.Sprintf("create vdisk file=%q maximum=%d type=expandable\nselect vdisk file=%q\nattach vdisk\n"+
-		"create partition primary\nformat fs=%s quick label=V2TEST\nassign mount=%q\n", vhdx, mb, vhdx, fs, mount))
-	t.Cleanup(func() { diskpart(t, fmt.Sprintf("select vdisk file=%q\ndetach vdisk\n", vhdx)) })
-	return mount
+	vhdx := filepath.Join(longPath(t, t.TempDir()), "v2-test.vhdx")
+	mount := longPath(t, t.TempDir())
+	env := []string{"V2_TEST_VHDX=" + vhdx, "V2_TEST_MOUNT=" + mount, "V2_TEST_FS=" + fs, fmt.Sprintf("V2_TEST_MB=%d", mb)}
+	t.Cleanup(func() { powershell(t, removeDisk, env) })
+	powershell(t, makeDisk, env)
+	d := testDisk{dir: mount, max: int64(mb) << 20}
+	d.check(t)
+	return d
 }
 
-func diskpart(t *testing.T, script string) {
+const makeDisk = `$ErrorActionPreference = 'Stop'
+$vhd = $env:V2_TEST_VHDX
+if (Test-Path -LiteralPath $vhd) { throw "refusing to reuse $vhd" }
+$script = "$vhd.diskpart.txt"
+Set-Content -LiteralPath $script -Encoding ascii -Value "create vdisk file=""$vhd"" maximum=$env:V2_TEST_MB type=expandable"
+diskpart /s $script | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vhd)) { throw "diskpart did not make $vhd" }
+Mount-DiskImage -ImagePath $vhd -NoDriveLetter | Out-Null
+$disk = Get-Disk -Number (Get-DiskImage -ImagePath $vhd).Number
+if ($disk.Location -ne $vhd -or $disk.IsSystem -or $disk.IsBoot -or $disk.NumberOfPartitions -ne 0 -or $disk.Size -gt [int64]$env:V2_TEST_MB * 1MB) {
+  throw "refusing to format disk $($disk.Number) at $($disk.Location): it isn't the new, empty $vhd"
+}
+Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+$part = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+Format-Volume -Partition $part -FileSystem $env:V2_TEST_FS -Confirm:$false | Out-Null
+Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $env:V2_TEST_MOUNT
+`
+
+const removeDisk = `$ErrorActionPreference = 'Stop'
+$vhd = $env:V2_TEST_VHDX
+if (-not (Test-Path -LiteralPath $vhd)) { exit 0 }
+$image = Get-DiskImage -ImagePath $vhd
+if ($image.Attached) {
+  Get-Partition -DiskNumber $image.Number | ForEach-Object {
+    Remove-PartitionAccessPath -DiskNumber $image.Number -PartitionNumber $_.PartitionNumber -AccessPath $env:V2_TEST_MOUNT -ErrorAction SilentlyContinue
+  }
+  Dismount-DiskImage -ImagePath $vhd | Out-Null
+}
+Remove-Item -LiteralPath $vhd -Force
+`
+
+func powershell(t *testing.T, script string, env []string) {
 	t.Helper()
-	f := filepath.Join(t.TempDir(), "diskpart.txt")
-	must(t, os.WriteFile(f, []byte(script), 0o644))
-	if out, err := exec.Command("diskpart", "/s", f).CombinedOutput(); err != nil {
-		t.Fatalf("diskpart: %v\n%s", err, out)
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.Env = append(os.Environ(), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("powershell: %v\n%s", err, out)
 	}
 }
 
-// fillVolume writes a file at the root of vol until about leave bytes are free there, and returns it.
-func fillVolume(t *testing.T, vol string, leave int64) string {
+// longPath is dir without short names like RUNNER~1, as Windows reports a disk's location.
+func longPath(t *testing.T, dir string) string {
 	t.Helper()
-	filler := filepath.Join(vol, "filler.bin")
+	p, err := windows.UTF16PtrFromString(dir)
+	must(t, err)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetLongPathName(p, &buf[0], windows.MAX_LONG_PATH)
+	must(t, err)
+	return windows.UTF16ToString(buf[:n])
+}
+
+// check stops the test unless d.dir is the root of a volume of its own, other than its parent's, and no
+// bigger than d.max, so filling it can't fill any other disk.
+func (d testDisk) check(t *testing.T) {
+	t.Helper()
+	if root := volumeRoot(t, d.dir); !strings.EqualFold(root, d.dir+`\`) || strings.EqualFold(root, volumeRoot(t, filepath.Dir(d.dir))) {
+		t.Fatalf("%s isn't a disk of its own: its volume is at %s", d.dir, root)
+	}
+	p, err := windows.UTF16PtrFromString(d.dir)
+	must(t, err)
+	var total uint64
+	must(t, windows.GetDiskFreeSpaceEx(p, nil, &total, nil))
+	if int64(total) > d.max {
+		t.Fatalf("%s holds %d bytes, more than the %d of the disk the test made", d.dir, total, d.max)
+	}
+}
+
+func volumeRoot(t *testing.T, dir string) string {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(dir)
+	must(t, err)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	must(t, windows.GetVolumePathName(p, &buf[0], windows.MAX_LONG_PATH))
+	return windows.UTF16ToString(buf)
+}
+
+// fill writes a file at the root of d until about leave bytes are free there, never more than d.max,
+// and returns it.
+func (d testDisk) fill(t *testing.T, leave int64) string {
+	t.Helper()
+	d.check(t)
+	filler := filepath.Join(d.dir, "filler.bin")
 	f, err := os.OpenFile(filler, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	must(t, err)
 	chunk := make([]byte, 1<<20)
-	for n := freeOn(t, vol) - leave; n > 0; n -= int64(len(chunk)) {
+	for n := min(freeOn(t, d.dir)-leave, d.max); n > 0; n -= int64(len(chunk)) {
 		_, err := f.Write(chunk[:min(n, int64(len(chunk)))])
 		must(t, err)
 	}
 	must(t, f.Close())
-	t.Logf("%s has %d bytes free", vol, freeOn(t, vol))
+	t.Logf("%s has %d bytes free", d.dir, freeOn(t, d.dir))
 	return filler
 }
 

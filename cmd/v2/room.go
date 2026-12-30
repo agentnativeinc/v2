@@ -29,20 +29,20 @@ func newRoom(what, dir string) (*room, bool) {
 	return &room{what: what, need: map[string]int64{}, volumes: map[string]store.Volume{}, at: map[string]store.Volume{}}, true
 }
 
-// add counts size bytes written at path, cloned or copied from the file from, or downloaded when from
-// is "". A clone on a volume that shares blocks writes none.
+// add counts a file of size bytes written at path, cloned or copied from the file from, or downloaded
+// when from is "".
 func (r *room) add(path, from string, size int64) {
 	to, ok := r.volume(path)
 	if !ok {
 		return
 	}
+	cloned := false
 	if from != "" {
-		if v, ok := r.volume(from); ok && v.Shares(to) {
-			return
-		}
+		v, ok := r.volume(from)
+		cloned = ok && v.Shares(to)
 	}
 	r.volumes[to.ID] = to
-	r.need[to.ID] += size
+	r.need[to.ID] += to.Takes(size, cloned)
 }
 
 func (r *room) volume(path string) (store.Volume, bool) {
@@ -60,8 +60,7 @@ func (r *room) volume(path string) (store.Volume, bool) {
 func (r *room) check() error {
 	for _, v := range slices.SortedFunc(maps.Values(r.volumes), func(a, b store.Volume) int { return cmp.Compare(a.Name, b.Name) }) {
 		if need := r.need[v.ID]; need > v.Free {
-			return fmt.Errorf("can't %s, nothing was changed: it needs about %s free on %s, which has %s (%s short). Free up space there, then run it again",
-				r.what, store.Human(need), v.Name, store.Human(v.Free), store.Human(need-v.Free))
+			return fmt.Errorf("can't %s, nothing was changed: %w", r.what, store.NoRoomError{Volume: v, Need: need})
 		}
 	}
 	return nil
@@ -93,7 +92,6 @@ func roomToSave(dir string) func([]walk.File) error {
 				}
 			}
 		}
-		r, _ = newRoom("save", dir)
 		return countPuts(r, dir, puts)
 	}
 }
@@ -101,6 +99,7 @@ func roomToSave(dir string) func([]walk.File) error {
 // countPuts counts each new content once, and the largest of the rest once more: a copy into the store
 // takes its whole size until it replaces the object it matches.
 func countPuts(r *room, dir string, puts []walk.File) error {
+	clear(r.need)
 	into := filepath.Join(objectsDir(dir), "new")
 	seen := map[string]bool{}
 	var again walk.File
