@@ -990,7 +990,7 @@ func settleOwn(dir string) error {
 // commitUnsaved commits the folder's unsaved work, media included, the way save does but as no
 // version, so a sync can combine it like a saved version. Undoing the sync undoes it.
 func commitUnsaved(dir string) error {
-	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
+	files, err := walk.Scan(dir, roomToSave(dir), func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
 		return err
 	}

@@ -39,6 +39,9 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 	if err := noteClash(dir, sides, both, theirs); err != nil {
 		return undo(err)
 	}
+	if err := roomToMove(dir, "sync", sides[1], settled); err != nil {
+		return undo(err)
+	}
 	// Written before media is fetched into temporary files, so a run stopped from here on is finished
 	// or undone, temporary files and all.
 	mark, err := halfway(dir)
@@ -318,6 +321,9 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	}
 	if fetched == nil {
 		dropTemps(dir, sides[0], sides[1], sides[2], settled)
+		if err := roomToMove(dir, "finish the sync", sides[1], settled); err != nil {
+			return err
+		}
 		fetched, err = fetchMedia(dir, "finish the sync", sides[1], settled)
 		defer removeTemps(fetched)
 		if err != nil {
@@ -604,6 +610,9 @@ func undoSync(dir string) error {
 		}
 	}
 	dropTemps(dir, sides[0], sides[1], sides[2], settled)
+	if err := roomToMove(dir, "undo the sync", current, ours); err != nil {
+		return err
+	}
 	fetched, err := fetchMedia(dir, "undo the sync", current, ours)
 	defer removeTemps(fetched)
 	if err != nil {

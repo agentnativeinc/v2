@@ -90,7 +90,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	assemble := cmp.Or(in.assemble, cfg.Assemble)
 	render := cmp.Or(in.render, cfg.Render)
 
-	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
+	files, err := walk.Scan(dir, roomToSave(dir), func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
 		return "", err
 	}

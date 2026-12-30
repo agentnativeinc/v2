@@ -63,9 +63,10 @@ type entry struct {
 	Racy bool `json:"Racy,omitempty"`
 }
 
-// Scan walks root. hash is called only for binaries whose cache entry is missing or stale;
-// save passes a function that also stores the file, restore passes a plain hash.
-func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
+// Scan walks root. hash is called only for binaries whose cache entry is missing or stale, and only
+// after ready, when given, accepts the files found, those binaries' Sha256 still empty. Save passes a
+// hash that also stores the file and a ready that checks there is room to; restore passes a plain hash.
+func Scan(root string, ready func([]File) error, hash func(path string) (string, error)) ([]File, error) {
 	skip, err := ignored(root)
 	if err != nil {
 		return nil, err
@@ -100,7 +101,7 @@ func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
 			return nil
 		}
 
-		e, err := scanFile(p, cache[rel], now, hash)
+		e, err := scanFile(p, cache[rel], now)
 		if err != nil {
 			return err
 		}
@@ -110,6 +111,21 @@ func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ready != nil {
+		if err := ready(files); err != nil {
+			return nil, err
+		}
+	}
+	for i, f := range files {
+		if !f.Binary || f.Sha256 != "" {
+			continue
+		}
+		e := seen[f.Path]
+		if e.Sha256, err = hash(filepath.Join(root, filepath.FromSlash(f.Path))); err != nil {
+			return nil, err
+		}
+		seen[f.Path], files[i].Sha256 = e, e.Sha256
 	}
 	return files, writeCache(cachePath, seen)
 }
@@ -166,7 +182,8 @@ func diskClock(root string) (int64, error) {
 	return st.ModTime().UnixNano(), nil
 }
 
-func scanFile(p string, cached entry, now int64, hash func(string) (string, error)) (entry, error) {
+// scanFile is p's entry, its Sha256 left empty for a binary that needs hashing.
+func scanFile(p string, cached entry, now int64) (entry, error) {
 	k, err := statKey(p)
 	if err != nil {
 		return entry{}, err
@@ -192,12 +209,7 @@ func scanFile(p string, cached entry, now int64, hash func(string) (string, erro
 	}
 
 	e := entry{key: k, Racy: racy}
-	if e.Binary, err = IsBinary(p); err != nil {
-		return entry{}, err
-	}
-	if e.Binary {
-		e.Sha256, err = hash(p)
-	}
+	e.Binary, err = IsBinary(p)
 	return e, err
 }
 

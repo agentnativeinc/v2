@@ -111,7 +111,7 @@ func copyFile(src, dst string) error {
 	}
 	var w io.Writer = out
 	if fi.Size() >= announceSize {
-		fmt.Fprintf(os.Stderr, "copying %s%s…\n", human(fi.Size()), copyReason)
+		fmt.Fprintf(os.Stderr, "copying %s%s…\n", Human(fi.Size()), copyReason)
 		w = io.MultiWriter(out, &Progress{Total: fi.Size()})
 	}
 	if _, err := io.Copy(w, in); err != nil {
@@ -147,11 +147,15 @@ func (p *Progress) Add(n int64) {
 	}
 }
 
-func human(n int64) string {
-	if n >= 1<<30 {
+// Human writes a size the way v2's messages do.
+func Human(n int64) string {
+	switch {
+	case n >= 1<<30:
 		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MB", n>>20)
 	}
-	return fmt.Sprintf("%d MB", n>>20)
+	return fmt.Sprintf("%d KB", (n+1<<10-1)>>10)
 }
 
 // Has reports whether object sum is in the store.

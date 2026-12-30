@@ -221,7 +221,10 @@ jobs:
             "TestWindowsUpdateReplacesRunningExeFromZip",
             "TestWindowsLockContentionSerializesConcurrentSaves",
             "TestWindowsSetupPassesCodexHome",
-            "TestWindowsSessionStartHookUsesOSLoginPath"
+            "TestWindowsSessionStartHookUsesOSLoginPath",
+            "TestWindowsSaveRefusesWhenTheDiskHasNoRoom",
+            "TestWindowsRestoreRefusesWhenTheDiskHasNoRoom",
+            "TestWindowsSaveAndRestoreCloneOnReFS"
           )
           foreach ($name in $required) {
             if ($out -notmatch "(?m)^--- PASS: $name \(") {
