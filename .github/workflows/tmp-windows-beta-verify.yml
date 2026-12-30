@@ -1,0 +1,1201 @@
+name: tmp-windows-beta-verify
+
+on:
+  push:
+    branches: [tmp/win-beta-verify-c0c52e2]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-beta-verify:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+
+      - name: Phase 1 - Deterministic build from clean c0c52e2 and verify exact exe SHA256
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GOFLAGS -ErrorAction SilentlyContinue
+
+          Write-Host "Host OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Write-Host "PS 5.1:  $((powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim())"
+          Write-Host "PS 7:    $((pwsh.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim())"
+          Write-Host "Git:     $((git --version | Out-String).Trim())"
+          Write-Host "Go:      $((go version | Out-String).Trim())"
+          Write-Host "Node:    $((node --version | Out-String).Trim()) / npm $((npm --version | Out-String).Trim())"
+
+          # Detach to clean c0c52e2 (parent of temp workflow commit) so VCS info matches published beta exactly.
+          git checkout --detach c0c52e24ef03843b492c98c899865d052c37410b
+          if ($LASTEXITCODE -ne 0) { throw "git checkout c0c52e2 failed" }
+          $dirty = (git status --short | Out-String).Trim()
+          Write-Host "Clean c0c52e2 HEAD=$(git rev-parse HEAD) dirty=[$dirty]"
+          if ($dirty -ne '') { throw "Expected clean c0c52e2 tree, got: $dirty" }
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $workDir = Join-Path $env:RUNNER_TEMP 'beta-verify'
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          $builtExe = Join-Path $workDir 'v2.exe'
+
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          & go build -trimpath -ldflags '-s -w -X main.version=v0.12.9-windows-beta.c0c52e2' -o $builtExe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build c0c52e2 v2.exe failed" }
+
+          $wantExeSha = '8f26e2a931df49a186e6b8061bba29eac9d4b2797d8ff156d32553fac8764205'
+          $gotExeSha = (Get-FileHash -Algorithm SHA256 -Path $builtExe).Hash.ToLowerInvariant()
+          $exeLen = (Get-Item $builtExe).Length
+          Write-Host "Built v2.exe: size=$exeLen sha256=$gotExeSha want=$wantExeSha match=$($gotExeSha -eq $wantExeSha)"
+          & go version -m $builtExe | Select-Object -First 30 | Write-Host
+          if ($gotExeSha -ne $wantExeSha) {
+            throw "v2.exe SHA256 mismatch: got $gotExeSha, want $wantExeSha"
+          }
+
+          # Package single-entry v2-windows-amd64.zip inside ephemeral runner (never uploaded).
+          $wantZipSha = 'c8aa5726afdd671c664234f7a2b594c76f418651dcd3ecc468c9998af1448d48'
+          $zipOut = Join-Path $workDir 'v2-windows-amd64.zip'
+          $zipCmd = Get-Command zip -ErrorAction SilentlyContinue
+          if (-not $zipCmd -and (Test-Path 'C:\msys64\usr\bin\zip.exe')) { $zipCmd = Get-Item 'C:\msys64\usr\bin\zip.exe' }
+          if ($zipCmd) {
+            Write-Host "Found zip binary: $($zipCmd.FullName)"
+            (Get-Item $builtExe).LastWriteTimeUtc = [DateTime]::SpecifyKind([DateTime]::Parse('2026-12-30T19:49:52'), [DateTimeKind]::Utc)
+            Push-Location $workDir
+            & $zipCmd.FullName -q -X $zipOut 'v2.exe'
+            Pop-Location
+          } else {
+            Write-Host "No Info-ZIP binary on runner; packaging single-entry ZIP via Compress-Archive"
+            Compress-Archive -Path $builtExe -DestinationPath $zipOut -Force
+          }
+          $gotZipSha = (Get-FileHash -Algorithm SHA256 -Path $zipOut).Hash.ToLowerInvariant()
+          Write-Host "Packaged ZIP: size=$((Get-Item $zipOut).Length) sha256=$gotZipSha wantPublished=$wantZipSha exactZipMatch=$($gotZipSha -eq $wantZipSha)"
+
+          # Stage host ffmpeg
+          $ffZip = Join-Path $workDir 'ffmpeg.zip'
+          $ffDir = Join-Path $workDir 'ffmpeg'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath $ffDir -Force
+          Remove-Item -Force $ffZip
+          $ffBin = (Get-ChildItem -Recurse $ffDir -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+          $ffBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+          # Build loopback beta backend and write real-browser CDP approver
+          $srvSrc = Join-Path $workDir 'beta_loopback_srv.go'
+          $srvCode = @'
+          //go:build windows
+
+          package main
+
+          import (
+          	"crypto/sha256"
+          	"encoding/hex"
+          	"encoding/json"
+          	"flag"
+          	"fmt"
+          	"io"
+          	"net"
+          	"net/http"
+          	"os"
+          	"path/filepath"
+          	"strconv"
+          	"strings"
+          	"sync"
+          )
+
+          type serverState struct {
+          	mu               sync.Mutex
+          	baseURL          string
+          	zipBytes         []byte
+          	seq              int
+          	pending          map[string]string          // code -> tokenHash
+          	approved         map[string]bool            // tokenHash -> true
+          	revoked          map[string]bool            // tokenHash -> true
+          	parts            map[string]map[int][]byte  // uploadId -> partNum -> bytes
+          	blobs            map[string][]byte          // sha256 -> bytes
+          	versions         []map[string]any           // pushed versions for vid1
+          	uploadSeq        int
+          	loginStarts      int
+          	browserPageLoads int
+          	browserApprovals int
+          	logouts          int
+          	revokedRejects   int
+          	invalidRejects   int
+          	pushes           int
+          	clones           int
+          }
+
+          func sha256Hex(b []byte) string {
+          	h := sha256.Sum256(b)
+          	return hex.EncodeToString(h[:])
+          }
+
+          func partETag(b []byte) string {
+          	return fmt.Sprintf("%q", sha256Hex(b)[:32])
+          }
+
+          func writeJSON(w http.ResponseWriter, v any) {
+          	w.Header().Set("Content-Type", "application/json")
+          	b, _ := json.Marshal(v)
+          	_, _ = w.Write(append(b, '\n'))
+          }
+
+          func okReply(w http.ResponseWriter, v any) {
+          	writeJSON(w, map[string]any{"status": "success", "value": v})
+          }
+
+          func errReply(w http.ResponseWriter, msg string) {
+          	writeJSON(w, map[string]any{"status": "error", "errorMessage": "Server Error", "errorData": msg})
+          }
+
+          func (s *serverState) checkAuth(args map[string]any) (string, bool) {
+          	tok, _ := args["token"].(string)
+          	if tok == "" {
+          		s.invalidRejects++
+          		return "", false
+          	}
+          	h := sha256Hex([]byte(tok))
+          	if s.revoked[h] {
+          		s.revokedRejects++
+          		return h, false
+          	}
+          	if !s.approved[h] {
+          		s.invalidRejects++
+          		return h, false
+          	}
+          	return h, true
+          }
+
+          func (s *serverState) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+          	if r.URL.Path == "/beta/v2-windows-amd64.zip" {
+          		w.Header().Set("Content-Type", "application/zip")
+          		_, _ = w.Write(s.zipBytes)
+          		return
+          	}
+          	if r.URL.Path == "/_debug/stats" {
+          		s.mu.Lock()
+          		stats := map[string]int{
+          			"loginStarts":      s.loginStarts,
+          			"browserPageLoads": s.browserPageLoads,
+          			"browserApprovals": s.browserApprovals,
+          			"logouts":          s.logouts,
+          			"revokedRejects":   s.revokedRejects,
+          			"invalidRejects":   s.invalidRejects,
+          			"pushes":           s.pushes,
+          			"clones":           s.clones,
+          			"blobsStored":      len(s.blobs),
+          		}
+          		s.mu.Unlock()
+          		writeJSON(w, stats)
+          		return
+          	}
+          	if rest, ok := strings.CutPrefix(r.URL.Path, "/cli/"); ok {
+          		s.handleCLIWeb(w, r, rest)
+          		return
+          	}
+          	if rest, ok := strings.CutPrefix(r.URL.Path, "/part/"); ok && r.Method == http.MethodPut {
+          		body, _ := io.ReadAll(r.Body)
+          		id, numStr, _ := strings.Cut(rest, "/")
+          		num, _ := strconv.Atoi(numStr)
+          		s.mu.Lock()
+          		if s.parts[id] == nil {
+          			s.mu.Unlock()
+          			http.Error(w, "NoSuchUpload", http.StatusNotFound)
+          			return
+          		}
+          		s.parts[id][num] = body
+          		s.mu.Unlock()
+          		w.Header().Set("ETag", partETag(body))
+          		w.WriteHeader(http.StatusOK)
+          		return
+          	}
+          	if sha, ok := strings.CutPrefix(r.URL.Path, "/blob/"); ok {
+          		s.mu.Lock()
+          		data, exists := s.blobs[sha]
+          		s.mu.Unlock()
+          		if !exists {
+          			http.NotFound(w, r)
+          			return
+          		}
+          		w.Header().Set("Content-Type", "application/octet-stream")
+          		_, _ = w.Write(data)
+          		return
+          	}
+          	if r.URL.Path == "/api/query" || r.URL.Path == "/api/mutation" {
+          		body, _ := io.ReadAll(r.Body)
+          		var req struct {
+          			Path string         `json:"path"`
+          			Args map[string]any `json:"args"`
+          		}
+          		if err := json.Unmarshal(body, &req); err != nil {
+          			http.Error(w, "bad json", http.StatusBadRequest)
+          			return
+          		}
+          		s.handleRPC(w, req.Path, req.Args)
+          		return
+          	}
+          	http.NotFound(w, r)
+          }
+
+          func (s *serverState) handleCLIWeb(w http.ResponseWriter, r *http.Request, rest string) {
+          	if code, isApprove := strings.CutSuffix(rest, "/approve"); isApprove && r.Method == http.MethodPost {
+          		s.mu.Lock()
+          		th, ok := s.pending[code]
+          		if ok {
+          			s.approved[th] = true
+          			delete(s.pending, code)
+          			s.browserApprovals++
+          		}
+          		s.mu.Unlock()
+          		if !ok {
+          			http.Error(w, "unknown code", http.StatusNotFound)
+          			return
+          		}
+          		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+          		fmt.Fprintf(w, "<!doctype html><html><body><h1 id=\"status\">Approved</h1><p>Code %s approved for Beta Tester.</p></body></html>", code)
+          		return
+          	}
+          	code := rest
+          	s.mu.Lock()
+          	_, exists := s.pending[code]
+          	if exists {
+          		s.browserPageLoads++
+          	}
+          	s.mu.Unlock()
+          	if !exists {
+          		http.Error(w, "code not found", http.StatusNotFound)
+          		return
+          	}
+          	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+          	fmt.Fprintf(w, `<!doctype html><html><head><title>Approve v2 login</title></head><body>
+          <h1>Sign in to v2</h1>
+          <p>Confirm code: <strong id="code">%s</strong></p>
+          <form method="POST" action="/cli/%s/approve">
+            <button id="approve-btn" type="submit">Approve login</button>
+          </form>
+          </body></html>`, code, code)
+          }
+
+          func (s *serverState) handleRPC(w http.ResponseWriter, fn string, args map[string]any) {
+          	s.mu.Lock()
+          	defer s.mu.Unlock()
+
+          	switch fn {
+          	case "cli:startLogin":
+          		th, _ := args["tokenHash"].(string)
+          		s.seq++
+          		code := fmt.Sprintf("BETA-%04d", 4241+s.seq)
+          		s.pending[code] = th
+          		s.loginStarts++
+          		okReply(w, map[string]string{"code": code, "url": "/cli/" + code})
+          	case "cli:whoami":
+          		tok, _ := args["token"].(string)
+          		h := sha256Hex([]byte(tok))
+          		if s.approved[h] && !s.revoked[h] {
+          			okReply(w, map[string]any{"name": "Beta Tester", "email": "beta@example.test", "orgs": []any{}})
+          			return
+          		}
+          		if s.revoked[h] {
+          			s.revokedRejects++
+          		}
+          		okReply(w, nil)
+          	case "cli:logout":
+          		tok, _ := args["token"].(string)
+          		h := sha256Hex([]byte(tok))
+          		delete(s.approved, h)
+          		s.revoked[h] = true
+          		s.logouts++
+          		okReply(w, nil)
+          	case "cli:missingBlobs":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		missing := []string{}
+          		for _, hv := range args["hashes"].([]any) {
+          			hs := hv.(string)
+          			if _, ok := s.blobs[hs]; !ok {
+          				missing = append(missing, hs)
+          			}
+          		}
+          		okReply(w, missing)
+          	case "cli:r2Start":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		s.uploadSeq++
+          		id := fmt.Sprintf("up%d", s.uploadSeq)
+          		s.parts[id] = map[int][]byte{}
+          		okReply(w, map[string]string{"uploadId": id})
+          	case "cli:r2Parts":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		urls := []string{}
+          		for _, n := range args["parts"].([]any) {
+          			urls = append(urls, fmt.Sprintf("%s/part/%s/%g", s.baseURL, args["uploadId"], n))
+          		}
+          		okReply(w, map[string]any{"urls": urls})
+          	case "cli:r2Complete":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		id, _ := args["uploadId"].(string)
+          		sha, _ := args["sha256"].(string)
+          		var all []byte
+          		for i, ev := range args["etags"].([]any) {
+          			part := s.parts[id][i+1]
+          			if ev.(string) != partETag(part) {
+          				errReply(w, fmt.Sprintf("part %d etag mismatch", i+1))
+          				return
+          			}
+          			all = append(all, part...)
+          		}
+          		if got := sha256Hex(all); got != sha {
+          			errReply(w, "hash mismatch "+got)
+          			return
+          		}
+          		delete(s.parts, id)
+          		s.blobs[sha] = all
+          		okReply(w, nil)
+          	case "cli:push":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		vers := []map[string]any{}
+          		for _, raw := range args["versions"].([]any) {
+          			v := raw.(map[string]any)
+          			if b, _ := v["bundle"].(string); b != "" {
+          				if _, ok := s.blobs[b]; !ok {
+          					errReply(w, "missing bundle blob "+b)
+          					return
+          				}
+          			}
+          			if files, ok := v["files"].([]any); ok {
+          				for _, rf := range files {
+          					fm := rf.(map[string]any)
+          					if fh, _ := fm["sha256"].(string); fh != "" {
+          						if _, ok := s.blobs[fh]; !ok {
+          							errReply(w, "missing file blob "+fh)
+          							return
+          						}
+          					}
+          				}
+          			}
+          			vers = append(vers, v)
+          		}
+          		s.versions = vers
+          		s.pushes++
+          		okReply(w, map[string]any{"videoId": "vid1", "url": "/beta/demo", "pushed": len(vers)})
+          	case "cli:head":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		if len(s.versions) == 0 {
+          			okReply(w, map[string]any{"role": "owner"})
+          			return
+          		}
+          		last := s.versions[len(s.versions)-1]
+          		okReply(w, map[string]any{"n": last["n"], "commit": last["commit"], "role": "owner"})
+          	case "cli:comments":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		okReply(w, []any{})
+          	case "cli:clone":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		s.clones++
+          		okReply(w, map[string]any{
+          			"videoId":  "vid1",
+          			"mine":     true,
+          			"role":     "owner",
+          			"owner":    "beta",
+          			"slug":     "demo",
+          			"title":    "demo",
+          			"latestN":  float64(len(s.versions)),
+          			"versions": s.versions,
+          		})
+          	case "cli:blobUrls":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		found := []map[string]any{}
+          		for _, hv := range args["hashes"].([]any) {
+          			hs := hv.(string)
+          			if data, ok := s.blobs[hs]; ok {
+          				found = append(found, map[string]any{
+          					"sha256": hs,
+          					"size":   len(data),
+          					"urls":   []string{s.baseURL + "/blob/" + hs},
+          				})
+          			}
+          		}
+          		okReply(w, found)
+          	case "cli:shareBlobs":
+          		if _, ok := s.checkAuth(args); !ok {
+          			errReply(w, "not signed in; run `v2 login` first")
+          			return
+          		}
+          		okReply(w, nil)
+          	default:
+          		http.Error(w, "unknown rpc "+fn, http.StatusNotFound)
+          	}
+          }
+
+          func main() {
+          	zipPath := flag.String("zip", "", "Path to beta v2-windows-amd64.zip")
+          	portFile := flag.String("portfile", "", "File to write bound base URL and zip SHA256")
+          	flag.Parse()
+
+          	zb, err := os.ReadFile(*zipPath)
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "read zip: %v\n", err)
+          		os.Exit(1)
+          	}
+          	ln, err := net.Listen("tcp", "127.0.0.1:0")
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+          		os.Exit(1)
+          	}
+          	baseURL := "http://" + ln.Addr().String()
+          	st := &serverState{
+          		baseURL:  baseURL,
+          		zipBytes: zb,
+          		pending:  map[string]string{},
+          		approved: map[string]bool{},
+          		revoked:  map[string]bool{},
+          		parts:    map[string]map[int][]byte{},
+          		blobs:    map[string][]byte{},
+          	}
+          	if *portFile != "" {
+          		_ = os.MkdirAll(filepath.Dir(*portFile), 0o755)
+          		_ = os.WriteFile(*portFile, []byte(fmt.Sprintf("%s\n%s\n", baseURL, sha256Hex(zb))), 0o644)
+          	}
+          	fmt.Printf("Loopback beta backend ready at %s (zip=%dB sha256=%s)\n", baseURL, len(zb), sha256Hex(zb))
+          	_ = http.Serve(ln, st)
+          }
+          '@
+          [IO.File]::WriteAllText($srvSrc, $srvCode + "`n", [Text.UTF8Encoding]::new($false))
+          $srvExe = Join-Path $workDir 'beta_loopback_srv.exe'
+          & go build -o $srvExe $srvSrc
+          if ($LASTEXITCODE -ne 0) { throw "go build beta_loopback_srv.exe failed" }
+
+          $brwFile = Join-Path $workDir 'approve_in_browser.mjs'
+          $brwCode = @'
+          import { spawn } from "node:child_process";
+          import { mkdtempSync, rmSync, existsSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+
+          const [targetUrl, expectedCode] = process.argv.slice(2);
+          if (!targetUrl || !expectedCode) {
+            console.error("Usage: node approve_in_browser.mjs <url> <code>");
+            process.exit(2);
+          }
+
+          const candidates = [
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          ];
+          const browserExe = candidates.find((p) => existsSync(p));
+          if (!browserExe) {
+            console.error("No Edge/Chrome binary found on runner");
+            process.exit(1);
+          }
+
+          const port = 9300 + Math.floor(Math.random() * 500);
+          const userData = mkdtempSync(join(tmpdir(), "v2-browser-"));
+          const proc = spawn(
+            browserExe,
+            [
+              "--headless=new",
+              "--disable-gpu",
+              "--no-first-run",
+              "--no-default-browser-check",
+              `--remote-debugging-port=${port}`,
+              `--user-data-dir=${userData}`,
+              "about:blank",
+            ],
+            { stdio: "ignore" }
+          );
+
+          function cleanup() {
+            try { proc.kill("SIGKILL"); } catch {}
+            try { rmSync(userData, { recursive: true, force: true }); } catch {}
+          }
+
+          async function waitForPageTarget(timeoutMs = 15000) {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+              try {
+                const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+                if (res.ok) {
+                  const list = await res.json();
+                  const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+                  if (page) return page.webSocketDebuggerUrl;
+                }
+              } catch {}
+              await new Promise((r) => setTimeout(r, 200));
+            }
+            throw new Error("CDP endpoint did not become ready");
+          }
+
+          async function cdpSession(wsUrl) {
+            const ws = new WebSocket(wsUrl);
+            await new Promise((resolve, reject) => {
+              ws.addEventListener("open", resolve, { once: true });
+              ws.addEventListener("error", reject, { once: true });
+            });
+            let id = 0;
+            const pending = new Map();
+            ws.addEventListener("message", (ev) => {
+              const msg = JSON.parse(String(ev.data));
+              if (msg.id && pending.has(msg.id)) {
+                const { resolve, reject } = pending.get(msg.id);
+                pending.delete(msg.id);
+                if (msg.error) reject(new Error(msg.error.message));
+                else resolve(msg.result);
+              }
+            });
+            const send = (method, params = {}) =>
+              new Promise((resolve, reject) => {
+                const reqId = ++id;
+                pending.set(reqId, { resolve, reject });
+                ws.send(JSON.stringify({ id: reqId, method, params }));
+              });
+            return { send, close: () => ws.close() };
+          }
+
+          try {
+            const wsUrl = await waitForPageTarget();
+            const cdp = await cdpSession(wsUrl);
+            await cdp.send("Page.enable");
+            await cdp.send("Runtime.enable");
+            await cdp.send("Page.navigate", { url: targetUrl });
+
+            // Wait for #code to render
+            let renderedCode = "";
+            for (let i = 0; i < 40; i++) {
+              const r = await cdp.send("Runtime.evaluate", {
+                expression: "document.getElementById('code')?.textContent?.trim() || ''",
+                returnByValue: true,
+              });
+              if (r?.result?.value) {
+                renderedCode = r.result.value;
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            if (renderedCode !== expectedCode) {
+              throw new Error(`Browser code mismatch: got ${JSON.stringify(renderedCode)}, want ${JSON.stringify(expectedCode)}`);
+            }
+
+            // Click real Approve submit button in browser
+            await cdp.send("Runtime.evaluate", {
+              expression: "document.getElementById('approve-btn').click()",
+              returnByValue: true,
+            });
+
+            // Wait for #status === 'Approved'
+            let statusText = "";
+            for (let i = 0; i < 40; i++) {
+              const r = await cdp.send("Runtime.evaluate", {
+                expression: "document.getElementById('status')?.textContent?.trim() || ''",
+                returnByValue: true,
+              });
+              if (r?.result?.value === "Approved") {
+                statusText = r.result.value;
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            cdp.close();
+            if (statusText !== "Approved") {
+              throw new Error(`Approval page status was ${JSON.stringify(statusText)}`);
+            }
+            console.log(`BROWSER_APPROVED browser=${browserExe} code=${renderedCode} status=${statusText}`);
+          } finally {
+            cleanup();
+          }
+          '@
+          [IO.File]::WriteAllText($brwFile, $brwCode + "`n", [Text.UTF8Encoding]::new($false))
+
+          "WORK_DIR=$workDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "BETA_ZIP=$zipOut" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "BETA_ZIP_SHA=$gotZipSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "BETA_EXE_SHA=$gotExeSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "SRV_EXE=$srvExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "APPROVE_JS=$brwFile" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Phase 2 - Install real Claude Code and Codex CLIs into isolated tool prefix
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $agentPrefix = Join-Path $env:WORK_DIR 'agent-tools'
+          New-Item -ItemType Directory -Force -Path $agentPrefix | Out-Null
+          npm install --prefix $agentPrefix --no-audit --no-fund @anthropic-ai/claude-code @openai/codex
+          if ($LASTEXITCODE -ne 0) { throw "npm install claude-code + codex failed" }
+
+          $agentBin = Join-Path $agentPrefix 'node_modules\.bin'
+          Write-Host "Claude version: $((& "$agentBin\claude.cmd" --version 2>&1 | Out-String).Trim())"
+          Write-Host "Codex version:  $((& "$agentBin\codex.cmd" --version 2>&1 | Out-String).Trim())"
+          "AGENT_BIN=$agentBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Phase 3 - Tester prompt steps 1-6, real Claude/Codex setup, Authenticode/SmartScreen/ACL, real browser login, push/pull video bytes, logout/revocation/re-login
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $passN = 0
+          $fails = New-Object System.Collections.Generic.List[string]
+          function Assert-Check([string]$Name, [bool]$Cond, [string]$Detail = '') {
+            if ($Cond) {
+              $script:passN++
+              if ($Detail) { Write-Host "[PASS] $Name ($Detail)" } else { Write-Host "[PASS] $Name" }
+            } else {
+              $msg = if ($Detail) { "$Name -- $Detail" } else { $Name }
+              Write-Host "[FAIL] $msg"
+              $script:fails.Add($msg)
+            }
+          }
+
+          function Get-RawUserPath {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+            try {
+              if ($null -eq $k) { return @{ Exists = $false; Value = $null; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+              if ($k.GetValueNames() -notcontains 'Path') { return @{ Exists = $false; Value = $null; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+              return @{
+                Exists = $true
+                Value  = [string]$k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                Kind   = $k.GetValueKind('Path')
+              }
+            } finally {
+              if ($k) { $k.Dispose() }
+            }
+          }
+
+          function Set-RawUserPath([hashtable]$State) {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+            try {
+              if (-not $State.Exists) { $k.DeleteValue('Path', $false) }
+              else { $k.SetValue('Path', $State.Value, $State.Kind) }
+            } finally {
+              if ($k) { $k.Dispose() }
+            }
+          }
+
+          function Invoke-Isolated([string]$FileName, [string]$Arguments, [string]$WorkDir, [string]$ProfileDir, [hashtable]$ExtraEnv = @{}) {
+            New-Item -ItemType Directory -Force -Path $WorkDir, $ProfileDir, "$ProfileDir\AppData\Roaming", "$ProfileDir\AppData\Local", "$ProfileDir\Temp With Space" | Out-Null
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $FileName
+            $psi.Arguments = $Arguments
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.EnvironmentVariables.Remove('GITHUB_TOKEN')
+            $psi.EnvironmentVariables.Remove('GH_TOKEN')
+            $psi.EnvironmentVariables['USERPROFILE'] = $ProfileDir
+            $psi.EnvironmentVariables['HOME'] = $ProfileDir
+            $psi.EnvironmentVariables['HOMEDRIVE'] = $ProfileDir.Substring(0, 2)
+            $psi.EnvironmentVariables['HOMEPATH'] = $ProfileDir.Substring(2)
+            $psi.EnvironmentVariables['APPDATA'] = "$ProfileDir\AppData\Roaming"
+            $psi.EnvironmentVariables['LOCALAPPDATA'] = "$ProfileDir\AppData\Local"
+            $psi.EnvironmentVariables['TEMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['TMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = "$ProfileDir\.claude"
+            $psi.EnvironmentVariables['CODEX_HOME'] = "$ProfileDir\.codex"
+            foreach ($k in $ExtraEnv.Keys) {
+              $psi.EnvironmentVariables[$k] = [string]$ExtraEnv[$k]
+            }
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo = $psi
+            $null = $p.Start()
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            $p.WaitForExit()
+            $stdout = $outTask.GetAwaiter().GetResult()
+            $stderr = $errTask.GetAwaiter().GetResult()
+            return @{ ExitCode = $p.ExitCode; StdOut = $stdout; StdErr = $stderr; Combined = ($stdout + "`n" + $stderr).Trim() }
+          }
+
+          function Run-RealBrowserLogin([string]$ExePath, [string]$WorkDir, [string]$ProfileDir, [string]$BaseUrl, [string]$ExplorerStubDir, [string]$OpenedLog, [string]$PathOverride) {
+            if (Test-Path $OpenedLog) { Remove-Item -Force $OpenedLog }
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $ExePath
+            $psi.Arguments = 'login'
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.EnvironmentVariables.Remove('GITHUB_TOKEN')
+            $psi.EnvironmentVariables.Remove('GH_TOKEN')
+            $psi.EnvironmentVariables['USERPROFILE'] = $ProfileDir
+            $psi.EnvironmentVariables['HOME'] = $ProfileDir
+            $psi.EnvironmentVariables['HOMEDRIVE'] = $ProfileDir.Substring(0, 2)
+            $psi.EnvironmentVariables['HOMEPATH'] = $ProfileDir.Substring(2)
+            $psi.EnvironmentVariables['APPDATA'] = "$ProfileDir\AppData\Roaming"
+            $psi.EnvironmentVariables['LOCALAPPDATA'] = "$ProfileDir\AppData\Local"
+            $psi.EnvironmentVariables['TEMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['TMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['V2_SERVER'] = $BaseUrl
+            $psi.EnvironmentVariables['V2_SITE'] = $BaseUrl
+            $psi.EnvironmentVariables['PATH'] = "$ExplorerStubDir;$PathOverride"
+
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $psi
+            $null = $proc.Start()
+
+            # Read first line of stdout ("Open <url> and approve code <code> there")
+            $firstLine = $proc.StandardOutput.ReadLine()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+
+            $m = [regex]::Match($firstLine, 'Open (http://127\.0\.0\.1:\d+/cli/[A-Z0-9-]+) and approve code ([A-Z0-9-]+) there')
+            $browserOut = ''
+            $browserExit = -1
+            if ($m.Success) {
+              $loginUrl = $m.Groups[1].Value
+              $code = $m.Groups[2].Value
+              $browserOut = (& node $env:APPROVE_JS $loginUrl $code 2>&1 | Out-String).Trim()
+              $browserExit = $LASTEXITCODE
+            } else {
+              try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            }
+
+            if (-not $proc.WaitForExit(30000)) {
+              try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            }
+            $restOut = $outTask.GetAwaiter().GetResult()
+            $errOut = $errTask.GetAwaiter().GetResult()
+            $openedUrl = if (Test-Path $OpenedLog) { (Get-Content -Raw $OpenedLog).Trim() } else { '' }
+            return @{
+              ExitCode    = $proc.ExitCode
+              FirstLine   = $firstLine
+              RestOut     = ($restOut + "`n" + $errOut).Trim()
+              BrowserExit = $browserExit
+              BrowserOut  = $browserOut
+              OpenedUrl   = $openedUrl
+            }
+          }
+
+          $origUserPath = Get-RawUserPath
+          $srvProc = $null
+          $root = Join-Path $env:WORK_DIR 'Tester Space'
+          $profileDir = Join-Path $root 'Users With Space\beta tester'
+          $workDir = Join-Path $root 'Work With Space\session'
+          $stubDir = Join-Path $root 'explorer-stub'
+          $openedLog = Join-Path $stubDir 'opened.txt'
+          New-Item -ItemType Directory -Force -Path $root, $profileDir, $workDir, $stubDir | Out-Null
+
+          # Stub explorer.cmd ONLY for capturing v2 login's openBrowser() call without launching GUI Explorer in headless session.
+          $stubBat = "@setlocal EnableDelayedExpansion`r`n@set `"u=%~1`"`r`n@>>`"$openedLog`" echo(!u!`r`n"
+          [IO.File]::WriteAllText((Join-Path $stubDir 'explorer.cmd'), $stubBat, [Text.ASCIIEncoding]::new())
+
+          try {
+            $portFile = Join-Path $root 'srv-port.txt'
+            $srvPsi = New-Object System.Diagnostics.ProcessStartInfo
+            $srvPsi.FileName = $env:SRV_EXE
+            $srvPsi.Arguments = "-zip `"$env:BETA_ZIP`" -portfile `"$portFile`""
+            $srvPsi.UseShellExecute = $false
+            $srvPsi.CreateNoWindow = $true
+            $srvProc = [System.Diagnostics.Process]::Start($srvPsi)
+            Write-Host "Started loopback beta backend PID=$($srvProc.Id)"
+
+            $deadline = (Get-Date).AddSeconds(10)
+            while (-not (Test-Path $portFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            if (-not (Test-Path $portFile)) { throw "loopback server did not write portfile" }
+            $pl = Get-Content $portFile
+            $baseUrl = $pl[0].Trim()
+            $zipSha = $pl[1].Trim().ToLowerInvariant()
+            $zipUrl = "$baseUrl/beta/v2-windows-amd64.zip"
+            Write-Host "Loopback backend ready: $baseUrl (zipSha=$zipSha)"
+
+            $basePath = "$env:AGENT_BIN;$env:Path"
+            Set-RawUserPath @{ Exists = $true; Value = 'C:\V2BetaKeepPath'; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+
+            Write-Host "`n--- STEP 1 & 2: Prerequisites & clean machine check ---"
+            $s12 = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "Get-Command git, ffmpeg | ForEach-Object { $_.Source }; Write-Host EXISTS=$(Test-Path \"$HOME\.local\bin\v2.exe\"); Write-Host ONPATH=$([bool](Get-Command v2 -ErrorAction SilentlyContinue))"' $workDir $profileDir @{ PATH = $basePath }
+            Assert-Check 'Step 1 & 2: git+ffmpeg found, no existing v2.exe or v2 on PATH' `
+              ($s12.ExitCode -eq 0 -and $s12.Combined -match 'git\.exe' -and $s12.Combined -match 'ffmpeg\.exe' -and $s12.Combined -match 'EXISTS=False' -and $s12.Combined -match 'ONPATH=False') `
+              ($s12.Combined -replace '\r?\n',' | ')
+
+            Write-Host "`n--- STEP 3 (Negative): Hash mismatch rejects download and installs nothing ---"
+            $badSha = '0' * 64
+            $step3Neg = @"
+          `$ErrorActionPreference = 'Stop'
+          `$ProgressPreference = "SilentlyContinue"
+          `$dir = Join-Path ([System.IO.Path]::GetTempPath()) ("v2-beta-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path `$dir | Out-Null
+          `$zip = Join-Path `$dir "v2-windows-amd64.zip"
+          Invoke-WebRequest -Uri '$zipUrl' -OutFile `$zip -UseBasicParsing
+          `$hash = (Get-FileHash -Algorithm SHA256 -Path `$zip).Hash.ToLowerInvariant()
+          if (`$hash -ne "$badSha") { Remove-Item -Recurse -Force `$dir; throw "SHA-256 mismatch (`$hash): download rejected, nothing installed" }
+          "@
+            $s3NegFile = Join-Path $root 'step3-neg.ps1'
+            [IO.File]::WriteAllText($s3NegFile, $step3Neg, [Text.UTF8Encoding]::new($false))
+            $r3Neg = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$s3NegFile`"" $workDir $profileDir @{ PATH = $basePath }
+            Assert-Check 'Step 3 negative: mismatched SHA-256 rejected and nothing installed' `
+              ($r3Neg.ExitCode -ne 0 -and $r3Neg.Combined -match 'SHA-256 mismatch' -and -not (Test-Path "$profileDir\.local\bin\v2.exe")) `
+              "exit=$($r3Neg.ExitCode)"
+
+            Write-Host "`n--- STEP 3 (Positive): Exact tester prompt download, hash verify, extract & install ---"
+            $step3Pos = @"
+          `$ErrorActionPreference = 'Stop'
+          `$ProgressPreference = "SilentlyContinue"
+          `$dir = Join-Path ([System.IO.Path]::GetTempPath()) ("v2-beta-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path `$dir | Out-Null
+          `$zip = Join-Path `$dir "v2-windows-amd64.zip"
+          Invoke-WebRequest -Uri '$zipUrl' -OutFile `$zip -UseBasicParsing
+          `$hash = (Get-FileHash -Algorithm SHA256 -Path `$zip).Hash.ToLowerInvariant()
+          if (`$hash -ne "$zipSha") { Remove-Item -Recurse -Force `$dir; throw "SHA-256 mismatch (`$hash): download rejected, nothing installed" }
+          Expand-Archive -Path `$zip -DestinationPath (Join-Path `$dir "x")
+          `$files = @(Get-ChildItem -Recurse -File (Join-Path `$dir "x"))
+          if (`$files.Count -ne 1 -or `$files[0].Name -ne "v2.exe") { throw "unexpected zip contents: `$(`$files.FullName -join ', ')" }
+          `$bin = Join-Path `$HOME ".local\bin"
+          New-Item -ItemType Directory -Force -Path `$bin | Out-Null
+          if (Test-Path (Join-Path `$bin "v2.exe")) { throw "`$bin\v2.exe already exists; not overwriting it" }
+          Copy-Item -Path `$files[0].FullName -Destination (Join-Path `$bin "v2.exe")
+          Remove-Item -Recurse -Force `$dir
+          "@
+            $s3PosFile = Join-Path $root 'step3-pos.ps1'
+            [IO.File]::WriteAllText($s3PosFile, $step3Pos, [Text.UTF8Encoding]::new($false))
+            $r3Pos = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$s3PosFile`"" $workDir $profileDir @{ PATH = $basePath }
+            $installedExe = "$profileDir\.local\bin\v2.exe"
+            $installedSha = if (Test-Path $installedExe) { (Get-FileHash -Algorithm SHA256 -Path $installedExe).Hash.ToLowerInvariant() } else { '' }
+            Assert-Check 'Step 3 positive: verbatim tester block installs byte-identical c0c52e2 v2.exe' `
+              ($r3Pos.ExitCode -eq 0 -and $installedSha -eq $env:BETA_EXE_SHA) `
+              "exit=$($r3Pos.ExitCode) sha256=$installedSha"
+
+            Write-Host "`n--- SECURITY INSPECTION: Authenticode, MotW ADS, Defender (read-only) ---"
+            $sig = Get-AuthenticodeSignature -FilePath $installedExe
+            Write-Host "Authenticode: Status=$($sig.Status) StatusMessage=$($sig.StatusMessage) Signer=$($sig.SignerCertificate)"
+            $streams = @(Get-Item -Path $installedExe -Stream * | ForEach-Object { "$($_.Stream):$($_.Length)" })
+            Write-Host "NTFS Streams on installed v2.exe: $($streams -join ', ')"
+            try {
+              $mp = Get-MpComputerStatus
+              Write-Host "Defender (read-only): AntivirusEnabled=$($mp.AntivirusEnabled) RealTimeProtectionEnabled=$($mp.RealTimeProtectionEnabled)"
+            } catch {
+              Write-Host "Defender status query unavailable: $($_.Exception.Message)"
+            }
+
+            Write-Host "`n--- STEP 4: Version, setup --refresh (real Claude + Codex), User PATH ---"
+            $step4Script = @"
+          `$ErrorActionPreference = 'Stop'
+          & "`$HOME\.local\bin\v2.exe" --version
+          & "`$HOME\.local\bin\v2.exe" setup --refresh
+          `$onPath = ([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -contains "`$HOME\.local\bin"
+          Write-Host "ON_USER_PATH=`$onPath"
+          "@
+            $s4File = Join-Path $root 'step4.ps1'
+            [IO.File]::WriteAllText($s4File, $step4Script, [Text.UTF8Encoding]::new($false))
+            $r4 = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$s4File`"" $workDir $profileDir @{
+              PATH      = $basePath
+              V2_SERVER = $baseUrl
+              V2_SITE   = $baseUrl
+            }
+            $setupVerPath = "$profileDir\AppData\Roaming\v2\setup-version"
+            $setupVerContent = if (Test-Path $setupVerPath) { (Get-Content -Raw $setupVerPath).Trim() } else { '' }
+            $userPathAfter4 = (Get-RawUserPath).Value
+            Assert-Check 'Step 4: version exact, setup --refresh adds User PATH, writes setup-version' `
+              ($r4.ExitCode -eq 0 -and $r4.Combined -match 'v2 version v0\.12\.9-windows-beta\.c0c52e2' -and $r4.Combined -match 'Added .* to your PATH for new terminals' -and $r4.Combined -match 'ON_USER_PATH=True' -and (Test-Path $setupVerPath) -and ($userPathAfter4 -split ';') -contains 'C:\V2BetaKeepPath') `
+              "exit=$($r4.ExitCode) setupVersion=$setupVerContent out=$($r4.Combined -replace '\r?\n',' | ')"
+
+            # Verify real Claude Code plugin list & Codex plugin state (no manual setup, no unwanted fallback)
+            $rClaudeList = Invoke-Isolated 'cmd.exe' '/d /c "claude.cmd plugin list"' $workDir $profileDir @{ PATH = $basePath }
+            $claudeFallback = Test-Path "$profileDir\.claude\skills\v2\SKILL.md"
+            $claudePluginCache = @(Get-ChildItem -Recurse -File "$profileDir\.claude\plugins\cache" -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'SKILL.md' }).Count
+            Assert-Check 'Real Claude Code: v2 plugin installed+enabled, cached skill present, no fallback duplicate' `
+              ($rClaudeList.ExitCode -eq 0 -and $rClaudeList.Combined -match 'v2@agentnative' -and $rClaudeList.Combined -match 'enabled' -and $claudePluginCache -ge 1 -and -not $claudeFallback) `
+              "exit=$($rClaudeList.ExitCode) cacheSkills=$claudePluginCache fallback=$claudeFallback out=$($rClaudeList.Combined -replace '\r?\n',' | ')"
+
+            $codexCfg = if (Test-Path "$profileDir\.codex\config.toml") { Get-Content -Raw "$profileDir\.codex\config.toml" } else { '' }
+            $codexPluginCache = @(Get-ChildItem -Recurse -File "$profileDir\.codex\plugins" -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'SKILL.md' }).Count
+            $codexFallback = Test-Path "$profileDir\.codex\skills\v2\SKILL.md"
+            Assert-Check 'Real Codex: v2 plugin enabled in config.toml, cached skill present, no fallback duplicate' `
+              ($codexCfg -match 'v2@agentnative' -and $codexCfg -match 'enabled\s*=\s*true' -and $codexPluginCache -ge 1 -and -not $codexFallback) `
+              "cacheSkills=$codexPluginCache fallback=$codexFallback"
+
+            Write-Host "`n--- STEP 5: Real v2 login + real Edge browser approval + login.json ACL ---"
+            $rLogin1 = Run-RealBrowserLogin $installedExe $workDir $profileDir $baseUrl $stubDir $openedLog $basePath
+            $loginJsonPath = "$profileDir\AppData\Roaming\v2\login.json"
+            Assert-Check 'Step 5: v2 login opens browser URL, real Edge approves code, Signed in as Beta Tester' `
+              ($rLogin1.ExitCode -eq 0 -and $rLogin1.BrowserExit -eq 0 -and $rLogin1.OpenedUrl -match '^http://127\.0\.0\.1:\d+/cli/BETA-4242$' -and $rLogin1.RestOut -match 'Signed in as Beta Tester \(beta@example\.test\)' -and (Test-Path $loginJsonPath)) `
+              "exit=$($rLogin1.ExitCode) browserExit=$($rLogin1.BrowserExit) browser=$($rLogin1.BrowserOut) opened=$($rLogin1.OpenedUrl)"
+
+            # Inspect login.json ACL (NEVER read or print file content/token!)
+            $acl = Get-Acl -Path $loginJsonPath
+            $icaclsOut = (& icacls $loginJsonPath 2>&1 | Out-String).Trim()
+            Write-Host "login.json ACL: Owner=$($acl.Owner) AreAccessRulesProtected=$($acl.AreAccessRulesProtected)"
+            foreach ($ace in $acl.Access) {
+              Write-Host "  ACE: Identity=$($ace.IdentityReference) Rights=$($ace.FileSystemRights) Type=$($ace.AccessControlType) Inherited=$($ace.IsInherited)"
+            }
+            Write-Host "icacls login.json:`n$icaclsOut"
+
+            Write-Host "`n--- STEP 6: Fresh terminal PATH & token reuse + push/pull real synthetic MP4 ---"
+            $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
+            $r6 = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 --version; v2 login"' $workDir $profileDir @{
+              PATH      = $freshPath
+              V2_SERVER = $baseUrl
+              V2_SITE   = $baseUrl
+            }
+            Assert-Check 'Step 6: fresh terminal resolves bare v2 --version and Already signed in as Beta Tester' `
+              ($r6.ExitCode -eq 0 -and $r6.Combined -match 'v2 version v0\.12\.9-windows-beta\.c0c52e2' -and $r6.Combined -match 'Already signed in as Beta Tester \(beta@example\.test\)') `
+              ($r6.Combined -replace '\r?\n',' | ')
+
+            # Push / pull real synthetic MP4 video and verify exact byte-for-byte SHA256!
+            $projA = Join-Path $root 'Video Proj With Space'
+            $projB = Join-Path $root 'Pulled Proj With Space'
+            New-Item -ItemType Directory -Force -Path $projA | Out-Null
+            $rInit = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 init"' $projA $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            $mp4Orig = Join-Path $projA 'assets\imported\sample clip.mp4'
+            New-Item -ItemType Directory -Force -Path (Split-Path $mp4Orig) | Out-Null
+            & ffmpeg -nostdin -y -f lavfi -i testsrc=duration=1:size=320x180:rate=24 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest $mp4Orig 2>$null
+            if ($LASTEXITCODE -ne 0) { throw "ffmpeg synthetic mp4 failed" }
+            $origMp4Sha = (Get-FileHash -Algorithm SHA256 -Path $mp4Orig).Hash.ToLowerInvariant()
+            $origMp4Len = (Get-Item $mp4Orig).Length
+
+            $rSavePush = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "git config user.name \"Beta Tester\"; git config user.email \"beta@example.test\"; v2 save -m \"first cut\" --prompt \"make test clip\" --change \"added synthetic clip\"; v2 push"' $projA $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            $rClone = Invoke-Isolated 'powershell.exe' "-NoProfile -Command `"v2 clone '$baseUrl/beta/demo' '$projB'`"" $root $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            $mp4Pulled = Join-Path $projB 'assets\imported\sample clip.mp4'
+            $pulledSha = if (Test-Path $mp4Pulled) { (Get-FileHash -Algorithm SHA256 -Path $mp4Pulled).Hash.ToLowerInvariant() } else { '' }
+            Assert-Check 'Push + Pull (clone) synthetic MP4 matches exact original bytes SHA256' `
+              ($rInit.ExitCode -eq 0 -and $rSavePush.ExitCode -eq 0 -and $rClone.ExitCode -eq 0 -and $pulledSha -eq $origMp4Sha) `
+              "bytes=$origMp4Len origSha=$origMp4Sha pulledSha=$pulledSha pushExit=$($rSavePush.ExitCode) cloneExit=$($rClone.ExitCode)"
+            if ($pulledSha -ne $origMp4Sha) {
+              Write-Host "Save/Push out: $($rSavePush.Combined)"
+              Write-Host "Clone out: $($rClone.Combined)"
+            }
+
+            Write-Host "`n--- LOGOUT, SERVER REVOCATION, INVALID TOKEN REJECTION, RE-LOGIN ---"
+            # Back up login.json locally without ever printing its content, so we can prove revoked token rejection!
+            $revokedCopy = Join-Path $root 'revoked-login-backup.json'
+            Copy-Item -Path $loginJsonPath -Destination $revokedCopy -Force
+
+            $rLogout = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 logout"' $workDir $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            Assert-Check 'v2 logout removes login.json and revokes token on backend' `
+              ($rLogout.ExitCode -eq 0 -and -not (Test-Path $loginJsonPath)) `
+              "exit=$($rLogout.ExitCode) out=$($rLogout.Combined)"
+
+            # Test revoked token rejection
+            Copy-Item -Path $revokedCopy -Destination $loginJsonPath -Force
+            Remove-Item -Force $revokedCopy
+            $rRevoked = Invoke-Isolated 'powershell.exe' "-NoProfile -Command `"v2 clone '$baseUrl/beta/demo' '$root\revoked-clone'`"" $root $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            Assert-Check 'Revoked token rejected by backend on v2 clone' `
+              ($rRevoked.ExitCode -ne 0 -and $rRevoked.Combined -match 'not signed in') `
+              "exit=$($rRevoked.ExitCode) out=$($rRevoked.Combined -replace '\r?\n',' | ')"
+
+            # Test bogus invalid token rejection (synthetic non-real placeholder)
+            $bogusJson = "{`"server`":`"$baseUrl`",`"site`":`"$baseUrl`",`"token`":`"v2t_invalid_placeholder_token_0000`"}"
+            [IO.File]::WriteAllText($loginJsonPath, $bogusJson, [Text.UTF8Encoding]::new($false))
+            $rInvalid = Invoke-Isolated 'powershell.exe' "-NoProfile -Command `"v2 clone '$baseUrl/beta/demo' '$root\invalid-clone'`"" $root $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            Assert-Check 'Invalid token rejected by backend on v2 clone' `
+              ($rInvalid.ExitCode -ne 0 -and $rInvalid.Combined -match 'not signed in') `
+              "exit=$($rInvalid.ExitCode) out=$($rInvalid.Combined -replace '\r?\n',' | ')"
+            Remove-Item -Force $loginJsonPath -ErrorAction SilentlyContinue
+
+            # Re-login via fresh real browser approval (BETA-4243)
+            $rLogin2 = Run-RealBrowserLogin $installedExe $workDir $profileDir $baseUrl $stubDir $openedLog $basePath
+            $rReCheck = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 login"' $workDir $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            Assert-Check 'Re-login succeeds with new real browser approval and fresh terminal reuse' `
+              ($rLogin2.ExitCode -eq 0 -and $rLogin2.BrowserExit -eq 0 -and $rLogin2.OpenedUrl -match 'BETA-4243' -and $rLogin2.RestOut -match 'Signed in as Beta Tester' -and $rReCheck.ExitCode -eq 0 -and $rReCheck.Combined -match 'Already signed in as Beta Tester') `
+              "exit=$($rLogin2.ExitCode) browser=$($rLogin2.BrowserOut) recheck=$($rReCheck.Combined)"
+
+            $stats = (Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/_debug/stats").Content.Trim()
+            Write-Host "Loopback backend stats (counts only): $stats"
+
+            "TESTER_PROFILE=$profileDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+            "TESTER_FRESH_PATH=$freshPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          } finally {
+            if ($srvProc -and -not $srvProc.HasExited) {
+              Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+              Write-Host "Stopped loopback backend PID=$($srvProc.Id)"
+            }
+            Set-RawUserPath $origUserPath
+            Write-Host "Restored original HKCU Environment\Path"
+          }
+
+          Write-Host "`n================================================================"
+          Write-Host "PHASE 3 BETA PROOF SUMMARY: passed=$passN failed=$($fails.Count)"
+          Write-Host "================================================================"
+          foreach ($f in $fails) { Write-Host "FAILURE: $f" }
+          "PHASE3_FAILED=$($fails.Count -gt 0)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          exit 0
+
+      - name: Phase 4 - Real Codex provider session pilot with local free small offline model (llama.cpp + Qwen2.5-0.5B)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $llmDir = Join-Path $env:WORK_DIR 'offline-llm'
+          New-Item -ItemType Directory -Force -Path $llmDir | Out-Null
+          $llamaProc = $null
+
+          try {
+            Write-Host "Downloading public llama.cpp Windows CPU binary (b13837) and Qwen2.5-0.5B-Instruct GGUF..."
+            $llamaZip = Join-Path $llmDir 'llama-cpu.zip'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ggml-org/llama.cpp/releases/download/b13837/llama-b13837-bin-win-cpu-x64.zip' -OutFile $llamaZip
+            Expand-Archive -Path $llamaZip -DestinationPath (Join-Path $llmDir 'bin') -Force
+            Remove-Item -Force $llamaZip
+            $llamaExe = (Get-ChildItem -Recurse (Join-Path $llmDir 'bin') -Filter 'llama-server.exe' | Select-Object -First 1).FullName
+            Write-Host "llama-server.exe: $llamaExe"
+
+            $gguf = Join-Path $llmDir 'qwen2.5-0.5b-instruct-q4_k_m.gguf'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' -OutFile $gguf
+            Write-Host "GGUF downloaded: $((Get-Item $gguf).Length) bytes"
+
+            $llamaPsi = New-Object System.Diagnostics.ProcessStartInfo
+            $llamaPsi.FileName = $llamaExe
+            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-0.5b --jinja -c 4096"
+            $llamaPsi.UseShellExecute = $false
+            $llamaPsi.CreateNoWindow = $true
+            $llamaProc = [System.Diagnostics.Process]::Start($llamaPsi)
+            Write-Host "Started llama-server PID=$($llamaProc.Id)"
+
+            $ready = $false
+            $deadline = (Get-Date).AddSeconds(45)
+            while ((Get-Date) -lt $deadline) {
+              try {
+                $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:18080/health' -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $ready = $true; break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Host "llama-server /health ready=$ready"
+            if (-not $ready) { throw "llama-server did not become healthy" }
+
+            # Verify local model responds on /v1/models and check /v1/responses vs /v1/chat/completions
+            $models = (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:18080/v1/models' -TimeoutSec 5).Content
+            Write-Host "llama-server /v1/models: $models"
+
+            $codexProj = Join-Path $env:WORK_DIR 'codex-offline-proj'
+            New-Item -ItemType Directory -Force -Path $codexProj | Out-Null
+
+            # Append local provider to the ALREADY setup-configured CODEX_HOME\config.toml (preserving v2@agentnative plugin!)
+            $cfgPath = Join-Path $env:TESTER_PROFILE '.codex\config.toml'
+            $origCfg = if (Test-Path $cfgPath) { Get-Content -Raw $cfgPath } else { '' }
+            Write-Host "CODEX_HOME config.toml before local provider:`n$origCfg"
+
+            $localBlock = @"
+
+          model = "qwen2.5-0.5b"
+          model_provider = "local_llama"
+
+          [model_providers.local_llama]
+          name = "Local Llama Offline"
+          base_url = "http://127.0.0.1:18080/v1"
+          wire_api = "responses"
+          "@
+            [IO.File]::WriteAllText($cfgPath, $origCfg + $localBlock, [Text.UTF8Encoding]::new($false))
+
+            # Initialize a v2 project in $codexProj using installed v2.exe
+            $psiInit = New-Object System.Diagnostics.ProcessStartInfo
+            $psiInit.FileName = 'powershell.exe'
+            $psiInit.Arguments = '-NoProfile -Command "v2 init"'
+            $psiInit.WorkingDirectory = $codexProj
+            $psiInit.UseShellExecute = $false
+            $psiInit.RedirectStandardOutput = $true
+            $psiInit.RedirectStandardError = $true
+            $psiInit.EnvironmentVariables['PATH'] = $env:TESTER_FRESH_PATH
+            $psiInit.EnvironmentVariables['USERPROFILE'] = $env:TESTER_PROFILE
+            $psiInit.EnvironmentVariables['HOME'] = $env:TESTER_PROFILE
+            $psiInit.EnvironmentVariables['APPDATA'] = "$env:TESTER_PROFILE\AppData\Roaming"
+            $psiInit.EnvironmentVariables['CODEX_HOME'] = "$env:TESTER_PROFILE\.codex"
+            $psiInit.EnvironmentVariables['V2_SERVER'] = 'http://127.0.0.1:1'
+            $pi = [System.Diagnostics.Process]::Start($psiInit)
+            $pi.WaitForExit()
+
+            Write-Host "Running real Codex CLI exec against local offline Qwen2.5-0.5B (120s timeout)..."
+            $psiC = New-Object System.Diagnostics.ProcessStartInfo
+            $psiC.FileName = 'cmd.exe'
+            $psiC.Arguments = '/d /c "codex.cmd exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \"Run v2 --version and tell me the version.\""'
+            $psiC.WorkingDirectory = $codexProj
+            $psiC.UseShellExecute = $false
+            $psiC.RedirectStandardOutput = $true
+            $psiC.RedirectStandardError = $true
+            $psiC.CreateNoWindow = $true
+            $psiC.EnvironmentVariables.Remove('GITHUB_TOKEN')
+            $psiC.EnvironmentVariables.Remove('GH_TOKEN')
+            $psiC.EnvironmentVariables['PATH'] = $env:TESTER_FRESH_PATH
+            $psiC.EnvironmentVariables['USERPROFILE'] = $env:TESTER_PROFILE
+            $psiC.EnvironmentVariables['HOME'] = $env:TESTER_PROFILE
+            $psiC.EnvironmentVariables['HOMEDRIVE'] = $env:TESTER_PROFILE.Substring(0, 2)
+            $psiC.EnvironmentVariables['HOMEPATH'] = $env:TESTER_PROFILE.Substring(2)
+            $psiC.EnvironmentVariables['APPDATA'] = "$env:TESTER_PROFILE\AppData\Roaming"
+            $psiC.EnvironmentVariables['LOCALAPPDATA'] = "$env:TESTER_PROFILE\AppData\Local"
+            $psiC.EnvironmentVariables['CODEX_HOME'] = "$env:TESTER_PROFILE\.codex"
+            $psiC.EnvironmentVariables['OPENAI_API_KEY'] = 'local-offline-no-key'
+            $psiC.EnvironmentVariables['V2_SERVER'] = 'http://127.0.0.1:1'
+
+            $pc = New-Object System.Diagnostics.Process
+            $pc.StartInfo = $psiC
+            $null = $pc.Start()
+            $oTask = $pc.StandardOutput.ReadToEndAsync()
+            $eTask = $pc.StandardError.ReadToEndAsync()
+            $finished = $pc.WaitForExit(120000)
+            if (-not $finished) {
+              Write-Host "Codex offline session timed out at 120s; stopping tree"
+              & taskkill /T /F /PID $pc.Id 2>$null | Out-Null
+            }
+            $cOut = $oTask.GetAwaiter().GetResult()
+            $cErr = $eTask.GetAwaiter().GetResult()
+            Write-Host "CODEX OFFLINE RESULT: finished=$finished exit=$(if ($finished) { $pc.ExitCode } else { 'TIMEOUT' })"
+            Write-Host "--- codex stdout (first 4000 chars) ---`n$($cOut.Substring(0, [Math]::Min(4000, $cOut.Length)))"
+            Write-Host "--- codex stderr (first 2000 chars) ---`n$($cErr.Substring(0, [Math]::Min(2000, $cErr.Length)))"
+          } catch {
+            Write-Host "Codex offline pilot error (non-blocking): $($_.Exception.Message)"
+          } finally {
+            if ($llamaProc -and -not $llamaProc.HasExited) {
+              Stop-Process -Id $llamaProc.Id -Force -ErrorAction SilentlyContinue
+              Write-Host "Stopped llama-server PID=$($llamaProc.Id)"
+            }
+          }
+
+          if ($env:PHASE3_FAILED -eq 'True') {
+            throw "Phase 3 beta verification had failures"
+          }
