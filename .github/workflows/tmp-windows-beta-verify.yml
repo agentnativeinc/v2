@@ -123,6 +123,7 @@ jobs:
           	"strconv"
           	"strings"
           	"sync"
+          	"time"
           )
 
           type serverState struct {
@@ -389,6 +390,7 @@ jobs:
           			return
           		}
           		vers := []map[string]any{}
+          		pushedNums := []int{}
           		for _, raw := range args["versions"].([]any) {
           			v := raw.(map[string]any)
           			if b, _ := v["bundle"].(string); b != "" {
@@ -408,11 +410,33 @@ jobs:
           					}
           				}
           			}
-          			vers = append(vers, v)
+          			if n, ok := v["n"].(float64); ok {
+          				pushedNums = append(pushedNums, int(n))
+          			}
+          			cloned := map[string]any{}
+          			for k, val := range v {
+          				cloned[k] = val
+          			}
+          			if sat, ok := cloned["savedAt"].(string); ok {
+          				if at, err := time.Parse(time.RFC3339, sat); err == nil {
+          					cloned["savedAt"] = float64(at.UnixMilli())
+          				}
+          			}
+          			if render, ok := cloned["render"].(string); ok {
+          				delete(cloned, "render")
+          				if files, ok := cloned["files"].([]any); ok {
+          					for _, rf := range files {
+          						if fm := rf.(map[string]any); fm["path"] == render {
+          							cloned["render"] = map[string]any{"path": render, "sha256": fm["sha256"]}
+          						}
+          					}
+          				}
+          			}
+          			vers = append(vers, cloned)
           		}
           		s.versions = vers
           		s.pushes++
-          		okReply(w, map[string]any{"videoId": "vid1", "url": "/beta/demo", "pushed": len(vers)})
+          		okReply(w, map[string]any{"videoId": "vid1", "url": "/beta/demo", "pushed": pushedNums})
           	case "cli:head":
           		if _, ok := s.checkAuth(args); !ok {
           			errReply(w, "not signed in; run `v2 login` first")
@@ -1116,7 +1140,7 @@ jobs:
             $llamaLog = Join-Path $llmDir 'llama-server.log'
             $llamaPsi = New-Object System.Diagnostics.ProcessStartInfo
             $llamaPsi.FileName = $llamaExe
-            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-1.5b --jinja -c 8192 -n 256 --temp 0 --repeat-penalty 1.1 -t 4 --log-file `"$llamaLog`""
+            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-1.5b --jinja -c 12288 -np 1 -n 256 --temp 0 --repeat-penalty 1.1 -t 4 --log-file `"$llamaLog`""
             $llamaPsi.UseShellExecute = $false
             $llamaPsi.CreateNoWindow = $true
             $llamaProc = [System.Diagnostics.Process]::Start($llamaPsi)
