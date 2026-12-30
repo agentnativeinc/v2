@@ -977,8 +977,9 @@ jobs:
             Write-Host "icacls host real %APPDATA% (read-only baseline comparison):`n$realAppDataAcl"
 
             Write-Host "`n--- STEP 6: Fresh terminal PATH & token reuse + push/pull real synthetic MP4 ---"
-            # Include FFMPEG_BIN (our non-admin substitute for `winget install Gyan.FFmpeg` in Machine PATH) alongside real persisted Machine+User PATH.
-            $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:FFMPEG_BIN, $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
+            # Include runner's ffmpeg bin dir (added via GITHUB_PATH, not HKLM) alongside real persisted Machine+User PATH.
+            $ffmpegDir = Split-Path (Get-Command ffmpeg).Source
+            $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $ffmpegDir, $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
             $r6 = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 --version; v2 login"' $workDir $profileDir @{
               PATH      = $freshPath
               V2_SERVER = $baseUrl
@@ -1180,7 +1181,7 @@ jobs:
             $codexRunnerPs1 = Join-Path $llmDir 'run-codex.ps1'
             [IO.File]::WriteAllText($codexRunnerPs1, @"
           `$ErrorActionPreference = 'Continue'
-          & codex.cmd exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run the command v2 --version and tell me the exact output.'
+          & codex.cmd exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run the shell command "v2 --version" in this directory and reply with the exact stdout.'
           exit `$LASTEXITCODE
           "@, [Text.UTF8Encoding]::new($false))
 
