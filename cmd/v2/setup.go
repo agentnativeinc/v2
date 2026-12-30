@@ -1346,6 +1346,9 @@ func runSetup(refresh bool) error {
 	}
 	_ = markSetUp(version, names) // a setup that failed has said why, and v2 setup tries again
 
+	if pathErr := putOnPath(home, os.Stdout); pathErr != nil {
+		err = errors.Join(err, fmt.Errorf("couldn't add v2 to your PATH: %w", pathErr))
+	}
 	return err
 }
 

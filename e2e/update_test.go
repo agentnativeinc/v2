@@ -160,6 +160,18 @@ func TestUpdateRefusesABadReleaseAndKeepsTheOldBinary(t *testing.T) {
 		{"binary of another version", "didn't run as v0.9.2", func(site *fakeSite) {
 			publish(t, site, "v0.9.2", newer, releaseKey)
 		}},
+		{"no file for this computer", "v2 v0.9.1 has no " + thisPlatform() + " for this computer yet; nothing changed", func(site *fakeSite) {
+			publish(t, site, "v0.9.1", newer, releaseKey)
+			var sums []byte
+			for line := range strings.Lines(string(site.release["v0.9.1/checksums.txt"])) {
+				if !strings.HasSuffix(line, "  "+thisPlatform()+"\n") {
+					sums = append(sums, line...)
+				}
+			}
+			delete(site.release, "v0.9.1/"+thisPlatform())
+			site.release["v0.9.1/checksums.txt"] = sums
+			site.release["v0.9.1/checksums.txt.sig"] = ed25519.Sign(releaseKey, sums)
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			site, env, installedBin, _ := installed(t)

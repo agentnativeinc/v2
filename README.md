@@ -16,21 +16,52 @@ curl -fsSL https://v2.video/install.sh | sh
 
 The installer also sets v2 up in every coding agent it finds (Claude Code, Codex, Cursor, OpenCode, Antigravity), so there is nothing to run after it.
 
-Windows x64 (native, no WSL): v2.video has no Windows installer yet, so build v2 from source as below. The build sets up your coding agents the same way.
+### Windows x64
+
+v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget install Git.Git Gyan.FFmpeg`, then open a new terminal.
+
+In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
+
+```powershell
+$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match '<html') { 'No Windows installer yet: build from source below.' } else { Invoke-Expression $s }
+```
+
+Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it says so and installs nothing: build from source below.
+
+Where PowerShell can't run it, in cmd.exe:
+
+```bat
+cd /d "%TEMP%"
+curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip
+curl.exe -fLO https://v2.video/releases/latest/checksums.txt
+certutil -hashfile v2-windows-amd64.zip SHA256
+findstr /e /c:"  v2-windows-amd64.zip" checksums.txt
+```
+
+A 404 from curl means there's no Windows download yet. Otherwise the hash certutil prints must be the one `findstr` shows; if it is:
+
+```bat
+if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"
+tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin"
+"%USERPROFILE%\.local\bin\v2.exe" setup --refresh
+```
+
+`setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal to call it as `v2`.
 
 ### Windows: build from source
 
-In PowerShell:
+This also needs Go and Node: `winget install GoLang.Go OpenJS.NodeJS.LTS`, then a new terminal. In PowerShell or Git Bash:
 
-```powershell
-winget install Git.Git Gyan.FFmpeg GoLang.Go OpenJS.NodeJS.LTS
-# open a new terminal so the tools are on PATH, then:
-git clone --branch feat/windows-provider-setup https://github.com/agentnativeinc/v2; cd v2
-cd web; npm ci; npm run build; cd ..
-go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
-[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\.local\bin", "User")
-& "$HOME\.local\bin\v2.exe" setup --refresh   # sets up your coding agents, as the installer does
+```sh
+git clone https://github.com/agentnativeinc/v2 v2-src
+cd v2-src/web
+npm ci
+npm run build
+cd ..
+go build -o "$HOME/.local/bin/v2.exe" ./cmd/v2
 ```
+
+Then, in PowerShell, `& "$HOME/.local/bin/v2.exe" setup --refresh`, or in Git Bash, `"$HOME/.local/bin/v2.exe" setup --refresh`. It adds v2 to your PATH and sets up your coding agents, as the installer does.
 
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 

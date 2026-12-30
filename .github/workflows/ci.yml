@@ -225,7 +225,8 @@ jobs:
             "TestWindowsSaveRefusesWhenTheDiskHasNoRoom",
             "TestWindowsRestoreRefusesWhenTheDiskHasNoRoom",
             "TestWindowsSaveAndRestoreCloneOnReFS",
-            "TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt"
+            "TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt",
+            "TestWindowsSetupPutsV2OnTheUserPath"
           )
           foreach ($name in $required) {
             if ($out -notmatch "(?m)^--- PASS: $name \(") {

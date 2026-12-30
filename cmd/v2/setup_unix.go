@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -19,3 +20,6 @@ func killTreeOnCancel(cmd *exec.Cmd) {
 		return err
 	}
 }
+
+// putOnPath does nothing here: the installer adds ~/.local/bin to the shell's profile.
+func putOnPath(string, io.Writer) error { return nil }

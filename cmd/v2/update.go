@@ -184,6 +184,9 @@ func fetchVerified(v string) ([]byte, error) {
 	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, sums, sig) {
 		return nil, fmt.Errorf("the %s release isn't signed by v2.video; nothing changed", v)
 	}
+	if !bytes.Contains(sums, []byte("  "+platform.ReleaseFile+"\n")) {
+		return nil, fmt.Errorf("v2 %s has no %s for this computer yet; nothing changed", v, platform.ReleaseFile)
+	}
 	got, err := fetch(site + platform.ReleaseFile)
 	if err != nil {
 		return nil, err
