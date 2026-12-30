@@ -138,7 +138,7 @@ jobs:
 
           "STAGING_DIR=$staging" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
-      - name: Start Windows Docker service and pull matching Windows Server Core LTSC 2025
+      - name: Configure Docker on D drive and pull full Windows Server LTSC 2025
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -146,23 +146,25 @@ jobs:
           Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
 
           Get-Service *docker* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
-          $svc = Get-Service docker -ErrorAction Stop
-          if ($svc.Status -ne 'Running') {
-            Start-Service docker
-            Start-Sleep -Seconds 5
-          }
-          docker info --format 'OSType={{.OSType}} Isolation={{.Isolation}} ServerVersion={{.ServerVersion}}'
-          if ($LASTEXITCODE -ne 0) { throw "docker info failed after Start-Service docker" }
-
-          $coreImg = 'mcr.microsoft.com/windows/servercore:ltsc2025'
-          docker pull $coreImg
-          if ($LASTEXITCODE -ne 0) { throw "docker pull $coreImg failed" }
-          $smoke = (docker run --rm --isolation=process $coreImg cmd /c echo DOCKER_SERVERCORE_OK 2>&1 | Out-String).Trim()
-          Write-Host "Server Core smoke: $smoke"
-          if ($LASTEXITCODE -ne 0 -or $smoke -notmatch 'DOCKER_SERVERCORE_OK') { throw "Server Core smoke failed" }
+          Stop-Service docker -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          New-Item -ItemType Directory -Force -Path 'C:\ProgramData\docker\config', 'D:\docker-data' | Out-Null
+          [IO.File]::WriteAllText('C:\ProgramData\docker\config\daemon.json', '{"data-root":"D:\\docker-data"}', [Text.UTF8Encoding]::new($false))
+          Start-Service docker
+          Start-Sleep -Seconds 5
+          docker info --format 'OSType={{.OSType}} Isolation={{.Isolation}} RootDir={{.DockerRootDir}} ServerVersion={{.ServerVersion}}'
+          if ($LASTEXITCODE -ne 0) { throw "docker info failed after configuring D:\docker-data" }
           Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
 
-          "CORE_IMAGE=$coreImg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          $fullImg = 'mcr.microsoft.com/windows/server:ltsc2025-amd64'
+          docker pull $fullImg
+          if ($LASTEXITCODE -ne 0) { throw "docker pull $fullImg failed" }
+          $smoke = (docker run --rm --isolation=process $fullImg cmd /c echo DOCKER_WINSERVER_FULL_OK 2>&1 | Out-String).Trim()
+          Write-Host "Full Windows Server smoke: $smoke"
+          if ($LASTEXITCODE -ne 0 -or $smoke -notmatch 'DOCKER_WINSERVER_FULL_OK') { throw "Full Windows Server smoke failed" }
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          "FULL_IMAGE=$fullImg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - id: prep
         name: Write pristine container scenario script into staging
@@ -530,10 +532,15 @@ jobs:
             '    Assert-True "B-6 reinstall enabled Claude plugin with no fallback" ($stB6.ClaudeList.Stdout -match "(?s)v2@agentnativeinc.*?Status:[^\r\n]*enabled" -and (-not $stB6.ClaudeFallback) -and ($null -ne $stB6.ClaudeCache))',
             '    Assert-True "B-6 reinstall enabled Codex plugin with no fallback" ($stB6.CodexList.Stdout -match ''"pluginId":\s*"v2@agentnativeinc"'' -and $stB6.CodexList.Stdout -match ''"enabled":\s*true'' -and (-not $stB6.CodexFallback) -and ($null -ne $stB6.CodexCache))',
             '  } else {',
+            '    Write-Host "FULL_SERVER_DLL_CHECK AVICAP32.dll_in_System32=$(Test-Path ''C:\Windows\System32\AVICAP32.dll'')"',
             '    $ffProbeC = Install-Prerequisites',
-            '    Assert-True "C full Windows container runs ffmpeg and ffprobe cleanly" ($ffProbeC.FfmpegOk -and $ffProbeC.FfprobeOk) "ffmpeg=$($ffProbeC.FfmpegExit),ffprobe=$($ffProbeC.FfprobeExit)"',
-            '    $rInstC = Run-SyntheticInstaller $siteUrl "C-full-windows-container"',
-            '    Assert-True "C synthetic install exited 0 with no git/ffmpeg warnings" ($rInstC.ExitCode -eq 0 -and $rInstC.Stdout -match "SYNTHETIC_INSTALLED=v2 version v0\.12\.99")',
+            '    Assert-True "C full Windows Server container runs ffmpeg and ffprobe cleanly" ($ffProbeC.FfmpegOk -and $ffProbeC.FfprobeOk) "ffmpeg=$($ffProbeC.FfmpegExit),ffprobe=$($ffProbeC.FfprobeExit)"',
+            '    $genClip = Join-Path $HOME "container-generated.mp4"',
+            '    $rGen = Invoke-FreshPS ''ffmpeg -nostdin -y -loglevel error -f lavfi -i testsrc=duration=1:size=160x90:rate=15 -c:v libx264 -pix_fmt yuv420p "$env:GEN_CLIP"; $ec = $LASTEXITCODE; if ($ec -eq 0) { ffprobe -v error -show_entries format=duration -of default=nw=1 "$env:GEN_CLIP"; $ec = $LASTEXITCODE }; exit $ec'' $HOME 60 @{ GEN_CLIP = $genClip }',
+            '    Log-Res "C in-container ffmpeg encode + ffprobe" $rGen',
+            '    Assert-True "C in-container ffmpeg encode and ffprobe succeed" ($rGen.ExitCode -eq 0 -and (Test-Path $genClip) -and $rGen.Stdout -match "duration=")',
+            '    $rInstC = Run-SyntheticInstaller $siteUrl "C-full-windows-server"',
+            '    Assert-True "C synthetic install exited 0 with no git/ffmpeg warnings" ($rInstC.ExitCode -eq 0 -and $rInstC.Stdout -match "SYNTHETIC_INSTALLED=v2 version v0\.12\.99" -and $rInstC.Stderr -notmatch "v2 needs git" -and $rInstC.Stderr -notmatch "v2 needs ffmpeg")',
             '    Run-VideoCheck "C" $ffProbeC.FfmpegOk',
             '  }',
             '} finally {',
@@ -555,7 +562,7 @@ jobs:
           if ($errs.Count -gt 0) { throw "Generated script parse error: $($errs[0].Message)" }
           Write-Host "Generated $scriptPath ($($lines.Count) lines, AST parsed with 0 errors)."
 
-      - name: Run Scenario A (agents BEFORE first launch, then v2) in pristine Windows Server Core container
+      - name: Run Scenario C - full mcr.microsoft.com/windows/server:ltsc2025-amd64 multimedia container
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -563,42 +570,5 @@ jobs:
           Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
           $repoRoot = (Get-Location).Path
           $staging = $env:STAGING_DIR
-          docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:CORE_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-container-scenario.ps1 -Scenario core-A-agents-before-v2
-          if ($LASTEXITCODE -ne 0) { throw "Scenario A failed with exit $LASTEXITCODE" }
-
-      - name: Run Scenario B (v2 before agents) in pristine Windows Server Core container
-        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
-          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
-          $repoRoot = (Get-Location).Path
-          $staging = $env:STAGING_DIR
-          docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:CORE_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-container-scenario.ps1 -Scenario core-B-v2-before-agents
-          if ($LASTEXITCODE -ne 0) { throw "Scenario B failed with exit $LASTEXITCODE" }
-
-      - name: Optional Scenario C - full mcr.microsoft.com/windows:ltsc2025 multimedia container (if disk permits)
-        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Continue'
-          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
-          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
-          $freeGB = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
-          Write-Host "Free space on C: before full windows:ltsc2025 pull = ${freeGB} GB"
-          if ($freeGB -lt 15) {
-            Write-Host "SKIPPED Scenario C: insufficient free disk on C: (${freeGB} GB < 15 GB required)."
-            exit 0
-          }
-          $fullImg = 'mcr.microsoft.com/windows:ltsc2025'
-          Write-Host "Pulling $fullImg (bounded check)..."
-          docker pull $fullImg
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "SKIPPED Scenario C: docker pull $fullImg failed (exit $LASTEXITCODE)."
-            exit 0
-          }
-          $repoRoot = (Get-Location).Path
-          $staging = $env:STAGING_DIR
-          docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $fullImg powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-container-scenario.ps1 -Scenario full-C-media-roundtrip
+          docker run --rm --isolation=process -v "${staging}:C:\staging:ro" -v "${repoRoot}:C:\patched-repo:ro" $env:FULL_IMAGE powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\staging\run-container-scenario.ps1 -Scenario full-C-media-roundtrip
           if ($LASTEXITCODE -ne 0) { throw "Scenario C failed with exit $LASTEXITCODE" }
