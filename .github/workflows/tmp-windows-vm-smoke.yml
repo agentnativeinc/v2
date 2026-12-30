@@ -1,0 +1,297 @@
+name: tmp-windows-vm-smoke
+
+on:
+  push:
+    branches: [tmp/win-vm-smoke-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-vm-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: choco install ffmpeg -y --no-progress
+
+      - name: Environment versions
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          Write-Host "Arch: $env:PROCESSOR_ARCHITECTURE"
+          Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          Write-Host "Go: $(go version) ($(go env GOOS)/$(go env GOARCH))"
+          Write-Host "Node: $(node --version)"
+          Write-Host "Git: $(git --version)"
+          ffmpeg -version | Select-Object -First 2
+          & 'C:\Program Files\Git\bin\bash.exe' -lc 'bash --version | head -n 1; uname -a'
+
+      - name: Public README PowerShell source install and fresh PowerShell smoke
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) {
+            throw "Expected Windows PowerShell 5.1, got $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          }
+
+          cd web; npm ci; if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }; npm run build; if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }; cd ..
+          go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+          [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\.local\bin", "User")
+
+          $installedExe = Join-Path (Join-Path $HOME '.local') 'bin\v2.exe'
+          if (-not (Test-Path $installedExe)) { throw "Missing built binary at $installedExe" }
+          Write-Host "README source install binary SHA256: $((Get-FileHash -Algorithm SHA256 $installedExe).Hash)"
+
+          $iso = Join-Path ([IO.Path]::GetTempPath()) "v2-ps-smoke-$([guid]::NewGuid())"
+          $isoHome = Join-Path $iso 'home'
+          $isoAppData = Join-Path $iso 'appdata'
+          $isoLocalAppData = Join-Path $iso 'localappdata'
+          $isoGitCfg = Join-Path $iso 'empty.gitconfig'
+          $proj = Join-Path $iso 'Source Install Tests\Scene 01 Cut'
+          New-Item -ItemType Directory -Force -Path (Join-Path $isoHome '.cursor'), $isoAppData, $isoLocalAppData, $proj | Out-Null
+          [IO.File]::WriteAllText($isoGitCfg, "", [Text.UTF8Encoding]::new($false))
+
+          try {
+            $env:V2_TEST_PATH = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+            $env:V2_TEST_HOME = $isoHome
+            $env:V2_TEST_APPDATA = $isoAppData
+            $env:V2_TEST_LOCALAPPDATA = $isoLocalAppData
+            $env:V2_TEST_GITCFG = $isoGitCfg
+            $env:V2_TEST_PROJ = $proj
+            $env:V2_EXPECTED_EXE = $installedExe
+
+            $script = @'
+          $ErrorActionPreference = 'Stop'
+          $env:Path = $env:V2_TEST_PATH
+          $env:HOME = $env:V2_TEST_HOME
+          $env:USERPROFILE = $env:V2_TEST_HOME
+          $env:APPDATA = $env:V2_TEST_APPDATA
+          $env:LOCALAPPDATA = $env:V2_TEST_LOCALAPPDATA
+          $env:GIT_CONFIG_GLOBAL = $env:V2_TEST_GITCFG
+          $env:GIT_CONFIG_NOSYSTEM = '1'
+          $env:XDG_CONFIG_HOME = ''
+          $env:CLAUDE_CONFIG_DIR = ''
+          $env:CODEX_HOME = ''
+          $env:V2_SERVER = 'http://127.0.0.1:1'
+          $env:GIT_AUTHOR_NAME = 't'
+          $env:GIT_AUTHOR_EMAIL = 't@t'
+          $env:GIT_COMMITTER_NAME = 't'
+          $env:GIT_COMMITTER_EMAIL = 't@t'
+
+          $resolved = (Get-Command v2).Source
+          Write-Host "PowerShell resolved v2: $resolved"
+          if ($resolved -ne $env:V2_EXPECTED_EXE) { throw "Expected v2 at $($env:V2_EXPECTED_EXE), got $resolved" }
+
+          $ver = & v2 --version
+          if ($LASTEXITCODE -ne 0) { throw "v2 --version failed" }
+          Write-Host "PowerShell v2 --version: $ver"
+
+          $setupOut = & v2 setup
+          if ($LASTEXITCODE -ne 0) { throw "v2 setup failed: $setupOut" }
+          Write-Host "PowerShell v2 setup:`n$($setupOut -join "`n")"
+          $skill = Join-Path $env:USERPROFILE '.cursor\skills\v2\SKILL.md'
+          if (-not (Test-Path $skill)) { throw "v2 setup did not write $skill" }
+
+          Set-Location $env:V2_TEST_PROJ
+          & v2 init
+          if ($LASTEXITCODE -ne 0) { throw "v2 init failed" }
+
+          New-Item -ItemType Directory -Force -Path 'out', 'src\Scene Notes' | Out-Null
+          & ffmpeg -v error -y -f lavfi -i 'testsrc=size=320x240:rate=10:duration=1' -pix_fmt yuv420p 'out\final.mp4'
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg v1 failed" }
+          [IO.File]::WriteAllText((Join-Path $PWD 'src\Scene Notes\cut list.txt'), "v1 intro`nline two`n", [Text.UTF8Encoding]::new($false))
+
+          $v1Vid = (Get-FileHash -Algorithm SHA256 'out\final.mp4').Hash
+          $v1Txt = (Get-FileHash -Algorithm SHA256 'src\Scene Notes\cut list.txt').Hash
+          Write-Host "PS v1 before save  video=$v1Vid text=$v1Txt"
+
+          & v2 save -m 'first cut' --prompt 'build scene one' --change '0:00-0:01 intro'
+          if ($LASTEXITCODE -ne 0) { throw "v2 save v1 failed" }
+
+          & ffmpeg -v error -y -f lavfi -i 'testsrc2=size=320x240:rate=10:duration=1' -pix_fmt yuv420p 'out\final.mp4'
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg v2 failed" }
+          [IO.File]::WriteAllText((Join-Path $PWD 'src\Scene Notes\cut list.txt'), "v2 intro`nline two updated`n", [Text.UTF8Encoding]::new($false))
+
+          $v2Vid = (Get-FileHash -Algorithm SHA256 'out\final.mp4').Hash
+          $v2Txt = (Get-FileHash -Algorithm SHA256 'src\Scene Notes\cut list.txt').Hash
+          Write-Host "PS v2 before save  video=$v2Vid text=$v2Txt"
+          if ($v2Vid -eq $v1Vid) { throw "v2 video hash unexpectedly matched v1" }
+
+          & v2 save -m 'second cut' --prompt 'update scene one' --change '0:00-0:01 updated intro'
+          if ($LASTEXITCODE -ne 0) { throw "v2 save v2 failed" }
+
+          $logOut = & v2 log | Out-String
+          if ($LASTEXITCODE -ne 0 -or $logOut -notmatch 'first cut' -or $logOut -notmatch 'second cut') {
+            throw "v2 log check failed:`n$logOut"
+          }
+          Write-Host "PS v2 log:`n$logOut"
+
+          & v2 restore v1
+          if ($LASTEXITCODE -ne 0) { throw "v2 restore v1 failed" }
+          $gotV1Vid = (Get-FileHash -Algorithm SHA256 'out\final.mp4').Hash
+          $gotV1Txt = (Get-FileHash -Algorithm SHA256 'src\Scene Notes\cut list.txt').Hash
+          Write-Host "PS v1 after restore video=$gotV1Vid text=$gotV1Txt"
+          if ($gotV1Vid -ne $v1Vid -or $gotV1Txt -ne $v1Txt) { throw "PS restore v1 SHA256 mismatch" }
+
+          & v2 restore v2
+          if ($LASTEXITCODE -ne 0) { throw "v2 restore v2 failed" }
+          $gotV2Vid = (Get-FileHash -Algorithm SHA256 'out\final.mp4').Hash
+          $gotV2Txt = (Get-FileHash -Algorithm SHA256 'src\Scene Notes\cut list.txt').Hash
+          Write-Host "PS v2 after restore video=$gotV2Vid text=$gotV2Txt"
+          if ($gotV2Vid -ne $v2Vid -or $gotV2Txt -ne $v2Txt) { throw "PS restore v2 SHA256 mismatch" }
+          '@
+            $scriptPath = Join-Path $iso 'ps-smoke.ps1'
+            [IO.File]::WriteAllText($scriptPath, $script, [Text.UTF8Encoding]::new($false))
+            & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $scriptPath
+            if ($LASTEXITCODE -ne 0) { throw "Fresh PowerShell smoke exited $LASTEXITCODE" }
+          } finally {
+            Remove-Item -Recurse -Force $iso -ErrorAction SilentlyContinue
+          }
+
+      - name: Local release ZIP extraction and fresh PowerShell plus Git Bash smoke
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iso = Join-Path ([IO.Path]::GetTempPath()) "v2-zip-smoke-$([guid]::NewGuid())"
+          $stage = Join-Path $iso 'stage'
+          $unpack = Join-Path $iso 'unpack'
+          $isoHome = Join-Path $iso 'home'
+          $isoAppData = Join-Path $iso 'appdata'
+          $isoLocalAppData = Join-Path $iso 'localappdata'
+          $isoGitCfg = Join-Path $iso 'empty.gitconfig'
+          $proj = Join-Path $iso 'Git Bash Project\Take 02 Final'
+          New-Item -ItemType Directory -Force -Path $stage, $unpack, (Join-Path $isoHome '.cursor'), $isoAppData, $isoLocalAppData, $proj | Out-Null
+          [IO.File]::WriteAllText($isoGitCfg, "", [Text.UTF8Encoding]::new($false))
+
+          try {
+            $builtExe = Join-Path $stage 'v2.exe'
+            go build -trimpath -ldflags '-s -w -X main.version=v0.12.9-smoke' -o $builtExe ./cmd/v2
+            if ($LASTEXITCODE -ne 0) { throw "go build release binary failed" }
+
+            $zipPath = Join-Path $iso 'v2-windows-amd64.zip'
+            Compress-Archive -Path $builtExe -DestinationPath $zipPath -Force
+            $zipSha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+            $sumsPath = Join-Path $iso 'checksums.txt'
+            [IO.File]::WriteAllText($sumsPath, "$zipSha  v2-windows-amd64.zip`n", [Text.UTF8Encoding]::new($false))
+
+            $wantSha = (Get-Content $sumsPath | ForEach-Object { $s, $n = -split $_; if ($n -ceq 'v2-windows-amd64.zip') { $s } } | Select-Object -First 1)
+            if ((Get-FileHash -Algorithm SHA256 $zipPath).Hash -ne $wantSha) { throw "ZIP SHA256 check failed" }
+            Write-Host "Release ZIP SHA256 verified: $zipSha"
+
+            Expand-Archive -Path $zipPath -DestinationPath $unpack
+            $extractedExe = Join-Path $unpack 'v2.exe'
+            $installedExe = Join-Path (Join-Path $HOME '.local') 'bin\v2.exe'
+            Copy-Item -Force $extractedExe $installedExe
+
+            $freshPath = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+            $env:V2_TEST_PATH = $freshPath
+            $psVer = & powershell.exe -NoProfile -NonInteractive -Command '$env:Path = $env:V2_TEST_PATH; (Get-Command v2).Source; v2 --version'
+            if ($LASTEXITCODE -ne 0 -or ($psVer | Out-String) -notmatch 'v2 version v0\.12\.9-smoke') {
+              throw "Fresh PowerShell ZIP version check failed (exit $LASTEXITCODE): $psVer"
+            }
+            Write-Host "Fresh PowerShell ZIP check:`n$($psVer -join "`n")"
+
+            $env:V2_TEST_HOME = $isoHome
+            $env:V2_TEST_APPDATA = $isoAppData
+            $env:V2_TEST_LOCALAPPDATA = $isoLocalAppData
+            $env:V2_TEST_GITCFG = $isoGitCfg
+            $env:V2_TEST_PROJ = $proj
+            $env:V2_EXPECTED_EXE = $installedExe
+
+            $bashScript = @'
+          set -euo pipefail
+          export PATH="$(cygpath -up "$V2_TEST_PATH"):/usr/bin:/bin"
+          export HOME="$(cygpath -u "$V2_TEST_HOME")"
+          export USERPROFILE="$V2_TEST_HOME"
+          export APPDATA="$V2_TEST_APPDATA"
+          export LOCALAPPDATA="$V2_TEST_LOCALAPPDATA"
+          export GIT_CONFIG_GLOBAL="$V2_TEST_GITCFG"
+          export GIT_CONFIG_NOSYSTEM=1
+          export XDG_CONFIG_HOME=""
+          export CLAUDE_CONFIG_DIR=""
+          export CODEX_HOME=""
+          export V2_SERVER="http://127.0.0.1:1"
+          export GIT_AUTHOR_NAME="t"
+          export GIT_AUTHOR_EMAIL="t@t"
+          export GIT_COMMITTER_NAME="t"
+          export GIT_COMMITTER_EMAIL="t@t"
+
+          echo "Git Bash: $(bash --version | head -n 1)"
+          echo "uname: $(uname -a)"
+          resolved="$(command -v v2)"
+          expected="$(cygpath -u "$V2_EXPECTED_EXE")"
+          echo "Git Bash resolved v2: $resolved"
+          [ "$resolved" = "$expected" ] || [ "$resolved" = "${expected%.exe}" ]
+          ver="$(v2 --version)"
+          echo "Git Bash v2 --version: $ver"
+          [ "$ver" = "v2 version v0.12.9-smoke" ]
+
+          v2 setup
+          test -f "$HOME/.cursor/skills/v2/SKILL.md"
+
+          cd "$(cygpath -u "$V2_TEST_PROJ")"
+          v2 init
+          mkdir -p out "src/Scene Notes"
+          ffmpeg -nostdin -v error -y -f lavfi -i "testsrc=size=320x240:rate=10:duration=1" -pix_fmt yuv420p "out/final.mp4"
+          printf 'bash v1 line one\nline two\n' > "src/Scene Notes/script.txt"
+          v1_vid="$(sha256sum "out/final.mp4" | awk '{print $1}')"
+          v1_txt="$(sha256sum "src/Scene Notes/script.txt" | awk '{print $1}')"
+          echo "Bash v1 before save  video=$v1_vid text=$v1_txt"
+
+          v2 save -m "bash v1" --prompt "first bash cut" --change "0:00-0:01 cut one"
+
+          ffmpeg -nostdin -v error -y -f lavfi -i "testsrc2=size=320x240:rate=10:duration=1" -pix_fmt yuv420p "out/final.mp4"
+          printf 'bash v2 line one\nline two updated\n' > "src/Scene Notes/script.txt"
+          v2_vid="$(sha256sum "out/final.mp4" | awk '{print $1}')"
+          v2_txt="$(sha256sum "src/Scene Notes/script.txt" | awk '{print $1}')"
+          echo "Bash v2 before save  video=$v2_vid text=$v2_txt"
+          [ "$v2_vid" != "$v1_vid" ]
+
+          v2 save -m "bash v2" --prompt "second bash cut" --change "0:00-0:01 cut two"
+          log_out="$(v2 log)"
+          echo "Bash v2 log:"
+          echo "$log_out"
+          printf '%s' "$log_out" | grep -q "bash v1"
+          printf '%s' "$log_out" | grep -q "bash v2"
+
+          v2 restore v1
+          got_v1_vid="$(sha256sum "out/final.mp4" | awk '{print $1}')"
+          got_v1_txt="$(sha256sum "src/Scene Notes/script.txt" | awk '{print $1}')"
+          echo "Bash v1 after restore video=$got_v1_vid text=$got_v1_txt"
+          [ "$got_v1_vid" = "$v1_vid" ]
+          [ "$got_v1_txt" = "$v1_txt" ]
+
+          v2 restore v2
+          got_v2_vid="$(sha256sum "out/final.mp4" | awk '{print $1}')"
+          got_v2_txt="$(sha256sum "src/Scene Notes/script.txt" | awk '{print $1}')"
+          echo "Bash v2 after restore video=$got_v2_vid text=$got_v2_txt"
+          [ "$got_v2_vid" = "$v2_vid" ]
+          [ "$got_v2_txt" = "$v2_txt" ]
+          '@
+            $bashScriptPath = Join-Path $iso 'bash-smoke.sh'
+            [IO.File]::WriteAllText($bashScriptPath, ($bashScript -replace "`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+            & 'C:\Program Files\Git\bin\bash.exe' $bashScriptPath
+            if ($LASTEXITCODE -ne 0) { throw "Git Bash smoke exited $LASTEXITCODE" }
+          } finally {
+            Remove-Item -Recurse -Force $iso -ErrorAction SilentlyContinue
+          }
+
+      - name: Public fake-site e2e push and clone round trip
+        run: go test -count=1 -timeout 15m -v -run '^TestCloneGitProjectRoundTrip$' ./e2e/
