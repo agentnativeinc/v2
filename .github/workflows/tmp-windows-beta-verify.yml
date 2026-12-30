@@ -15,7 +15,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -968,11 +968,13 @@ jobs:
             # Inspect login.json ACL (NEVER read or print file content/token!)
             $acl = Get-Acl -Path $loginJsonPath
             $icaclsOut = (& icacls $loginJsonPath 2>&1 | Out-String).Trim()
+            $realAppDataAcl = (& icacls $env:APPDATA 2>&1 | Out-String).Trim()
             Write-Host "login.json ACL: Owner=$($acl.Owner) AreAccessRulesProtected=$($acl.AreAccessRulesProtected)"
             foreach ($ace in $acl.Access) {
               Write-Host "  ACE: Identity=$($ace.IdentityReference) Rights=$($ace.FileSystemRights) Type=$($ace.AccessControlType) Inherited=$($ace.IsInherited)"
             }
             Write-Host "icacls login.json:`n$icaclsOut"
+            Write-Host "icacls host real %APPDATA% (read-only baseline comparison):`n$realAppDataAcl"
 
             Write-Host "`n--- STEP 6: Fresh terminal PATH & token reuse + push/pull real synthetic MP4 ---"
             $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
@@ -992,19 +994,39 @@ jobs:
             $rInit = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 init"' $projA $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
             $mp4Orig = Join-Path $projA 'assets\imported\sample clip.mp4'
             New-Item -ItemType Directory -Force -Path (Split-Path $mp4Orig) | Out-Null
-            & ffmpeg -nostdin -y -f lavfi -i testsrc=duration=1:size=320x180:rate=24 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest $mp4Orig 2>$null
-            if ($LASTEXITCODE -ne 0) { throw "ffmpeg synthetic mp4 failed" }
+            $rFf = Invoke-Isolated 'ffmpeg.exe' "-nostdin -y -v error -f lavfi -i testsrc=duration=1:size=320x180:rate=24 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest `"$mp4Orig`"" $projA $profileDir @{ PATH = $freshPath }
+            if ($rFf.ExitCode -ne 0) { throw "ffmpeg synthetic mp4 failed (exit=$($rFf.ExitCode)): $($rFf.Combined)" }
             $origMp4Sha = (Get-FileHash -Algorithm SHA256 -Path $mp4Orig).Hash.ToLowerInvariant()
             $origMp4Len = (Get-Item $mp4Orig).Length
 
-            $rSavePush = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "git config user.name \"Beta Tester\"; git config user.email \"beta@example.test\"; v2 save -m \"first cut\" --prompt \"make test clip\" --change \"added synthetic clip\"; v2 push"' $projA $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
-            $rClone = Invoke-Isolated 'powershell.exe' "-NoProfile -Command `"v2 clone '$baseUrl/beta/demo' '$projB'`"" $root $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+            $savePushPs1 = Join-Path $root 'step6-save-push.ps1'
+            [IO.File]::WriteAllText($savePushPs1, @"
+          `$ErrorActionPreference = 'Stop'
+          git config user.name 'Beta Tester'
+          if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }
+          git config user.email 'beta@example.test'
+          if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }
+          v2 save -m 'first cut' --prompt 'make test clip' --change 'added synthetic clip'
+          if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }
+          v2 push
+          exit `$LASTEXITCODE
+          "@, [Text.UTF8Encoding]::new($false))
+            $rSavePush = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$savePushPs1`"" $projA $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
+
+            $clonePs1 = Join-Path $root 'step6-clone.ps1'
+            [IO.File]::WriteAllText($clonePs1, @"
+          `$ErrorActionPreference = 'Stop'
+          v2 clone '$baseUrl/beta/demo' '$projB'
+          exit `$LASTEXITCODE
+          "@, [Text.UTF8Encoding]::new($false))
+            $rClone = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$clonePs1`"" $root $profileDir @{ PATH = $freshPath; V2_SERVER = $baseUrl; V2_SITE = $baseUrl }
             $mp4Pulled = Join-Path $projB 'assets\imported\sample clip.mp4'
             $pulledSha = if (Test-Path $mp4Pulled) { (Get-FileHash -Algorithm SHA256 -Path $mp4Pulled).Hash.ToLowerInvariant() } else { '' }
             Assert-Check 'Push + Pull (clone) synthetic MP4 matches exact original bytes SHA256' `
               ($rInit.ExitCode -eq 0 -and $rSavePush.ExitCode -eq 0 -and $rClone.ExitCode -eq 0 -and $pulledSha -eq $origMp4Sha) `
-              "bytes=$origMp4Len origSha=$origMp4Sha pulledSha=$pulledSha pushExit=$($rSavePush.ExitCode) cloneExit=$($rClone.ExitCode)"
+              "bytes=$origMp4Len origSha=$origMp4Sha pulledSha=$pulledSha initExit=$($rInit.ExitCode) pushExit=$($rSavePush.ExitCode) cloneExit=$($rClone.ExitCode)"
             if ($pulledSha -ne $origMp4Sha) {
+              Write-Host "Init out: $($rInit.Combined)"
               Write-Host "Save/Push out: $($rSavePush.Combined)"
               Write-Host "Clone out: $($rClone.Combined)"
             }
@@ -1089,9 +1111,10 @@ jobs:
             Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' -OutFile $gguf
             Write-Host "GGUF downloaded: $((Get-Item $gguf).Length) bytes"
 
+            $llamaLog = Join-Path $llmDir 'llama-server.log'
             $llamaPsi = New-Object System.Diagnostics.ProcessStartInfo
             $llamaPsi.FileName = $llamaExe
-            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-0.5b --jinja -c 4096"
+            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-0.5b --jinja -c 8192 -t 4 --log-file `"$llamaLog`""
             $llamaPsi.UseShellExecute = $false
             $llamaPsi.CreateNoWindow = $true
             $llamaProc = [System.Diagnostics.Process]::Start($llamaPsi)
@@ -1109,29 +1132,31 @@ jobs:
             Write-Host "llama-server /health ready=$ready"
             if (-not $ready) { throw "llama-server did not become healthy" }
 
-            # Verify local model responds on /v1/models and check /v1/responses vs /v1/chat/completions
             $models = (Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:18080/v1/models' -TimeoutSec 5).Content
             Write-Host "llama-server /v1/models: $models"
 
             $codexProj = Join-Path $env:WORK_DIR 'codex-offline-proj'
             New-Item -ItemType Directory -Force -Path $codexProj | Out-Null
 
-            # Append local provider to the ALREADY setup-configured CODEX_HOME\config.toml (preserving v2@agentnative plugin!)
+            # Prepend top-level model keys BEFORE [plugins.*] table, append [model_providers.local_llama] AFTER!
             $cfgPath = Join-Path $env:TESTER_PROFILE '.codex\config.toml'
             $origCfg = if (Test-Path $cfgPath) { Get-Content -Raw $cfgPath } else { '' }
             Write-Host "CODEX_HOME config.toml before local provider:`n$origCfg"
 
-            $localBlock = @"
-
+            $topKeys = @"
           model = "qwen2.5-0.5b"
           model_provider = "local_llama"
+
+          "@
+            $providerTable = @"
 
           [model_providers.local_llama]
           name = "Local Llama Offline"
           base_url = "http://127.0.0.1:18080/v1"
           wire_api = "responses"
+          requires_openai_auth = false
           "@
-            [IO.File]::WriteAllText($cfgPath, $origCfg + $localBlock, [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($cfgPath, $topKeys + $origCfg + $providerTable, [Text.UTF8Encoding]::new($false))
 
             # Initialize a v2 project in $codexProj using installed v2.exe
             $psiInit = New-Object System.Diagnostics.ProcessStartInfo
@@ -1150,10 +1175,17 @@ jobs:
             $pi = [System.Diagnostics.Process]::Start($psiInit)
             $pi.WaitForExit()
 
-            Write-Host "Running real Codex CLI exec against local offline Qwen2.5-0.5B (120s timeout)..."
+            $codexRunnerPs1 = Join-Path $llmDir 'run-codex.ps1'
+            [IO.File]::WriteAllText($codexRunnerPs1, @"
+          `$ErrorActionPreference = 'Continue'
+          & codex.cmd exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run v2 --version using your shell tool and reply with the exact version output.'
+          exit `$LASTEXITCODE
+          "@, [Text.UTF8Encoding]::new($false))
+
+            Write-Host "Running real Codex CLI exec against local offline Qwen2.5-0.5B (150s timeout)..."
             $psiC = New-Object System.Diagnostics.ProcessStartInfo
-            $psiC.FileName = 'cmd.exe'
-            $psiC.Arguments = '/d /c "codex.cmd exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \"Run v2 --version and tell me the version.\""'
+            $psiC.FileName = 'powershell.exe'
+            $psiC.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$codexRunnerPs1`""
             $psiC.WorkingDirectory = $codexProj
             $psiC.UseShellExecute = $false
             $psiC.RedirectStandardOutput = $true
@@ -1169,7 +1201,6 @@ jobs:
             $psiC.EnvironmentVariables['APPDATA'] = "$env:TESTER_PROFILE\AppData\Roaming"
             $psiC.EnvironmentVariables['LOCALAPPDATA'] = "$env:TESTER_PROFILE\AppData\Local"
             $psiC.EnvironmentVariables['CODEX_HOME'] = "$env:TESTER_PROFILE\.codex"
-            $psiC.EnvironmentVariables['OPENAI_API_KEY'] = 'local-offline-no-key'
             $psiC.EnvironmentVariables['V2_SERVER'] = 'http://127.0.0.1:1'
 
             $pc = New-Object System.Diagnostics.Process
@@ -1177,9 +1208,9 @@ jobs:
             $null = $pc.Start()
             $oTask = $pc.StandardOutput.ReadToEndAsync()
             $eTask = $pc.StandardError.ReadToEndAsync()
-            $finished = $pc.WaitForExit(120000)
+            $finished = $pc.WaitForExit(150000)
             if (-not $finished) {
-              Write-Host "Codex offline session timed out at 120s; stopping tree"
+              Write-Host "Codex offline session timed out at 150s; stopping tree"
               & taskkill /T /F /PID $pc.Id 2>$null | Out-Null
             }
             $cOut = $oTask.GetAwaiter().GetResult()
@@ -1187,6 +1218,10 @@ jobs:
             Write-Host "CODEX OFFLINE RESULT: finished=$finished exit=$(if ($finished) { $pc.ExitCode } else { 'TIMEOUT' })"
             Write-Host "--- codex stdout (first 4000 chars) ---`n$($cOut.Substring(0, [Math]::Min(4000, $cOut.Length)))"
             Write-Host "--- codex stderr (first 2000 chars) ---`n$($cErr.Substring(0, [Math]::Min(2000, $cErr.Length)))"
+            if (Test-Path $llamaLog) {
+              Write-Host "--- llama-server log (last 25 lines) ---"
+              Get-Content $llamaLog -Tail 25 | ForEach-Object { Write-Host $_ }
+            }
           } catch {
             Write-Host "Codex offline pilot error (non-blocking): $($_.Exception.Message)"
           } finally {
