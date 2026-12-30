@@ -105,24 +105,35 @@ jobs:
             '  "fmt"',
             '  "os"',
             '  "sort"',
+            '  "strings"',
             ')',
             'func main() {',
             '  f, err := pe.Open(os.Args[1])',
             '  if err != nil { panic(err) }',
             '  defer f.Close()',
-            '  libs, err := f.ImportedLibraries()',
+            '  syms, err := f.ImportedSymbols()',
             '  if err != nil { panic(err) }',
+            '  seen := map[string]bool{}',
+            '  for _, s := range syms {',
+            '    if i := strings.LastIndexByte(s, '':'' ); i >= 0 {',
+            '      seen[s[i+1:]] = true',
+            '    }',
+            '  }',
+            '  var libs []string',
+            '  for k := range seen { libs = append(libs, k) }',
             '  sort.Strings(libs)',
             '  for _, l := range libs { fmt.Println(l) }',
             '}'
           ), [Text.UTF8Encoding]::new($false))
           go build -o $peExe $peTool
           if ($LASTEXITCODE -ne 0) { throw "go build peimports.exe failed" }
-          & $peExe $hostFfExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffmpeg-imports.txt')
+          $ffImps = @(& $peExe $hostFfExe)
           if ($LASTEXITCODE -ne 0) { throw "peimports ffmpeg failed" }
-          & $peExe $hostFpExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffprobe-imports.txt')
+          [IO.File]::WriteAllLines((Join-Path $prereqDir 'ffmpeg-imports.txt'), [string[]]$ffImps, [Text.UTF8Encoding]::new($false))
+          $fpImps = @(& $peExe $hostFpExe)
           if ($LASTEXITCODE -ne 0) { throw "peimports ffprobe failed" }
-          Write-Host "PE imports extracted: ffmpeg=$((Get-Content (Join-Path $prereqDir 'ffmpeg-imports.txt')).Count) DLLs, ffprobe=$((Get-Content (Join-Path $prereqDir 'ffprobe-imports.txt')).Count) DLLs"
+          [IO.File]::WriteAllLines((Join-Path $prereqDir 'ffprobe-imports.txt'), [string[]]$fpImps, [Text.UTF8Encoding]::new($false))
+          Write-Host "PE imports extracted: ffmpeg=$($ffImps.Count) DLLs ($($ffImps -join ', ')), ffprobe=$($fpImps.Count) DLLs"
           Remove-Item -Recurse -Force $hostFfDir -ErrorAction SilentlyContinue
 
           "STAGING_DIR=$staging" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
