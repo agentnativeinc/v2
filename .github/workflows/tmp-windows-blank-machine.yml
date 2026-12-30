@@ -620,6 +620,7 @@ jobs:
             $srvHandle = $srvPs.BeginInvoke()
             try {
               $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$pubStage\run-scenario.ps1",'-Scenario','agents-before-v2','-Mode','local-user','-StagingDir',$pubStage,'-PatchedRepo',$pubRepo,'-ExternalSiteUrl',"http://127.0.0.1:$srvPort") -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Windows\Temp' -RedirectStandardOutput $logOut -RedirectStandardError $logErr -PassThru
+              $null = $proc.Handle
               if (-not $proc.WaitForExit(600000)) { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null; throw "Scenario A local-user timed out" }
               if (Test-Path $logOut) { Write-Host (Get-Content -Raw $logOut) }
               if (Test-Path $logErr) { $e = Get-Content -Raw $logErr; if ($e) { Write-Host "STDERR:`n$e" } }
@@ -679,6 +680,7 @@ jobs:
             $srvHandle = $srvPs.BeginInvoke()
             try {
               $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',"$pubStage\run-scenario.ps1",'-Scenario','v2-before-agents','-Mode','local-user','-StagingDir',$pubStage,'-PatchedRepo',$pubRepo,'-ExternalSiteUrl',"http://127.0.0.1:$srvPort") -Credential $cred -LoadUserProfile -WorkingDirectory 'C:\Windows\Temp' -RedirectStandardOutput $logOut -RedirectStandardError $logErr -PassThru
+              $null = $proc.Handle
               if (-not $proc.WaitForExit(600000)) { & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null; throw "Scenario B local-user timed out" }
               if (Test-Path $logOut) { Write-Host (Get-Content -Raw $logOut) }
               if (Test-Path $logErr) { $e = Get-Content -Raw $logErr; if ($e) { Write-Host "STDERR:`n$e" } }
