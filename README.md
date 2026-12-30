@@ -23,10 +23,10 @@ v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget 
 In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
 
 ```powershell
-$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet: build from source below." } else { Invoke-Expression $s }
+$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet" } else { Invoke-Expression $s }
 ```
 
-Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it says so and installs nothing: build from source below.
+Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it prints `No Windows installer yet` or says there's no Windows download, and installs nothing: build from source below.
 
 Where PowerShell can't run it, in cmd.exe:
 
