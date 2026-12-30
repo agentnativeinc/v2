@@ -977,7 +977,8 @@ jobs:
             Write-Host "icacls host real %APPDATA% (read-only baseline comparison):`n$realAppDataAcl"
 
             Write-Host "`n--- STEP 6: Fresh terminal PATH & token reuse + push/pull real synthetic MP4 ---"
-            $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
+            # Include FFMPEG_BIN (our non-admin substitute for `winget install Gyan.FFmpeg` in Machine PATH) alongside real persisted Machine+User PATH.
+            $freshPath = (@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:FFMPEG_BIN, $env:AGENT_BIN) | Where-Object { $_ }) -join ';'
             $r6 = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 --version; v2 login"' $workDir $profileDir @{
               PATH      = $freshPath
               V2_SERVER = $baseUrl
@@ -1086,7 +1087,7 @@ jobs:
           "PHASE3_FAILED=$($fails.Count -gt 0)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
           exit 0
 
-      - name: Phase 4 - Real Codex provider session pilot with local free small offline model (llama.cpp + Qwen2.5-0.5B)
+      - name: Phase 4 - Real Codex provider session pilot with local free small offline model (llama.cpp + Qwen2.5-1.5B)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
@@ -1099,7 +1100,7 @@ jobs:
           $llamaProc = $null
 
           try {
-            Write-Host "Downloading public llama.cpp Windows CPU binary (b13837) and Qwen2.5-0.5B-Instruct GGUF..."
+            Write-Host "Downloading public llama.cpp Windows CPU binary (b13837) and Qwen2.5-1.5B-Instruct GGUF..."
             $llamaZip = Join-Path $llmDir 'llama-cpu.zip'
             Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/ggml-org/llama.cpp/releases/download/b13837/llama-b13837-bin-win-cpu-x64.zip' -OutFile $llamaZip
             Expand-Archive -Path $llamaZip -DestinationPath (Join-Path $llmDir 'bin') -Force
@@ -1107,14 +1108,14 @@ jobs:
             $llamaExe = (Get-ChildItem -Recurse (Join-Path $llmDir 'bin') -Filter 'llama-server.exe' | Select-Object -First 1).FullName
             Write-Host "llama-server.exe: $llamaExe"
 
-            $gguf = Join-Path $llmDir 'qwen2.5-0.5b-instruct-q4_k_m.gguf'
-            Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf' -OutFile $gguf
+            $gguf = Join-Path $llmDir 'qwen2.5-1.5b-instruct-q4_k_m.gguf'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf' -OutFile $gguf
             Write-Host "GGUF downloaded: $((Get-Item $gguf).Length) bytes"
 
             $llamaLog = Join-Path $llmDir 'llama-server.log'
             $llamaPsi = New-Object System.Diagnostics.ProcessStartInfo
             $llamaPsi.FileName = $llamaExe
-            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-0.5b --jinja -c 8192 -t 4 --log-file `"$llamaLog`""
+            $llamaPsi.Arguments = "-m `"$gguf`" --host 127.0.0.1 --port 18080 --alias qwen2.5-1.5b --jinja -c 8192 -n 256 --temp 0 --repeat-penalty 1.1 -t 4 --log-file `"$llamaLog`""
             $llamaPsi.UseShellExecute = $false
             $llamaPsi.CreateNoWindow = $true
             $llamaProc = [System.Diagnostics.Process]::Start($llamaPsi)
@@ -1144,7 +1145,7 @@ jobs:
             Write-Host "CODEX_HOME config.toml before local provider:`n$origCfg"
 
             $topKeys = @"
-          model = "qwen2.5-0.5b"
+          model = "qwen2.5-1.5b"
           model_provider = "local_llama"
 
           "@
@@ -1174,20 +1175,22 @@ jobs:
             $psiInit.EnvironmentVariables['V2_SERVER'] = 'http://127.0.0.1:1'
             $pi = [System.Diagnostics.Process]::Start($psiInit)
             $pi.WaitForExit()
+            Write-Host "codexProj v2 init exit=$($pi.ExitCode)"
 
             $codexRunnerPs1 = Join-Path $llmDir 'run-codex.ps1'
             [IO.File]::WriteAllText($codexRunnerPs1, @"
           `$ErrorActionPreference = 'Continue'
-          & codex.cmd exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run v2 --version using your shell tool and reply with the exact version output.'
+          & codex.cmd exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run the command v2 --version and tell me the exact output.'
           exit `$LASTEXITCODE
           "@, [Text.UTF8Encoding]::new($false))
 
-            Write-Host "Running real Codex CLI exec against local offline Qwen2.5-0.5B (150s timeout)..."
+            Write-Host "Running real Codex CLI exec against local offline Qwen2.5-1.5B (180s timeout)..."
             $psiC = New-Object System.Diagnostics.ProcessStartInfo
             $psiC.FileName = 'powershell.exe'
             $psiC.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$codexRunnerPs1`""
             $psiC.WorkingDirectory = $codexProj
             $psiC.UseShellExecute = $false
+            $psiC.RedirectStandardInput = $true
             $psiC.RedirectStandardOutput = $true
             $psiC.RedirectStandardError = $true
             $psiC.CreateNoWindow = $true
@@ -1206,17 +1209,18 @@ jobs:
             $pc = New-Object System.Diagnostics.Process
             $pc.StartInfo = $psiC
             $null = $pc.Start()
+            $pc.StandardInput.Close()
             $oTask = $pc.StandardOutput.ReadToEndAsync()
             $eTask = $pc.StandardError.ReadToEndAsync()
-            $finished = $pc.WaitForExit(150000)
+            $finished = $pc.WaitForExit(180000)
             if (-not $finished) {
-              Write-Host "Codex offline session timed out at 150s; stopping tree"
+              Write-Host "Codex offline session timed out at 180s; stopping tree"
               & taskkill /T /F /PID $pc.Id 2>$null | Out-Null
             }
             $cOut = $oTask.GetAwaiter().GetResult()
             $cErr = $eTask.GetAwaiter().GetResult()
             Write-Host "CODEX OFFLINE RESULT: finished=$finished exit=$(if ($finished) { $pc.ExitCode } else { 'TIMEOUT' })"
-            Write-Host "--- codex stdout (first 4000 chars) ---`n$($cOut.Substring(0, [Math]::Min(4000, $cOut.Length)))"
+            Write-Host "--- codex stdout (first 6000 chars) ---`n$($cOut.Substring(0, [Math]::Min(6000, $cOut.Length)))"
             Write-Host "--- codex stderr (first 2000 chars) ---`n$($cErr.Substring(0, [Math]::Min(2000, $cErr.Length)))"
             if (Test-Path $llamaLog) {
               Write-Host "--- llama-server log (last 25 lines) ---"
