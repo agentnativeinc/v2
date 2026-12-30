@@ -1,0 +1,509 @@
+name: tmp-windows-install-verify
+
+on:
+  push:
+    branches: [tmp/win-install-verify-dadb9d7]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-install-verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build web UI, v2.exe (dadb9d7), and loopback install fixture server
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Write-Host "HEAD: $(git rev-parse HEAD)"
+          Write-Host "Host OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Write-Host "PS 5.1: $((powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim())"
+          Write-Host "PS 7:   $((pwsh.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim())"
+          Write-Host "Git:    $((git --version | Out-String).Trim())"
+          Write-Host "Go:     $((go version | Out-String).Trim())"
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $workDir = Join-Path $env:RUNNER_TEMP 'install-verify'
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          $v2Exe = Join-Path $workDir 'v2.exe'
+          go build -trimpath -ldflags '-X main.version=v0.12.99' -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+          Write-Host "Built v2.exe: $((& $v2Exe --version | Out-String).Trim()) ($((Get-Item $v2Exe).Length) bytes)"
+
+          $srvSrc = Join-Path $workDir 'install_fixture_srv.go'
+          $srvCode = @'
+          //go:build windows
+
+          package main
+
+          import (
+          	"archive/zip"
+          	"bytes"
+          	"crypto/sha256"
+          	"encoding/hex"
+          	"flag"
+          	"fmt"
+          	"net"
+          	"net/http"
+          	"os"
+          	"path/filepath"
+          	"strings"
+          )
+
+          func main() {
+          	v2Exe := flag.String("v2", "", "Path to built v2.exe")
+          	portFile := flag.String("portfile", "", "File to write bound loopback URL and SHA256")
+          	flag.Parse()
+
+          	exeBytes, err := os.ReadFile(*v2Exe)
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "read v2.exe: %v\n", err)
+          		os.Exit(1)
+          	}
+          	var zipBuf bytes.Buffer
+          	zw := zip.NewWriter(&zipBuf)
+          	w, err := zw.Create("v2.exe")
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "zip create: %v\n", err)
+          		os.Exit(1)
+          	}
+          	if _, err := w.Write(exeBytes); err != nil {
+          		fmt.Fprintf(os.Stderr, "zip write: %v\n", err)
+          		os.Exit(1)
+          	}
+          	if err := zw.Close(); err != nil {
+          		fmt.Fprintf(os.Stderr, "zip close: %v\n", err)
+          		os.Exit(1)
+          	}
+          	zipBytes := zipBuf.Bytes()
+          	sum := sha256.Sum256(zipBytes)
+          	sumHex := hex.EncodeToString(sum[:])
+          	wrongHex := strings.Repeat("0", 64)
+          	if wrongHex == sumHex {
+          		wrongHex = strings.Repeat("f", 64)
+          	}
+
+          	checksumsLF := fmt.Sprintf("%s  v2-macos.zip\n%s  v2-windows-amd64.zip\n%s  v2-linux-amd64\n",
+          		strings.Repeat("a", 64), sumHex, strings.Repeat("b", 64))
+          	checksumsCRLF := strings.ReplaceAll(checksumsLF, "\n", "\r\n")
+          	checksumsBad := fmt.Sprintf("%s  v2-macos.zip\n%s  v2-windows-amd64.zip\n",
+          		strings.Repeat("a", 64), wrongHex)
+          	checksumsPrefixLF := fmt.Sprintf("%s  v2-macos.zip\n%s  v2-windows-amd64.zip.other\n",
+          		strings.Repeat("a", 64), sumHex)
+          	checksumsPrefixCRLF := strings.ReplaceAll(checksumsPrefixLF, "\n", "\r\n")
+
+          	ln, err := net.Listen("tcp", "127.0.0.1:0")
+          	if err != nil {
+          		fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+          		os.Exit(1)
+          	}
+          	baseURL := "http://" + ln.Addr().String()
+
+          	installPS1 := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+          $base = '%s'
+          $tmp = Join-Path $env:TEMP ('v2-synth-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          try {
+            $zipPath = Join-Path $tmp 'v2-windows-amd64.zip'
+            $sumPath = Join-Path $tmp 'checksums.txt'
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/lf/releases/latest/v2-windows-amd64.zip" -OutFile $zipPath
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/lf/releases/latest/checksums.txt" -OutFile $sumPath
+            $got = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+            $line = Get-Content -Path $sumPath | Where-Object { $_ -like '*  v2-windows-amd64.zip' } | Select-Object -First 1
+            if (-not $line) { throw 'checksum entry missing' }
+            $want = ($line -split '\s+')[0].ToLowerInvariant()
+            if ($got -ne $want) { throw "checksum mismatch: $got != $want" }
+            $bin = Join-Path $HOME '.local\bin'
+            New-Item -ItemType Directory -Force -Path $bin | Out-Null
+            Expand-Archive -Path $zipPath -DestinationPath $bin -Force
+            $p = [Environment]::GetEnvironmentVariable('Path', 'User')
+            if (($p -split ';') -notcontains $bin) {
+              [Environment]::SetEnvironmentVariable('Path', (@($p, $bin) | Where-Object { $_ }) -join ';', 'User')
+            }
+            & (Join-Path $bin 'v2.exe') setup --refresh
+            if ($LASTEXITCODE -ne 0) { throw "setup --refresh exited $LASTEXITCODE" }
+          } finally {
+            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+          }
+          `, baseURL)
+
+          	serveZip := func(w http.ResponseWriter, r *http.Request) {
+          		w.Header().Set("Content-Type", "application/zip")
+          		_, _ = w.Write(zipBytes)
+          	}
+          	serveText := func(body string) http.HandlerFunc {
+          		return func(w http.ResponseWriter, r *http.Request) {
+          			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+          			_, _ = w.Write([]byte(body))
+          		}
+          	}
+
+          	mux := http.NewServeMux()
+          	mux.HandleFunc("/install.ps1", serveText(installPS1))
+
+          	mux.HandleFunc("/lf/releases/latest/v2-windows-amd64.zip", serveZip)
+          	mux.HandleFunc("/lf/releases/latest/checksums.txt", serveText(checksumsLF))
+
+          	mux.HandleFunc("/crlf/releases/latest/v2-windows-amd64.zip", serveZip)
+          	mux.HandleFunc("/crlf/releases/latest/checksums.txt", serveText(checksumsCRLF))
+
+          	mux.HandleFunc("/fail404/releases/latest/v2-windows-amd64.zip", http.NotFound)
+          	mux.HandleFunc("/fail404/releases/latest/checksums.txt", http.NotFound)
+
+          	mux.HandleFunc("/badhash/releases/latest/v2-windows-amd64.zip", serveZip)
+          	mux.HandleFunc("/badhash/releases/latest/checksums.txt", serveText(checksumsBad))
+
+          	mux.HandleFunc("/prefixtrap/releases/latest/v2-windows-amd64.zip", serveZip)
+          	mux.HandleFunc("/prefixtrap/releases/latest/checksums.txt", serveText(checksumsPrefixLF))
+
+          	mux.HandleFunc("/prefixtrap-crlf/releases/latest/v2-windows-amd64.zip", serveZip)
+          	mux.HandleFunc("/prefixtrap-crlf/releases/latest/checksums.txt", serveText(checksumsPrefixCRLF))
+
+          	if *portFile != "" {
+          		_ = os.MkdirAll(filepath.Dir(*portFile), 0o755)
+          		_ = os.WriteFile(*portFile, []byte(fmt.Sprintf("%s\n%s\n", baseURL, sumHex)), 0o644)
+          	}
+          	fmt.Printf("Serving loopback install fixture at %s (zip=%dB sha256=%s)\n", baseURL, len(zipBytes), sumHex)
+          	_ = http.Serve(ln, mux)
+          }
+          '@
+          [IO.File]::WriteAllText($srvSrc, $srvCode + "`n", [Text.UTF8Encoding]::new($false))
+          $srvExe = Join-Path $workDir 'install_fixture_srv.exe'
+          go build -o $srvExe $srvSrc
+          if ($LASTEXITCODE -ne 0) { throw "go build install_fixture_srv.exe failed" }
+
+          "WORK_DIR=$workDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "V2_EXE=$v2Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "FIXTURE_SRV_EXE=$srvExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Focused native install proof (real interactive cmd.exe stdin, LF/CRLF/404/badhash/prefix-trap, prototype fix, PS 5.1/7 aliases absent, Git Bash, PATH/setup)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $passN = 0
+          $fails = New-Object System.Collections.Generic.List[string]
+          function Assert-Check([string]$Name, [bool]$Cond, [string]$Detail = '') {
+            if ($Cond) {
+              $script:passN++
+              if ($Detail) { Write-Host "[PASS] $Name ($Detail)" } else { Write-Host "[PASS] $Name" }
+            } else {
+              $msg = if ($Detail) { "$Name -- $Detail" } else { $Name }
+              Write-Host "[FAIL] $msg"
+              $script:fails.Add($msg)
+            }
+          }
+
+          function Get-RawUserPath {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+            try {
+              if ($null -eq $k) { return @{ Exists = $false; Value = $null; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+              $names = $k.GetValueNames()
+              if ($names -notcontains 'Path') { return @{ Exists = $false; Value = $null; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+              $val = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+              $kind = $k.GetValueKind('Path')
+              return @{ Exists = $true; Value = [string]$val; Kind = $kind }
+            } finally {
+              if ($k) { $k.Dispose() }
+            }
+          }
+
+          function Set-RawUserPath([hashtable]$State) {
+            $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+            try {
+              if (-not $State.Exists) {
+                $k.DeleteValue('Path', $false)
+              } else {
+                $k.SetValue('Path', $State.Value, $State.Kind)
+              }
+            } finally {
+              if ($k) { $k.Dispose() }
+            }
+          }
+
+          function Invoke-Isolated([string]$FileName, [string]$Arguments, [string]$WorkDir, [string]$ProfileDir, [hashtable]$ExtraEnv = @{}, [string[]]$StdinLines = $null) {
+            New-Item -ItemType Directory -Force -Path $WorkDir, $ProfileDir, "$ProfileDir\AppData\Roaming", "$ProfileDir\AppData\Local", "$ProfileDir\Temp With Space" | Out-Null
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $FileName
+            $psi.Arguments = $Arguments
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.RedirectStandardInput = ($null -ne $StdinLines)
+            $psi.CreateNoWindow = $true
+
+            $psi.EnvironmentVariables.Remove('GITHUB_TOKEN')
+            $psi.EnvironmentVariables.Remove('GH_TOKEN')
+            $psi.EnvironmentVariables['USERPROFILE'] = $ProfileDir
+            $psi.EnvironmentVariables['HOME'] = $ProfileDir
+            $psi.EnvironmentVariables['HOMEDRIVE'] = $ProfileDir.Substring(0, 2)
+            $psi.EnvironmentVariables['HOMEPATH'] = $ProfileDir.Substring(2)
+            $psi.EnvironmentVariables['APPDATA'] = "$ProfileDir\AppData\Roaming"
+            $psi.EnvironmentVariables['LOCALAPPDATA'] = "$ProfileDir\AppData\Local"
+            $psi.EnvironmentVariables['TEMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['TMP'] = "$ProfileDir\Temp With Space"
+            $psi.EnvironmentVariables['V2_SERVER'] = 'http://127.0.0.1:1'
+            $psi.EnvironmentVariables['CLAUDE_CONFIG_DIR'] = "$ProfileDir\.claude"
+            $psi.EnvironmentVariables['CODEX_HOME'] = "$ProfileDir\.codex"
+            foreach ($k in $ExtraEnv.Keys) {
+              $psi.EnvironmentVariables[$k] = [string]$ExtraEnv[$k]
+            }
+
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo = $psi
+            $null = $p.Start()
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            if ($null -ne $StdinLines) {
+              foreach ($ln in $StdinLines) {
+                $p.StandardInput.WriteLine($ln)
+              }
+              $p.StandardInput.WriteLine('exit')
+              $p.StandardInput.Close()
+            }
+            $p.WaitForExit()
+            $stdout = $outTask.GetAwaiter().GetResult()
+            $stderr = $errTask.GetAwaiter().GetResult()
+            return @{
+              ExitCode = $p.ExitCode
+              StdOut   = $stdout
+              StdErr   = $stderr
+              Combined = ($stdout + "`n" + $stderr).Trim()
+            }
+          }
+
+          function Get-FreshTerminalPath {
+            $m = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $u = [Environment]::GetEnvironmentVariable('Path', 'User')
+            return (@($m, $u) | Where-Object { $_ }) -join ';'
+          }
+
+          function Run-InteractiveCmdMatrix([string]$SuiteLabel, [string[]]$CmdLines, [string]$BaseUrl, [string]$RootDir) {
+            $suiteFailures = New-Object System.Collections.Generic.List[string]
+            $cases = @(
+              @{ Name = 'valid-lf';        Prefix = '/lf';              WantInstall = $true  },
+              @{ Name = 'valid-crlf';      Prefix = '/crlf';            WantInstall = $true  },
+              @{ Name = 'fail-404';        Prefix = '/fail404';         WantInstall = $false },
+              @{ Name = 'bad-hash';        Prefix = '/badhash';         WantInstall = $false },
+              @{ Name = 'prefix-trap-lf';  Prefix = '/prefixtrap';      WantInstall = $false },
+              @{ Name = 'prefix-trap-crlf';Prefix = '/prefixtrap-crlf'; WantInstall = $false }
+            )
+            foreach ($c in $cases) {
+              $prof = Join-Path $RootDir "Profiles With Space\$SuiteLabel-$($c.Name)"
+              $work = Join-Path $RootDir "Work With Space\$SuiteLabel-$($c.Name)"
+              $keep = "C:\V2Keep_$($SuiteLabel)_$($c.Name)"
+              Set-RawUserPath @{ Exists = $true; Value = $keep; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+
+              $subUrl = $BaseUrl + $c.Prefix
+              $lines = @($CmdLines | ForEach-Object { $_.Replace('https://v2.video', $subUrl) })
+              $r = Invoke-Isolated 'cmd.exe' '/d' $work $prof @{} $lines
+
+              $bin = "$prof\.local\bin"
+              $exeExists = Test-Path "$bin\v2.exe"
+              $setupMarker = Test-Path "$prof\AppData\Roaming\v2\setup-version"
+              $pathSetMarker = Test-Path "$prof\AppData\Roaming\v2\path-set"
+              $userPath = (Get-RawUserPath).Value
+              $onPath = ($userPath -split ';') -contains $bin
+              $keptPath = ($userPath -split ';') -contains $keep
+
+              if ($c.WantInstall) {
+                $fresh = Invoke-Isolated 'cmd.exe' '/d /c "v2 --version"' $work $prof @{ Path = (Get-FreshTerminalPath) }
+                $ok = $exeExists -and $setupMarker -and $pathSetMarker -and $onPath -and $keptPath -and ($fresh.ExitCode -eq 0) -and ($fresh.Combined -match 'v0\.12\.99')
+                $det = "exe=$exeExists setup=$setupMarker pathSet=$pathSetMarker onPath=$onPath kept=$keptPath freshExit=$($fresh.ExitCode) freshOut=$($fresh.Combined -replace '\r?\n',' | ')"
+                Assert-Check "$SuiteLabel interactive cmd.exe [$($c.Name)] installs & fresh cmd resolves v2" $ok $det
+                if (-not $ok) {
+                  $suiteFailures.Add($c.Name)
+                  Write-Host "--- $SuiteLabel [$($c.Name)] interactive cmd.exe output ---`n$($r.Combined)`n--- end ---"
+                }
+                if ($c.Name -eq 'valid-lf' -and $ok) {
+                  # Verify PATH opt-out respected on repeat setup --refresh
+                  Set-RawUserPath @{ Exists = $true; Value = $keep; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+                  $opt = Invoke-Isolated 'cmd.exe' "/d /c `"`"%USERPROFILE%\.local\bin\v2.exe`" setup --refresh`"" $work $prof
+                  $afterOpt = (Get-RawUserPath).Value
+                  Assert-Check "$SuiteLabel interactive cmd.exe [valid-lf] respects PATH opt-out on repeat setup" `
+                    ($opt.ExitCode -eq 0 -and $afterOpt -eq $keep) "exit=$($opt.ExitCode) userPath=$afterOpt"
+                }
+              } else {
+                $ok = (-not $exeExists) -and (-not $setupMarker) -and (-not $pathSetMarker) -and (-not $onPath) -and ($userPath -eq $keep)
+                $det = "exe=$exeExists setup=$setupMarker onPath=$onPath userPath=$userPath"
+                Assert-Check "$SuiteLabel interactive cmd.exe [$($c.Name)] refuses extraction & leaves PATH/profile untouched" $ok $det
+                if (-not $ok) {
+                  $suiteFailures.Add($c.Name)
+                  Write-Host "--- $SuiteLabel [$($c.Name)] interactive cmd.exe output ---`n$($r.Combined)`n--- end ---"
+                }
+              }
+            }
+            return $suiteFailures
+          }
+
+          $origUserPath = Get-RawUserPath
+          $srvProc = $null
+          $root = Join-Path $env:WORK_DIR 'Install Proof With Space'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+
+          try {
+            Write-Host "`n================================================================"
+            Write-Host "PART A: EXTRACT ACTUAL README / SKILL / LOGIN COMMANDS (dadb9d7)"
+            Write-Host "================================================================"
+            $readme = Get-Content -Raw 'README.md'
+            $skillMd = Get-Content -Raw 'plugin/skills/v2/SKILL.md'
+            $loginMd = Get-Content -Raw 'plugin/commands/login.md'
+
+            $psBlocks = [regex]::Matches($readme, '(?ms)```powershell\r?\n(.*?)\r?\n```')
+            $batBlocks = [regex]::Matches($readme, '(?ms)```bat\r?\n(.*?)\r?\n```')
+            Assert-Check 'README has 2 powershell blocks and 1 bat block' ($psBlocks.Count -eq 2 -and $batBlocks.Count -eq 1) "ps=$($psBlocks.Count) bat=$($batBlocks.Count)"
+
+            $psInstallLine = $psBlocks[0].Groups[1].Value.Trim()
+            $batRaw = $batBlocks[0].Groups[1].Value.Trim()
+            $readmeCmdLines = @($batRaw -split "`r?`n")
+
+            Write-Host "Extracted PS install line: $psInstallLine"
+            Write-Host "Extracted README cmd.exe lines ($($readmeCmdLines.Count)):`n$batRaw"
+
+            Assert-Check 'SKILL.md contains verbatim README PowerShell install line' $skillMd.Contains($psInstallLine)
+            Assert-Check 'login.md contains verbatim README PowerShell install line' $loginMd.Contains($psInstallLine)
+            $aliasHits = @()
+            foreach ($f in @('README.md', 'plugin/skills/v2/SKILL.md', 'plugin/commands/login.md')) {
+              if ((Get-Content -Raw $f) -match '\b(irm|iex)\b') { $aliasHits += $f }
+            }
+            Assert-Check 'No irm or iex aliases in README, SKILL.md, or login.md' ($aliasHits.Count -eq 0) "hits=[$($aliasHits -join ', ')]"
+            Assert-Check 'README cmd.exe block uses single %h (interactive cmd.exe, not batch %%h)' ($batRaw -match 'for /f %h in' -and $batRaw -notmatch '%%h')
+
+            $portFile = Join-Path $root 'fixture-port.txt'
+            $srvPsi = New-Object System.Diagnostics.ProcessStartInfo
+            $srvPsi.FileName = $env:FIXTURE_SRV_EXE
+            $srvPsi.Arguments = "-v2 `"$env:V2_EXE`" -portfile `"$portFile`""
+            $srvPsi.UseShellExecute = $false
+            $srvPsi.CreateNoWindow = $true
+            $srvProc = [System.Diagnostics.Process]::Start($srvPsi)
+            Write-Host "Started local loopback fixture server PID=$($srvProc.Id)"
+
+            $deadline = (Get-Date).AddSeconds(10)
+            while (-not (Test-Path $portFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            if (-not (Test-Path $portFile)) { throw 'fixture server did not write portfile' }
+            $portLines = Get-Content $portFile
+            $baseUrl = $portLines[0].Trim()
+            $wantZipSha = $portLines[1].Trim().ToLowerInvariant()
+            Write-Host "Loopback fixture ready: $baseUrl (zip sha256=$wantZipSha)"
+
+            Write-Host "`n================================================================"
+            Write-Host "PART B: REAL INTERACTIVE cmd.exe STDIN ON VERBATIM dadb9d7 README"
+            Write-Host "================================================================"
+            $readmeCmdFails = Run-InteractiveCmdMatrix 'README-dadb9d7' $readmeCmdLines $baseUrl $root
+            Write-Host "README-dadb9d7 cmd.exe matrix failed cases: [$($readmeCmdFails -join ', ')]"
+
+            if ($readmeCmdFails.Count -gt 0) {
+              Write-Host "`n================================================================"
+              Write-Host "PART C: PROTOTYPE ROBUST SIMPLE cmd.exe FIX ON IDENTICAL 6-CASE MATRIX"
+              Write-Host "================================================================"
+              $protoCmdLines = @(
+                'set "v2dl=%TEMP%\v2-download-%RANDOM%%RANDOM%"',
+                'mkdir "%v2dl%" && cd /d "%v2dl%" && curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip && curl.exe -fLO https://v2.video/releases/latest/checksums.txt && certutil -hashfile v2-windows-amd64.zip SHA256 | findstr /x /r "[0-9a-f][0-9a-f]*" > sha256.txt',
+                'if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"',
+                'cd /d "%v2dl%" && for /f %h in (sha256.txt) do for /f "delims=" %l in (checksums.txt) do if /i "%l"=="%h  v2-windows-amd64.zip" (tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh)'
+              )
+              Write-Host "Prototype cmd.exe lines:`n$($protoCmdLines -join "`n")"
+              $protoFails = Run-InteractiveCmdMatrix 'PROTO-FIX' $protoCmdLines $baseUrl $root
+              Write-Host "PROTO-FIX cmd.exe matrix failed cases: [$($protoFails -join ', ')]"
+            }
+
+            Write-Host "`n================================================================"
+            Write-Host "PART D: PS 5.1 / PS 7 (ALIASES ABSENT) & GIT BASH LOOPBACK + HOSTED"
+            Write-Host "================================================================"
+            $removeAliases = 'Remove-Item Alias:irm,Alias:iex -Force -ErrorAction SilentlyContinue; '
+            $bashExe = 'C:\Program Files\Git\bin\bash.exe'
+
+            # Hosted unavailable quick check (PS 5.1 + PS 7 + Git Bash)
+            $hostedPs = Join-Path $root 'hosted-ps.ps1'
+            [IO.File]::WriteAllText($hostedPs, $removeAliases + $psInstallLine + "`n", [Text.UTF8Encoding]::new($false))
+            $rH51 = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$hostedPs`"" (Join-Path $root 'Work With Space\h-ps51') (Join-Path $root 'Profiles With Space\h-ps51')
+            Assert-Check 'Hosted unavailable PS 5.1 (irm/iex removed)' ($rH51.ExitCode -eq 0 -and $rH51.Combined -match 'No Windows installer yet') "exit=$($rH51.ExitCode) out=$($rH51.Combined)"
+            $rH7 = Invoke-Isolated 'pwsh.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$hostedPs`"" (Join-Path $root 'Work With Space\h-ps7') (Join-Path $root 'Profiles With Space\h-ps7')
+            Assert-Check 'Hosted unavailable PS 7 (irm/iex removed)' ($rH7.ExitCode -eq 0 -and $rH7.Combined -match 'No Windows installer yet') "exit=$($rH7.ExitCode) out=$($rH7.Combined)"
+
+            # Local synthetic loopback fixture: PS 5.1, PS 7, Git Bash
+            $localPsLine = $psInstallLine.Replace('https://v2.video', $baseUrl)
+            $localPsScript = Join-Path $root 'local-ps.ps1'
+            [IO.File]::WriteAllText($localPsScript, $removeAliases + $localPsLine + "`n", [Text.UTF8Encoding]::new($false))
+
+            # PS 5.1
+            $p51 = Join-Path $root 'Profiles With Space\synth-ps51'
+            $w51 = Join-Path $root 'Work With Space\synth-ps51'
+            Set-RawUserPath @{ Exists = $true; Value = 'C:\V2KeepPS51'; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $r51 = Invoke-Isolated 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$localPsScript`"" $w51 $p51
+            $path51 = (Get-RawUserPath).Value
+            $f51 = Invoke-Isolated 'powershell.exe' '-NoProfile -Command "v2 --version"' $w51 $p51 @{ Path = (Get-FreshTerminalPath) }
+            Assert-Check 'Loopback PS 5.1 (irm/iex removed): install + PATH + setup + fresh terminal' `
+              ($r51.ExitCode -eq 0 -and (Test-Path "$p51\.local\bin\v2.exe") -and (Test-Path "$p51\AppData\Roaming\v2\setup-version") -and ($path51 -split ';') -contains 'C:\V2KeepPS51' -and ($path51 -split ';') -contains "$p51\.local\bin" -and $f51.ExitCode -eq 0 -and $f51.Combined -match 'v0\.12\.99') `
+              "exit=$($r51.ExitCode) freshOut=$($f51.Combined)"
+
+            # PS 7
+            $p7 = Join-Path $root 'Profiles With Space\synth-ps7'
+            $w7 = Join-Path $root 'Work With Space\synth-ps7'
+            Set-RawUserPath @{ Exists = $true; Value = 'C:\V2KeepPS7'; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $r7 = Invoke-Isolated 'pwsh.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$localPsScript`"" $w7 $p7
+            $path7 = (Get-RawUserPath).Value
+            $f7 = Invoke-Isolated 'pwsh.exe' '-NoProfile -Command "v2 --version"' $w7 $p7 @{ Path = (Get-FreshTerminalPath) }
+            Assert-Check 'Loopback PS 7 (irm/iex removed): install + PATH + setup + fresh terminal' `
+              ($r7.ExitCode -eq 0 -and (Test-Path "$p7\.local\bin\v2.exe") -and (Test-Path "$p7\AppData\Roaming\v2\setup-version") -and ($path7 -split ';') -contains 'C:\V2KeepPS7' -and ($path7 -split ';') -contains "$p7\.local\bin" -and $f7.ExitCode -eq 0 -and $f7.Combined -match 'v0\.12\.99') `
+              "exit=$($r7.ExitCode) freshOut=$($f7.Combined)"
+
+            # Git Bash wrapper
+            $pGB = Join-Path $root 'Profiles With Space\synth-gitbash'
+            $wGB = Join-Path $root 'Work With Space\synth-gitbash'
+            Set-RawUserPath @{ Exists = $true; Value = 'C:\V2KeepGitBash'; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            $shGB = Join-Path $root 'synth-gitbash.sh'
+            [IO.File]::WriteAllText($shGB, "powershell.exe -NoProfile -Command '$localPsLine'`n", [Text.UTF8Encoding]::new($false))
+            $rGB = Invoke-Isolated $bashExe "`"$shGB`"" $wGB $pGB
+            $pathGB = (Get-RawUserPath).Value
+            $fGB = Invoke-Isolated $bashExe '-c "v2 --version"' $wGB $pGB @{ Path = (Get-FreshTerminalPath) }
+            Assert-Check 'Loopback Git Bash wrapper: install + PATH + setup + fresh Git Bash' `
+              ($rGB.ExitCode -eq 0 -and (Test-Path "$pGB\.local\bin\v2.exe") -and (Test-Path "$pGB\AppData\Roaming\v2\setup-version") -and ($pathGB -split ';') -contains 'C:\V2KeepGitBash' -and ($pathGB -split ';') -contains "$pGB\.local\bin" -and $fGB.ExitCode -eq 0 -and $fGB.Combined -match 'v0\.12\.99') `
+              "exit=$($rGB.ExitCode) freshOut=$($fGB.Combined)"
+          } finally {
+            if ($srvProc -and -not $srvProc.HasExited) {
+              Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+              Write-Host "Stopped loopback fixture server PID=$($srvProc.Id)"
+            }
+            Set-RawUserPath $origUserPath
+            Write-Host "Restored original HKCU Environment\Path"
+          }
+
+          Write-Host "`n================================================================"
+          Write-Host "FOCUSED INSTALL RERUN SUMMARY: passed=$passN failed=$($fails.Count)"
+          Write-Host "================================================================"
+          foreach ($f in $fails) { Write-Host "FAILURE: $f" }
+          if ($fails.Count -gt 0) {
+            throw "Focused install rerun recorded $($fails.Count) failure(s)"
+          }
