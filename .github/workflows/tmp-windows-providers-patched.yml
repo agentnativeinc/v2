@@ -1,0 +1,784 @@
+name: tmp-windows-providers-patched
+
+on:
+  push:
+    branches: [tmp/win-providers-patched-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-providers-patched:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: choco install ffmpeg -y --no-progress
+
+      - name: Build page, v2.exe, and install official Windows provider CLIs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $toolsRoot = Join-Path $env:RUNNER_TEMP 'v2-provider-tools'
+          $v2BinDir = Join-Path $toolsRoot 'v2bin'
+          $npmPrefix = Join-Path $toolsRoot 'npm-prefix'
+          $ocPrefix = Join-Path $toolsRoot 'opencode-prefix'
+          New-Item -ItemType Directory -Force -Path $v2BinDir, $npmPrefix, $ocPrefix | Out-Null
+
+          $v2Exe = Join-Path $v2BinDir 'v2.exe'
+          go build -trimpath -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+
+          npm install --prefix $npmPrefix --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+          if ($LASTEXITCODE -ne 0) { throw "npm install official CLIs failed" }
+
+          $npmBin = Join-Path $npmPrefix 'node_modules\.bin'
+          Write-Host "Installed shims in ${npmBin}:"
+          Get-ChildItem $npmBin | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+
+          Write-Host "HEAD: $(git rev-parse HEAD)"
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          Write-Host "Go: $(go version) ($(go env GOOS)/$(go env GOARCH))"
+          Write-Host "Node: $(node --version), npm: $(npm --version)"
+          Write-Host "Git: $(git --version)"
+          Write-Host "FFmpeg: $((ffmpeg -version | Select-Object -First 1))"
+          & 'C:\Program Files\Git\bin\bash.exe' -lc 'bash --version | head -n 1; uname -a'
+
+          $claudeCmd = Join-Path $npmBin 'claude.cmd'
+          $codexCmd = Join-Path $npmBin 'codex.cmd'
+          $claudeVer = (& $claudeCmd --version | Out-String).Trim()
+          $codexVer = (& $codexCmd --version | Out-String).Trim()
+          Write-Host "=== claude --version ===`n$claudeVer"
+          if ($claudeVer -notmatch '2\.1\.358') { throw "Unexpected Claude Code version: $claudeVer" }
+          Write-Host "=== codex --version ===`n$codexVer"
+          if ($codexVer -notmatch '0\.180\.0') { throw "Unexpected Codex version: $codexVer" }
+
+          Write-Host "=== claude plugin --help ==="
+          & $claudeCmd plugin --help | Select-Object -First 35
+          Write-Host "=== claude mcp --help ==="
+          & $claudeCmd mcp --help | Select-Object -First 30
+          Write-Host "=== codex plugin --help ==="
+          & $codexCmd plugin --help | Select-Object -First 30
+          Write-Host "=== codex mcp add --help ==="
+          & $codexCmd mcp add --help | Select-Object -First 30
+
+          $ocBin = ''
+          try {
+            $oldPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $ocInstallOut = (& npm install --prefix $ocPrefix --no-audit --no-fund opencode-ai 2>&1 | Out-String)
+            $ocExit = $LASTEXITCODE
+            $ErrorActionPreference = $oldPref
+            Write-Host "=== opencode-ai npm install exit=$ocExit ==="
+            if ($ocExit -eq 0) {
+              $cand = Join-Path $ocPrefix 'node_modules\.bin\opencode.cmd'
+              if (Test-Path $cand) {
+                $ocBin = $cand
+                Write-Host "OpenCode shim installed: $ocBin"
+              }
+            } else {
+              Write-Host "OpenCode npm install unavailable (non-fatal): $($ocInstallOut.Substring(0, [Math]::Min(400, $ocInstallOut.Length)))"
+            }
+          } catch {
+            Write-Host "OpenCode npm install skipped (non-fatal): $_"
+          }
+
+          "V2_EXE=$v2Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "NPM_BIN=$npmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "OPENCODE_CMD=$ocBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Run all seven TestWindows e2e tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $log = Join-Path $env:RUNNER_TEMP 'windows-e2e-seven.log'
+          go test -count=1 -timeout 20m -v -run '^TestWindows' ./e2e/ | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw "go test -run ^TestWindows failed with exit $LASTEXITCODE" }
+
+          $out = Get-Content -Raw $log
+          $required = @(
+            'TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF',
+            'TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF',
+            'TestWindowsIncomingProtectedPathAliasesRefused',
+            'TestWindowsUpdateReplacesRunningExeFromZip',
+            'TestWindowsLockContentionSerializesConcurrentSaves',
+            'TestWindowsSetupPassesCodexHome',
+            'TestWindowsSessionStartHookUsesOSLoginPath'
+          )
+          $missing = @()
+          foreach ($name in $required) {
+            if ($out -notmatch "(?m)^--- PASS: $name \(") {
+              $missing += $name
+            }
+          }
+          if ($missing.Count -gt 0) {
+            throw "Missing explicit PASS for TestWindows tests: $($missing -join ', ')"
+          }
+          Write-Host "ALL 7 TestWindows e2e tests explicitly PASSED."
+
+      - name: Run hard-asserted Windows provider validation matrix
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $repoRoot = (Get-Location).Path
+          $v2Exe = $env:V2_EXE
+          $npmBin = $env:NPM_BIN
+          $ocCmd = $env:OPENCODE_CMD
+          $basePath = $env:Path
+          $runRoot = Join-Path $env:RUNNER_TEMP "v2-prov-patched-$([guid]::NewGuid())"
+          $noBrowserDir = Join-Path $runRoot 'no-browser'
+          New-Item -ItemType Directory -Force -Path $runRoot, $noBrowserDir | Out-Null
+          [IO.File]::WriteAllText((Join-Path $noBrowserDir 'explorer.cmd'), "@exit /b 0`r`n", [Text.UTF8Encoding]::new($false))
+
+          $failures = New-Object System.Collections.Generic.List[string]
+          $passCount = 0
+
+          function Assert-True([string]$Label, [bool]$Cond, [string]$Detail = '') {
+            if ($Cond) {
+              $script:passCount++
+              if ($Detail) { Write-Host "[PASS] $Label ($Detail)" } else { Write-Host "[PASS] $Label" }
+            } else {
+              $msg = if ($Detail) { "$Label -- $Detail" } else { $Label }
+              Write-Host "[FAIL] $msg"
+              $script:failures.Add($msg)
+            }
+          }
+
+          function Redact([string]$Text) {
+            if (-not $Text) { return '' }
+            $t = [regex]::Replace($Text, 'https?://[^\s"''<>]+', {
+              param($m)
+              $u = $m.Value
+              if ($u -match '^https://(v2\.video/mcp|v2\.video/install\.(sh|ps1)|github\.com/agentnativeinc/v2([/#].*)?)$|^http://127\.0\.0\.1:1/?$') {
+                return $u
+              }
+              return '<redacted-url>'
+            })
+            $t = $t -replace '(?i)(bearer\s+|token["=:\s]+|code_challenge=|state=|client_id=|redirect_uri=)[^\s&",}]+', '$1<redacted>'
+            return $t
+          }
+
+          function Get-NormalizedInfo([string]$Path) {
+            $raw = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false))
+            $norm = $raw -replace "`r`n", "`n"
+            $bytes = [Text.Encoding]::UTF8.GetBytes($norm)
+            $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+            return [pscustomobject]@{ Text = $norm; Sha256 = $sha; Length = $bytes.Length }
+          }
+
+          function Compare-NormalizedFiles([string]$CachedPath, [string]$SourcePath) {
+            $a = Get-NormalizedInfo $CachedPath
+            $b = Get-NormalizedInfo $SourcePath
+            return [pscustomobject]@{
+              Equal     = ($a.Text -ceq $b.Text)
+              CachedSha = $a.Sha256
+              SourceSha = $b.Sha256
+              CachedLen = $a.Length
+              SourceLen = $b.Length
+            }
+          }
+
+          function New-IsolatedProfile([string]$Label, [string]$HomeSubdir = 'home') {
+            $p = Join-Path $runRoot $Label
+            $homeDir = Join-Path $p $HomeSubdir
+            $appData = Join-Path $p 'appdata'
+            $localAppData = Join-Path $p 'localappdata'
+            $xdg = Join-Path $p 'xdg'
+            $gitCfg = Join-Path $p 'empty.gitconfig'
+            New-Item -ItemType Directory -Force -Path $homeDir, $appData, $localAppData, $xdg | Out-Null
+            [IO.File]::WriteAllText($gitCfg, "", [Text.UTF8Encoding]::new($false))
+            return [pscustomobject]@{
+              Root         = $p
+              Home         = $homeDir
+              AppData      = $appData
+              LocalAppData = $localAppData
+              Xdg          = $xdg
+              GitCfg       = $gitCfg
+              ClaudeDir    = Join-Path $homeDir '.claude'
+              CodexDir     = Join-Path $homeDir '.codex'
+            }
+          }
+
+          function Invoke-Bounded {
+            param(
+              [string]$FilePath,
+              [string[]]$Arguments = @(),
+              [hashtable]$Env = @{},
+              [string]$WorkDir = $runRoot,
+              [int]$TimeoutSec = 45
+            )
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $quoted = $Arguments | ForEach-Object {
+              if ($_ -match '[\s"&|<>^]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+            }
+            if ($FilePath -match '\.(cmd|bat)$') {
+              $psi.FileName = $env:ComSpec
+              $argTail = ($quoted -join ' ')
+              $psi.Arguments = "/d /c `"`"$FilePath`" $argTail`""
+            } else {
+              $psi.FileName = $FilePath
+              $psi.Arguments = ($quoted -join ' ')
+            }
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            foreach ($drop in @('GITHUB_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME')) {
+              if ($psi.EnvironmentVariables.ContainsKey($drop)) { $psi.EnvironmentVariables.Remove($drop) }
+            }
+            foreach ($k in $Env.Keys) {
+              if ($null -eq $Env[$k]) {
+                if ($psi.EnvironmentVariables.ContainsKey($k)) { $psi.EnvironmentVariables.Remove($k) }
+              } else {
+                $psi.EnvironmentVariables[$k] = [string]$Env[$k]
+              }
+            }
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $psi
+            [void]$proc.Start()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $exited = $proc.WaitForExit($TimeoutSec * 1000)
+            $timedOut = -not $exited
+            if ($timedOut) {
+              & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
+              $proc.WaitForExit(5000) | Out-Null
+            }
+            $stdout = Redact($outTask.GetAwaiter().GetResult())
+            $stderr = Redact($errTask.GetAwaiter().GetResult())
+            $code = if ($timedOut) { 124 } else { $proc.ExitCode }
+            return [pscustomobject]@{ ExitCode = $code; TimedOut = $timedOut; Stdout = $stdout; Stderr = $stderr }
+          }
+
+          function Invoke-PS([string]$Snippet, [hashtable]$Env, [string]$WorkDir, [int]$TimeoutSec = 15) {
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Snippet))
+            return Invoke-Bounded 'powershell.exe' @('-NoProfile', '-NonInteractive', '-EncodedCommand', $b64) $Env $WorkDir $TimeoutSec
+          }
+
+          function Profile-Env {
+            param(
+              $Prof,
+              [string]$PathValue,
+              [switch]$ExplicitConfigEnv,
+              [string]$CustomCodexHome = '',
+              [switch]$NoBrowser
+            )
+            $drive = [IO.Path]::GetPathRoot($Prof.Home).TrimEnd('\')
+            $homePath = $Prof.Home.Substring($drive.Length)
+            $effPath = if ($NoBrowser) { "$noBrowserDir;$PathValue" } else { $PathValue }
+            $e = @{
+              HOME                = $Prof.Home
+              USERPROFILE         = $Prof.Home
+              HOMEDRIVE           = $drive
+              HOMEPATH            = $homePath
+              APPDATA             = $Prof.AppData
+              LOCALAPPDATA        = $Prof.LocalAppData
+              XDG_CONFIG_HOME     = $Prof.Xdg
+              GIT_CONFIG_GLOBAL   = $Prof.GitCfg
+              GIT_CONFIG_NOSYSTEM = '1'
+              V2_SERVER           = 'http://127.0.0.1:1'
+              PATH                = $effPath
+              CLAUDE_CONFIG_DIR   = if ($ExplicitConfigEnv) { $Prof.ClaudeDir } else { $null }
+              CODEX_HOME          = if ($CustomCodexHome) { $CustomCodexHome } elseif ($ExplicitConfigEnv) { $Prof.CodexDir } else { $null }
+            }
+            if ($NoBrowser) {
+              $e['BROWSER'] = 'cmd /c exit 0'
+              $e['NO_BROWSER'] = '1'
+            }
+            return $e
+          }
+
+          function Log-Result([string]$Title, $Res) {
+            Write-Host ">>> $Title | exit=$($Res.ExitCode) timedOut=$($Res.TimedOut)"
+            if ($Res.Stdout.Trim()) { Write-Host "STDOUT:`n$($Res.Stdout.TrimEnd())" }
+            if ($Res.Stderr.Trim()) { Write-Host "STDERR:`n$($Res.Stderr.TrimEnd())" }
+          }
+
+          function Assert-CodexPluginEnabled([string]$Label, $ListRes) {
+            Assert-True "$Label codex plugin list exit=0" ($ListRes.ExitCode -eq 0 -and -not $ListRes.TimedOut) "exit=$($ListRes.ExitCode)"
+            $found = $false
+            try {
+              $json = $ListRes.Stdout | ConvertFrom-Json
+              $item = $json.installed | Where-Object { $_.pluginId -eq 'v2@agentnativeinc' } | Select-Object -First 1
+              if ($item -and $item.installed -eq $true -and $item.enabled -eq $true) { $found = $true }
+              Assert-True "$Label codex plugin list confirms v2@agentnativeinc installed+enabled" $found "item=$(if ($item) { "installed=$($item.installed),enabled=$($item.enabled),ver=$($item.version)" } else { 'missing' })"
+            } catch {
+              Assert-True "$Label codex plugin list JSON parse" $false "$_"
+            }
+          }
+
+          function Assert-ClaudePluginEnabled([string]$Label, $ListRes) {
+            Assert-True "$Label claude plugin list exit=0" ($ListRes.ExitCode -eq 0 -and -not $ListRes.TimedOut) "exit=$($ListRes.ExitCode)"
+            $ok = ($ListRes.Stdout -match '(?s)v2@agentnativeinc.*?Status:[^\r\n]*enabled')
+            Assert-True "$Label claude plugin list confirms v2@agentnativeinc installed+enabled" $ok
+          }
+
+          $pathWithClis = "$npmBin;$basePath"
+          $claudeCmd = Join-Path $npmBin 'claude.cmd'
+          $codexCmd = Join-Path $npmBin 'codex.cmd'
+          $bashExe = 'C:\Program Files\Git\bin\bash.exe'
+          $runnerDefaultCodex = Join-Path $env:USERPROFILE '.codex'
+          $runnerDefaultClaude = Join-Path $env:USERPROFILE '.claude'
+          $runnerCodexExistedBefore = Test-Path $runnerDefaultCodex
+          $runnerClaudeExistedBefore = Test-Path $runnerDefaultClaude
+          Write-Host "Runner default before: .codex=$runnerCodexExistedBefore ($runnerDefaultCodex), .claude=$runnerClaudeExistedBefore ($runnerDefaultClaude)"
+
+          try {
+            Write-Host "================================================================"
+            Write-Host "CASE 1A: Claude 2.1.358 on PATH (.cmd) - USERPROFILE default (CLAUDE_CONFIG_DIR unset)"
+            Write-Host "================================================================"
+            $p1a = New-IsolatedProfile '1a-claude-path'
+            New-Item -ItemType Directory -Force -Path $p1a.ClaudeDir | Out-Null
+            $e1a = Profile-Env $p1a $pathWithClis
+            $r1a1 = Invoke-Bounded $v2Exe @('setup') $e1a $p1a.Root 60
+            Log-Result '1A v2 setup (first)' $r1a1
+            $r1a2 = Invoke-Bounded $v2Exe @('setup') $e1a $p1a.Root 60
+            Log-Result '1A v2 setup (repeat)' $r1a2
+            $r1aL = Invoke-Bounded $claudeCmd @('plugin', 'list') $e1a $p1a.Root 30
+            Log-Result '1A claude plugin list' $r1aL
+            Assert-True '1A first setup installed plugin' ($r1a1.ExitCode -eq 0 -and $r1a1.Stdout -match 'Claude Code: installed plugin \(v2@agentnativeinc\)')
+            Assert-True '1A repeat setup already installed' ($r1a2.ExitCode -eq 0 -and $r1a2.Stdout -match 'Claude Code: v2 plugin already installed')
+            Assert-ClaudePluginEnabled '1A' $r1aL
+            Assert-True '1A no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1a.ClaudeDir 'skills\v2\SKILL.md')))
+            Assert-True '1A plugin files written in isolated .claude' ((Test-Path (Join-Path $p1a.ClaudeDir 'plugins\installed_plugins.json')) -and (Test-Path (Join-Path $p1a.ClaudeDir 'settings.json')))
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1B: Claude 2.1.358 ONLY in %USERPROFILE%\.local\bin\claude.cmd (off PATH)"
+            Write-Host "================================================================"
+            $p1b = New-IsolatedProfile '1b-claude-localbin'
+            New-Item -ItemType Directory -Force -Path $p1b.ClaudeDir, (Join-Path $p1b.Home '.local\bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $p1b.Home '.local\bin\claude.cmd'), "@call `"$claudeCmd`" %*`r`n", [Text.UTF8Encoding]::new($false))
+            $e1b = Profile-Env $p1b $basePath
+            $r1b1 = Invoke-Bounded $v2Exe @('setup') $e1b $p1b.Root 60
+            Log-Result '1B v2 setup (first, local-bin)' $r1b1
+            $r1b2 = Invoke-Bounded $v2Exe @('setup') $e1b $p1b.Root 60
+            Log-Result '1B v2 setup (repeat, local-bin)' $r1b2
+            $r1bL = Invoke-Bounded $claudeCmd @('plugin', 'list') $e1b $p1b.Root 30
+            Log-Result '1B claude plugin list' $r1bL
+            Assert-True '1B first setup installed plugin' ($r1b1.ExitCode -eq 0 -and $r1b1.Stdout -match 'Claude Code: installed plugin \(v2@agentnativeinc\)')
+            Assert-True '1B repeat setup already installed' ($r1b2.ExitCode -eq 0 -and $r1b2.Stdout -match 'Claude Code: v2 plugin already installed')
+            Assert-ClaudePluginEnabled '1B' $r1bL
+            Assert-True '1B no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1b.ClaudeDir 'skills\v2\SKILL.md')))
+            Assert-True '1B plugin files written in isolated .claude' (Test-Path (Join-Path $p1b.ClaudeDir 'plugins\installed_plugins.json'))
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1C: Codex 0.180.0 on PATH (.cmd) - USERPROFILE default (CODEX_HOME UNSET)"
+            Write-Host "================================================================"
+            $p1c = New-IsolatedProfile '1c-codex-path'
+            New-Item -ItemType Directory -Force -Path $p1c.CodexDir | Out-Null
+            $e1c = Profile-Env $p1c $pathWithClis
+            $r1c1 = Invoke-Bounded $v2Exe @('setup') $e1c $p1c.Root 60
+            Log-Result '1C v2 setup (first, CODEX_HOME unset)' $r1c1
+            $r1c2 = Invoke-Bounded $v2Exe @('setup') $e1c $p1c.Root 60
+            Log-Result '1C v2 setup (repeat, CODEX_HOME unset)' $r1c2
+            $e1cCheck = Profile-Env $p1c $pathWithClis -ExplicitConfigEnv
+            $r1cL = Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e1cCheck $p1c.Root 30
+            Log-Result '1C codex plugin list --json (with CODEX_HOME=isolated)' $r1cL
+            $cfg1c = Join-Path $p1c.CodexDir 'config.toml'
+            if (Test-Path $cfg1c) { Write-Host "1C config.toml:`n$(Redact (Get-Content -Raw $cfg1c))" }
+            Assert-True '1C first setup installed plugin' ($r1c1.ExitCode -eq 0 -and $r1c1.Stdout -match 'Codex: installed plugin \(v2@agentnativeinc\)')
+            Assert-True '1C repeat setup already installed' ($r1c2.ExitCode -eq 0 -and $r1c2.Stdout -match 'Codex: v2 plugin already installed')
+            Assert-CodexPluginEnabled '1C' $r1cL
+            Assert-True '1C no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1c.CodexDir 'skills\v2\SKILL.md')))
+            $cache1c = Get-ChildItem -Recurse -Force (Join-Path $p1c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Assert-True '1C plugin files written in isolated .codex' ((Test-Path $cfg1c) -and ($null -ne $cache1c)) "cache=$(if ($cache1c) { $cache1c.FullName } else { 'none' })"
+            if (-not $runnerCodexExistedBefore) {
+              Assert-True '1C no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1D: Codex 0.180.0 ONLY in %USERPROFILE%\.local\bin\codex.cmd (off PATH, CODEX_HOME UNSET)"
+            Write-Host "================================================================"
+            $p1d = New-IsolatedProfile '1d-codex-localbin'
+            New-Item -ItemType Directory -Force -Path $p1d.CodexDir, (Join-Path $p1d.Home '.local\bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $p1d.Home '.local\bin\codex.cmd'), "@call `"$codexCmd`" %*`r`n", [Text.UTF8Encoding]::new($false))
+            $e1d = Profile-Env $p1d $basePath
+            $r1d1 = Invoke-Bounded $v2Exe @('setup') $e1d $p1d.Root 60
+            Log-Result '1D v2 setup (first, local-bin, CODEX_HOME unset)' $r1d1
+            $r1d2 = Invoke-Bounded $v2Exe @('setup') $e1d $p1d.Root 60
+            Log-Result '1D v2 setup (repeat, local-bin, CODEX_HOME unset)' $r1d2
+            $e1dCheck = Profile-Env $p1d $basePath -ExplicitConfigEnv
+            $r1dL = Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e1dCheck $p1d.Root 30
+            Log-Result '1D codex plugin list --json (with CODEX_HOME=isolated)' $r1dL
+            Assert-True '1D first setup installed plugin' ($r1d1.ExitCode -eq 0 -and $r1d1.Stdout -match 'Codex: installed plugin \(v2@agentnativeinc\)')
+            Assert-True '1D repeat setup already installed' ($r1d2.ExitCode -eq 0 -and $r1d2.Stdout -match 'Codex: v2 plugin already installed')
+            Assert-CodexPluginEnabled '1D' $r1dL
+            Assert-True '1D no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1d.CodexDir 'skills\v2\SKILL.md')))
+            Assert-True '1D plugin files written in isolated .codex' (Test-Path (Join-Path $p1d.CodexDir 'config.toml'))
+            if (-not $runnerCodexExistedBefore) {
+              Assert-True '1D no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1E: Codex 0.180.0 on PATH with EXPLICIT custom CODEX_HOME"
+            Write-Host "================================================================"
+            $p1e = New-IsolatedProfile '1e-codex-explicit-home'
+            $customCodexHome = Join-Path $p1e.Root 'custom-codex-home'
+            New-Item -ItemType Directory -Force -Path $customCodexHome | Out-Null
+            $e1e = Profile-Env $p1e $pathWithClis -CustomCodexHome $customCodexHome
+            $r1e1 = Invoke-Bounded $v2Exe @('setup') $e1e $p1e.Root 60
+            Log-Result '1E v2 setup (first, explicit CODEX_HOME)' $r1e1
+            $r1e2 = Invoke-Bounded $v2Exe @('setup') $e1e $p1e.Root 60
+            Log-Result '1E v2 setup (repeat, explicit CODEX_HOME)' $r1e2
+            $r1eL = Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e1e $p1e.Root 30
+            Log-Result '1E codex plugin list --json (explicit CODEX_HOME)' $r1eL
+            Assert-True '1E first setup installed plugin' ($r1e1.ExitCode -eq 0 -and $r1e1.Stdout -match 'Codex: installed plugin \(v2@agentnativeinc\)')
+            Assert-True '1E repeat setup already installed' ($r1e2.ExitCode -eq 0 -and $r1e2.Stdout -match 'Codex: v2 plugin already installed')
+            Assert-CodexPluginEnabled '1E' $r1eL
+            Assert-True '1E no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $customCodexHome 'skills\v2\SKILL.md')))
+            Assert-True '1E files written in custom CODEX_HOME, not default .codex' ((Test-Path (Join-Path $customCodexHome 'config.toml')) -and (-not (Test-Path $p1e.CodexDir)))
+            if (-not $runnerCodexExistedBefore) {
+              Assert-True '1E no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2A: Direct Claude PUBLISHED marketplace (agentnativeinc/v2 main)"
+            Write-Host "================================================================"
+            $p2a = New-IsolatedProfile '2a-claude-published'
+            New-Item -ItemType Directory -Force -Path $p2a.ClaudeDir | Out-Null
+            $e2a = Profile-Env $p2a $pathWithClis -ExplicitConfigEnv
+            $r2aI = Invoke-Bounded $claudeCmd @('plugin', 'install', 'v2', '--marketplace', 'agentnativeinc/v2', '--scope', 'user') $e2a $p2a.Root 45
+            Log-Result '2A claude plugin install (published main)' $r2aI
+            $r2aL = Invoke-Bounded $claudeCmd @('plugin', 'list') $e2a $p2a.Root 30
+            Log-Result '2A claude plugin list' $r2aL
+            Assert-True '2A install exit=0' ($r2aI.ExitCode -eq 0)
+            Assert-ClaudePluginEnabled '2A' $r2aL
+            $cache2a = Join-Path $p2a.ClaudeDir 'plugins\cache'
+            $pubClaudeHook = Get-ChildItem -Recurse -Force $cache2a -Filter 'session-start.sh' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $pubClaudeSkill = Get-ChildItem -Recurse -Force $cache2a -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $pubClaudeLogin = Get-ChildItem -Recurse -Force $cache2a -Filter 'login.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Assert-True '2A published cached files present' ($null -ne $pubClaudeHook -and $null -ne $pubClaudeSkill -and $null -ne $pubClaudeLogin)
+            if ($pubClaudeHook -and $pubClaudeSkill -and $pubClaudeLogin) {
+              $cmp2aHook = Compare-NormalizedFiles $pubClaudeHook.FullName (Join-Path $repoRoot 'plugin\claude\session-start.sh')
+              $cmp2aSkill = Compare-NormalizedFiles $pubClaudeSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
+              $cmp2aLogin = Compare-NormalizedFiles $pubClaudeLogin.FullName (Join-Path $repoRoot 'plugin\commands\login.md')
+              Write-Host "2A published vs patched b18226b (normalized LF):"
+              Write-Host "  session-start.sh equal=$($cmp2aHook.Equal) pub=$($cmp2aHook.CachedSha) patched=$($cmp2aHook.SourceSha)"
+              Write-Host "  SKILL.md         equal=$($cmp2aSkill.Equal) pub=$($cmp2aSkill.CachedSha) patched=$($cmp2aSkill.SourceSha)"
+              Write-Host "  login.md         equal=$($cmp2aLogin.Equal) pub=$($cmp2aLogin.CachedSha) patched=$($cmp2aLogin.SourceSha)"
+              Assert-True '2A published payload differs from patched b18226b (confirms published main fetched)' ((-not $cmp2aHook.Equal) -and (-not $cmp2aSkill.Equal) -and (-not $cmp2aLogin.Equal))
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2B: Direct Claude PATCHED LOCAL marketplace (b18226b checkout)"
+            Write-Host "================================================================"
+            $p2b = New-IsolatedProfile '2b-claude-patched'
+            New-Item -ItemType Directory -Force -Path $p2b.ClaudeDir | Out-Null
+            $e2b = Profile-Env $p2b $pathWithClis -ExplicitConfigEnv
+            $r2bM = Invoke-Bounded $claudeCmd @('plugin', 'marketplace', 'add', $repoRoot) $e2b $p2b.Root 45
+            Log-Result '2B claude plugin marketplace add (local patched)' $r2bM
+            $r2bI = Invoke-Bounded $claudeCmd @('plugin', 'install', 'v2@agentnativeinc', '--scope', 'user') $e2b $p2b.Root 45
+            Log-Result '2B claude plugin install v2@agentnativeinc' $r2bI
+            $r2bL = Invoke-Bounded $claudeCmd @('plugin', 'list') $e2b $p2b.Root 30
+            Log-Result '2B claude plugin list' $r2bL
+            Assert-True '2B marketplace add + install exit=0' ($r2bM.ExitCode -eq 0 -and $r2bI.ExitCode -eq 0)
+            Assert-ClaudePluginEnabled '2B' $r2bL
+            $cache2b = Join-Path $p2b.ClaudeDir 'plugins\cache'
+            $patClaudeHook = Get-ChildItem -Recurse -Force $cache2b -Filter 'session-start.sh' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $patClaudeSkill = Get-ChildItem -Recurse -Force $cache2b -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $patClaudeLogin = Get-ChildItem -Recurse -Force $cache2b -Filter 'login.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Assert-True '2B patched cached files present' ($null -ne $patClaudeHook -and $null -ne $patClaudeSkill -and $null -ne $patClaudeLogin)
+            if ($patClaudeHook -and $patClaudeSkill -and $patClaudeLogin) {
+              $cmp2bHook = Compare-NormalizedFiles $patClaudeHook.FullName (Join-Path $repoRoot 'plugin\claude\session-start.sh')
+              $cmp2bSkill = Compare-NormalizedFiles $patClaudeSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
+              $cmp2bLogin = Compare-NormalizedFiles $patClaudeLogin.FullName (Join-Path $repoRoot 'plugin\commands\login.md')
+              Write-Host "2B local patched vs b18226b checkout (normalized LF):"
+              Write-Host "  session-start.sh equal=$($cmp2bHook.Equal) cached=$($cmp2bHook.CachedSha) src=$($cmp2bHook.SourceSha)"
+              Write-Host "  SKILL.md         equal=$($cmp2bSkill.Equal) cached=$($cmp2bSkill.CachedSha) src=$($cmp2bSkill.SourceSha)"
+              Write-Host "  login.md         equal=$($cmp2bLogin.Equal) cached=$($cmp2bLogin.CachedSha) src=$($cmp2bLogin.SourceSha)"
+              Assert-True '2B cached session-start.sh matches patched b18226b bytes (EOL-normalized)' $cmp2bHook.Equal
+              Assert-True '2B cached SKILL.md matches patched b18226b bytes (EOL-normalized)' $cmp2bSkill.Equal
+              Assert-True '2B cached login.md matches patched b18226b bytes (EOL-normalized)' $cmp2bLogin.Equal
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2C: Direct Codex PUBLISHED marketplace (agentnativeinc/v2 main)"
+            Write-Host "================================================================"
+            $p2c = New-IsolatedProfile '2c-codex-published'
+            New-Item -ItemType Directory -Force -Path $p2c.CodexDir | Out-Null
+            $e2c = Profile-Env $p2c $pathWithClis -ExplicitConfigEnv
+            $r2cM = Invoke-Bounded $codexCmd @('plugin', 'marketplace', 'add', 'agentnativeinc/v2') $e2c $p2c.Root 45
+            Log-Result '2C codex plugin marketplace add agentnativeinc/v2' $r2cM
+            $r2cI = Invoke-Bounded $codexCmd @('plugin', 'add', 'v2@agentnativeinc') $e2c $p2c.Root 45
+            Log-Result '2C codex plugin add v2@agentnativeinc' $r2cI
+            $r2cL = Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e2c $p2c.Root 30
+            Log-Result '2C codex plugin list --json' $r2cL
+            Assert-True '2C marketplace add + plugin add exit=0' ($r2cM.ExitCode -eq 0 -and $r2cI.ExitCode -eq 0)
+            Assert-CodexPluginEnabled '2C' $r2cL
+            $pubCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Assert-True '2C published cached SKILL.md present' ($null -ne $pubCodexSkill)
+            if ($pubCodexSkill) {
+              $cmp2cSkill = Compare-NormalizedFiles $pubCodexSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
+              Write-Host "2C Codex published vs patched b18226b SKILL.md equal=$($cmp2cSkill.Equal) pub=$($cmp2cSkill.CachedSha) patched=$($cmp2cSkill.SourceSha)"
+              Assert-True '2C Codex published SKILL.md differs from patched b18226b' (-not $cmp2cSkill.Equal)
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2D: Direct Codex PATCHED LOCAL marketplace (b18226b checkout)"
+            Write-Host "================================================================"
+            $p2d = New-IsolatedProfile '2d-codex-patched'
+            New-Item -ItemType Directory -Force -Path $p2d.CodexDir | Out-Null
+            $e2d = Profile-Env $p2d $pathWithClis -ExplicitConfigEnv
+            $r2dM = Invoke-Bounded $codexCmd @('plugin', 'marketplace', 'add', $repoRoot) $e2d $p2d.Root 45
+            Log-Result '2D codex plugin marketplace add (local patched)' $r2dM
+            $r2dI = Invoke-Bounded $codexCmd @('plugin', 'add', 'v2@agentnativeinc') $e2d $p2d.Root 45
+            Log-Result '2D codex plugin add v2@agentnativeinc' $r2dI
+            $r2dL = Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e2d $p2d.Root 30
+            Log-Result '2D codex plugin list --json' $r2dL
+            Assert-True '2D marketplace add + plugin add exit=0' ($r2dM.ExitCode -eq 0 -and $r2dI.ExitCode -eq 0)
+            Assert-CodexPluginEnabled '2D' $r2dL
+            $patCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2d.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Assert-True '2D patched cached SKILL.md present' ($null -ne $patCodexSkill)
+            if ($patCodexSkill) {
+              $cmp2dSkill = Compare-NormalizedFiles $patCodexSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
+              Write-Host "2D Codex local patched vs b18226b SKILL.md equal=$($cmp2dSkill.Equal) cached=$($cmp2dSkill.CachedSha) src=$($cmp2dSkill.SourceSha)"
+              Assert-True '2D Codex cached SKILL.md matches patched b18226b bytes (EOL-normalized)' $cmp2dSkill.Equal
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 3A: Actual INSTALLED patched session-start.sh via Git Bash"
+            Write-Host "================================================================"
+            Assert-True '3A using installed cached hook from Case 2B' ($null -ne $patClaudeHook -and $patClaudeHook.FullName.StartsWith($cache2b))
+            $hookPath = $patClaudeHook.FullName
+            $p3a = New-IsolatedProfile '3a-session-hook'
+            $vidDir = Join-Path $p3a.Root 'unsaved-vid'
+            New-Item -ItemType Directory -Force -Path $vidDir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $vidDir 'clip.mp4'), 'dummy', [Text.UTF8Encoding]::new($false))
+            $e3a = Profile-Env $p3a $basePath
+
+            $r3a1 = Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15
+            Log-Result '3A-1 installed hook signed-out (no login.json)' $r3a1
+            Assert-True '3A-1 signed-out reports not signed in and clip.mp4' ($r3a1.ExitCode -eq 0 -and $r3a1.Stdout -match 'v2: not signed in\.' -and $r3a1.Stdout -match 'clip\.mp4')
+
+            $appLogin = Join-Path $p3a.AppData 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $appLogin) | Out-Null
+            [IO.File]::WriteAllText($appLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $r3a2 = Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15
+            Log-Result '3A-2 installed hook APPDATA-only signed-in' $r3a2
+            Assert-True '3A-2 APPDATA-only suppresses not-signed-in notice' ($r3a2.ExitCode -eq 0 -and ($r3a2.Stdout -notmatch 'v2: not signed in\.') -and $r3a2.Stdout -match 'SessionStart' -and $r3a2.Stdout -match 'clip\.mp4')
+
+            Remove-Item -Force $appLogin
+            $xdgLogin = Join-Path $p3a.Xdg 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $xdgLogin) | Out-Null
+            [IO.File]::WriteAllText($xdgLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $r3a3 = Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15
+            Log-Result '3A-3 installed hook XDG-only (no APPDATA)' $r3a3
+            Assert-True '3A-3 XDG-only still reports not signed in on Windows' ($r3a3.ExitCode -eq 0 -and $r3a3.Stdout -match 'v2: not signed in\.')
+
+            Write-Host "================================================================"
+            Write-Host "CASE 3B: Patched SKILL.md & login.md snippets in Git Bash and PowerShell 5.1 (on/off PATH, spaces)"
+            Write-Host "================================================================"
+            $p3b = New-IsolatedProfile '3b skill spaces' 'user home'
+            $localV2Dir = Join-Path $p3b.Home '.local\bin'
+            $localV2Exe = Join-Path $localV2Dir 'v2.exe'
+            New-Item -ItemType Directory -Force -Path $localV2Dir | Out-Null
+            Copy-Item -Force $v2Exe $localV2Exe
+            $e3bOff = Profile-Env $p3b $basePath
+            $e3bOn = Profile-Env $p3b "$localV2Dir;$basePath"
+
+            $rPsHome = Invoke-PS '$HOME' $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-0 PowerShell $HOME verification (with spaces)' $rPsHome
+            Assert-True '3B-PS-0 PowerShell $HOME resolves to isolated home with spaces' ($rPsHome.ExitCode -eq 0 -and $rPsHome.Stdout.Trim() -eq $p3b.Home)
+
+            $rGb1 = Invoke-Bounded $bashExe @('-c', 'command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"') $e3bOn $p3b.Root 15
+            Log-Result '3B-GB-1 Git Bash SKILL.md step2 (on PATH)' $rGb1
+            Assert-True '3B-GB-1 Git Bash on-path' ($rGb1.ExitCode -eq 0 -and $rGb1.Stdout.Trim() -eq 'on-path')
+
+            $rGb2 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"); echo "FOUND=$p"; "$p" version') $e3bOff $p3b.Root 15
+            Log-Result '3B-GB-2 Git Bash SKILL.md step2 (off PATH, spaces) + invoke' $rGb2
+            Assert-True '3B-GB-2 Git Bash off-path finds and executes v2 with spaces' ($rGb2.ExitCode -eq 0 -and $rGb2.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb2.Stdout -match 'v2 ')
+
+            $rGb3 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 || ls ~/.local/bin/v2); echo "FOUND=$p"; "$p" version') $e3bOff $p3b.Root 15
+            Log-Result '3B-GB-3 Git Bash login.md step1 (off PATH, spaces) + invoke' $rGb3
+            Assert-True '3B-GB-3 Git Bash login.md off-path finds and executes v2' ($rGb3.ExitCode -eq 0 -and $rGb3.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb3.Stdout -match 'v2 ')
+
+            $gbLoginCheck = 'test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json" || test -f "$APPDATA/v2/login.json"'
+            $rGb4a = Invoke-Bounded $bashExe @('-c', $gbLoginCheck) $e3bOff $p3b.Root 15
+            Log-Result '3B-GB-4a Git Bash SKILL.md step4 login check (signed-out)' $rGb4a
+            Assert-True '3B-GB-4a Git Bash signed-out returns non-zero' ($rGb4a.ExitCode -ne 0)
+
+            $p3bAppLogin = Join-Path $p3b.AppData 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $p3bAppLogin) | Out-Null
+            [IO.File]::WriteAllText($p3bAppLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $rGb4b = Invoke-Bounded $bashExe @('-c', $gbLoginCheck) $e3bOff $p3b.Root 15
+            Log-Result '3B-GB-4b Git Bash SKILL.md step4 login check (APPDATA-only)' $rGb4b
+            Assert-True '3B-GB-4b Git Bash APPDATA-only returns 0' ($rGb4b.ExitCode -eq 0)
+
+            Remove-Item -Force $p3bAppLogin
+            $p3bXdgLogin = Join-Path $p3b.Xdg 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $p3bXdgLogin) | Out-Null
+            [IO.File]::WriteAllText($p3bXdgLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $rGb4c = Invoke-Bounded $bashExe @('-c', $gbLoginCheck) $e3bOff $p3b.Root 15
+            Log-Result '3B-GB-4c Git Bash SKILL.md step4 login check (XDG-only, stale XDG probe)' $rGb4c
+            Write-Host "OBSERVATION 3B-GB-4c stale XDG in Git Bash SKILL.md step4: exit=$($rGb4c.ExitCode) (0 means stale XDG false-positive on Windows)"
+
+            $psOnSnippet = 'if (Get-Command v2 -ErrorAction SilentlyContinue) { ''on-path'' } else { (Resolve-Path "$HOME\.local\bin\v2.exe").Path }'
+            $rPs1 = Invoke-PS $psOnSnippet $e3bOn $p3b.Root 15
+            Log-Result '3B-PS-1 PowerShell SKILL.md step2 (on PATH)' $rPs1
+            Assert-True '3B-PS-1 PowerShell on-path' ($rPs1.ExitCode -eq 0 -and $rPs1.Stdout.Trim() -eq 'on-path')
+
+            $psOffSnippet = '$found = if (Get-Command v2 -ErrorAction SilentlyContinue) { ''on-path'' } else { (Resolve-Path "$HOME\.local\bin\v2.exe").Path }; Write-Output "FOUND=$found"; $g = & "$found" guide; $code = $LASTEXITCODE; $g | Select-Object -First 3; exit $code'
+            $rPs2 = Invoke-PS $psOffSnippet $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-2 PowerShell SKILL.md step2 (off PATH, spaces) + & "<path>" guide' $rPs2
+            Assert-True '3B-PS-2 PowerShell off-path resolves path with spaces and runs guide' ($rPs2.ExitCode -eq 0 -and $rPs2.Stdout -match [regex]::Escape("FOUND=$localV2Exe") -and $rPs2.Stdout.Length -gt 80)
+
+            $rPs3 = Invoke-PS '(Get-Command v2).Source' $e3bOn $p3b.Root 15
+            Log-Result '3B-PS-3 PowerShell login.md step1 (on PATH)' $rPs3
+            Assert-True '3B-PS-3 PowerShell login.md Get-Command v2 on PATH' ($rPs3.ExitCode -eq 0 -and $rPs3.Stdout.Trim() -eq $localV2Exe)
+
+            $psLoginOff = '$ok = Test-Path "$HOME\.local\bin\v2.exe"; Write-Output "EXISTS=$ok"; $v = & "$HOME\.local\bin\v2.exe" version; $code = $LASTEXITCODE; Write-Output $v; exit $code'
+            $rPs4 = Invoke-PS $psLoginOff $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-4 PowerShell login.md step1 (off PATH, spaces) + invoke' $rPs4
+            Assert-True '3B-PS-4 PowerShell login.md off-path Test-Path + invoke with spaces' ($rPs4.ExitCode -eq 0 -and $rPs4.Stdout -match 'EXISTS=True' -and $rPs4.Stdout -match 'v2 ')
+
+            Remove-Item -Force $p3bXdgLogin
+            $rPs5a = Invoke-PS 'Test-Path "$env:APPDATA\v2\login.json"' $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-5a PowerShell SKILL.md step4 login check (signed-out)' $rPs5a
+            Assert-True '3B-PS-5a PowerShell signed-out is False' ($rPs5a.ExitCode -eq 0 -and $rPs5a.Stdout.Trim() -eq 'False')
+
+            [IO.File]::WriteAllText($p3bAppLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $rPs5b = Invoke-PS 'Test-Path "$env:APPDATA\v2\login.json"' $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-5b PowerShell SKILL.md step4 login check (APPDATA-only)' $rPs5b
+            Assert-True '3B-PS-5b PowerShell APPDATA-only is True' ($rPs5b.ExitCode -eq 0 -and $rPs5b.Stdout.Trim() -eq 'True')
+
+            Remove-Item -Force $p3bAppLogin
+            [IO.File]::WriteAllText($p3bXdgLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            $rPs5c = Invoke-PS 'Test-Path "$env:APPDATA\v2\login.json"' $e3bOff $p3b.Root 15
+            Log-Result '3B-PS-5c PowerShell SKILL.md step4 login check (XDG-only, no APPDATA)' $rPs5c
+            Assert-True '3B-PS-5c PowerShell XDG-only is False' ($rPs5c.ExitCode -eq 0 -and $rPs5c.Stdout.Trim() -eq 'False')
+
+            Write-Host "================================================================"
+            Write-Host "CASE 4: Cursor / OpenCode / Antigravity (FIXTURE-ONLY) + optional real OpenCode CLI"
+            Write-Host "================================================================"
+            $p4 = New-IsolatedProfile '4-fixture-only-agents'
+            New-Item -ItemType Directory -Force -Path (Join-Path $p4.Home '.cursor'), (Join-Path $p4.Xdg 'opencode'), (Join-Path $p4.Home '.gemini\antigravity') | Out-Null
+            $e4 = Profile-Env $p4 $basePath
+            $r4a = Invoke-Bounded $v2Exe @('setup') $e4 $p4.Root 30
+            Log-Result '4A v2 setup (FIXTURE-ONLY Cursor/OpenCode/Antigravity)' $r4a
+            $r4b = Invoke-Bounded $v2Exe @('setup') $e4 $p4.Root 30
+            Log-Result '4B v2 setup repeat (FIXTURE-ONLY)' $r4b
+            Assert-True '4A FIXTURE-ONLY setup installed all three' ($r4a.ExitCode -eq 0 -and $r4a.Stdout -match 'Cursor: installed' -and $r4a.Stdout -match 'Antigravity: installed' -and $r4a.Stdout -match 'OpenCode: installed')
+            Assert-True '4B FIXTURE-ONLY repeat up to date for all three' ($r4b.ExitCode -eq 0 -and $r4b.Stdout -match 'Cursor: up to date' -and $r4b.Stdout -match 'Antigravity: up to date' -and $r4b.Stdout -match 'OpenCode: up to date')
+            $expectedSkillNorm = ((Get-NormalizedInfo (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')).Text.TrimEnd("`n")) + "`n`n<!-- installed by v2 setup -->`n"
+            foreach ($sp in @(
+              (Join-Path $p4.Home '.cursor\skills\v2\SKILL.md'),
+              (Join-Path $p4.Xdg 'opencode\skills\v2\SKILL.md'),
+              (Join-Path $p4.Home '.gemini\config\skills\v2\SKILL.md')
+            )) {
+              $exists = Test-Path $sp
+              $matches = $false
+              if ($exists) {
+                $gotNorm = (Get-NormalizedInfo $sp).Text
+                $matches = ($gotNorm -ceq $expectedSkillNorm)
+              }
+              Assert-True "4 FIXTURE-ONLY skill matches patched SKILL.md ($sp)" ($exists -and $matches)
+            }
+
+            if ($ocCmd -and (Test-Path $ocCmd)) {
+              Write-Host "--- CASE 4C: Real OpenCode CLI auth-free check ---"
+              $p4c = New-IsolatedProfile '4c-opencode-real'
+              $ocDir = Split-Path $ocCmd
+              $e4c = Profile-Env $p4c "$ocDir;$basePath"
+              $rOcVer = Invoke-Bounded $ocCmd @('--version') $e4c $p4c.Root 20
+              Log-Result '4C-1 opencode --version' $rOcVer
+              $rOcHelp = Invoke-Bounded $ocCmd @('--help') $e4c $p4c.Root 20
+              Log-Result '4C-2 opencode --help (truncated)' ([pscustomobject]@{ ExitCode = $rOcHelp.ExitCode; TimedOut = $rOcHelp.TimedOut; Stdout = (($rOcHelp.Stdout -split "`n" | Select-Object -First 25) -join "`n"); Stderr = $rOcHelp.Stderr })
+              $rOcSetup = Invoke-Bounded $v2Exe @('setup') $e4c $p4c.Root 30
+              Log-Result '4C-3 v2 setup with real opencode on PATH (no pre-created config dir)' $rOcSetup
+            } else {
+              Write-Host "--- CASE 4C: Real OpenCode CLI not installed via npm opencode-ai; OpenCode remains FIXTURE-ONLY ---"
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 5A: Actual Claude MCP add / get / list / remove (https://v2.video/mcp)"
+            Write-Host "================================================================"
+            $p5a = New-IsolatedProfile '5a-claude-mcp'
+            New-Item -ItemType Directory -Force -Path $p5a.ClaudeDir | Out-Null
+            $e5a = Profile-Env $p5a $pathWithClis -ExplicitConfigEnv -NoBrowser
+            $r5a1 = Invoke-Bounded $claudeCmd @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'v2', 'https://v2.video/mcp') $e5a $p5a.Root 30
+            Log-Result '5A-1 claude mcp add' $r5a1
+            Assert-True '5A-1 claude mcp add exit=0' ($r5a1.ExitCode -eq 0)
+            $claudeJson = Join-Path $p5a.ClaudeDir '.claude.json'
+            $claudeJsonText = if (Test-Path $claudeJson) { Redact (Get-Content -Raw $claudeJson) } else { '' }
+            if ($claudeJsonText) { Write-Host "5A registration file:`n$claudeJsonText" }
+            Assert-True '5A registration persisted in isolated .claude.json' ($claudeJsonText -match 'https://v2\.video/mcp')
+            $r5a2 = Invoke-Bounded $claudeCmd @('mcp', 'get', 'v2') $e5a $p5a.Root 20
+            Log-Result '5A-2 claude mcp get v2' $r5a2
+            Assert-True '5A-2 claude mcp get shows v2 URL' ($r5a2.ExitCode -eq 0 -and $r5a2.Stdout -match 'https://v2\.video/mcp')
+            $r5a3 = Invoke-Bounded $claudeCmd @('mcp', 'list') $e5a $p5a.Root 20
+            Log-Result '5A-3 claude mcp list (bounded 20s)' $r5a3
+            $r5a4 = Invoke-Bounded $claudeCmd @('mcp', 'remove', '--scope', 'user', 'v2') $e5a $p5a.Root 20
+            Log-Result '5A-4 claude mcp remove' $r5a4
+            Assert-True '5A-4 claude mcp remove exit=0' ($r5a4.ExitCode -eq 0)
+            $r5a5 = Invoke-Bounded $claudeCmd @('mcp', 'get', 'v2') $e5a $p5a.Root 20
+            Log-Result '5A-5 claude mcp get v2 after remove' $r5a5
+            Assert-True '5A-5 claude mcp get fails after remove' ($r5a5.ExitCode -ne 0)
+
+            Write-Host "================================================================"
+            Write-Host "CASE 5B: Actual Codex MCP add / get / list / remove (https://v2.video/mcp, no-browser, bounded)"
+            Write-Host "================================================================"
+            $p5b = New-IsolatedProfile '5b-codex-mcp'
+            New-Item -ItemType Directory -Force -Path $p5b.CodexDir | Out-Null
+            $e5b = Profile-Env $p5b $pathWithClis -ExplicitConfigEnv -NoBrowser
+            $r5b1 = Invoke-Bounded $codexCmd @('mcp', 'add', 'v2', '--url', 'https://v2.video/mcp') $e5b $p5b.Root 12
+            Log-Result '5B-1 codex mcp add (single attempt, bounded 12s, redacted)' $r5b1
+            $cfg5b = Join-Path $p5b.CodexDir 'config.toml'
+            $cfg5bText = if (Test-Path $cfg5b) { Redact (Get-Content -Raw $cfg5b) } else { '' }
+            if ($cfg5bText) { Write-Host "5B config.toml after add:`n$cfg5bText" }
+            Assert-True '5B-1 codex mcp add persisted [mcp_servers.v2] in config.toml' ($cfg5bText -match '\[mcp_servers\.v2\]' -and $cfg5bText -match 'https://v2\.video/mcp')
+            $r5b2 = Invoke-Bounded $codexCmd @('mcp', 'get', 'v2') $e5b $p5b.Root 20
+            Log-Result '5B-2 codex mcp get v2' $r5b2
+            Assert-True '5B-2 codex mcp get shows v2 URL' ($r5b2.ExitCode -eq 0 -and $r5b2.Stdout -match 'https://v2\.video/mcp')
+            $r5b3 = Invoke-Bounded $codexCmd @('mcp', 'list') $e5b $p5b.Root 20
+            Log-Result '5B-3 codex mcp list' $r5b3
+            Assert-True '5B-3 codex mcp list shows v2' ($r5b3.ExitCode -eq 0 -and $r5b3.Stdout -match 'https://v2\.video/mcp')
+            $r5b4 = Invoke-Bounded $codexCmd @('mcp', 'remove', 'v2') $e5b $p5b.Root 20
+            Log-Result '5B-4 codex mcp remove v2' $r5b4
+            Assert-True '5B-4 codex mcp remove exit=0' ($r5b4.ExitCode -eq 0)
+            $r5b5 = Invoke-Bounded $codexCmd @('mcp', 'list') $e5b $p5b.Root 20
+            Log-Result '5B-5 codex mcp list after remove' $r5b5
+            $cfg5bAfter = if (Test-Path $cfg5b) { Redact (Get-Content -Raw $cfg5b) } else { '' }
+            Assert-True '5B-5 v2 removed from list and config.toml' ($r5b5.ExitCode -eq 0 -and ($r5b5.Stdout -notmatch 'https://v2\.video/mcp') -and ($cfg5bAfter -notmatch '\[mcp_servers\.v2\]'))
+          } finally {
+            Remove-Item -Recurse -Force $runRoot -ErrorAction SilentlyContinue
+          }
+
+          Write-Host "================================================================"
+          Write-Host "SUMMARY: passed=$passCount failed=$($failures.Count)"
+          Write-Host "================================================================"
+          if ($failures.Count -gt 0) {
+            foreach ($f in $failures) { Write-Host "FAILURE: $f" }
+            throw "Windows provider validation had $($failures.Count) assertion failure(s)."
+          }
