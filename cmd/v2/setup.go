@@ -1009,6 +1009,10 @@ func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home stri
 
 func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) error {
 	env := codexCLIEnv(home)
+	// codex refuses a CODEX_HOME that doesn't exist, as it doesn't before codex first runs. It keeps its login there.
+	if err := os.MkdirAll(env["CODEX_HOME"], 0o700); err != nil {
+		return err
+	}
 	if !info.marketplaceLocal {
 		if err := runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo); err != nil {
 			return err

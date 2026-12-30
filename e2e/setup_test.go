@@ -110,6 +110,10 @@ func writeFakeCodex(t *testing.T, dir string) {
 	script := `#!/bin/sh
 set -eu
 echo "${CODEX_HOME:-}|$*" >> "$FAKE_CODEX_LOG"
+if [ -n "${CODEX_HOME:-}" ] && [ ! -d "$CODEX_HOME" ]; then
+  echo "Error: failed to resolve CODEX_HOME" >&2
+  exit 1
+fi
 cfg="${CODEX_HOME:-$HOME/.codex}"
 case "${FAKE_CODEX_MODE:-install}" in
   fail)
@@ -1648,5 +1652,25 @@ func TestSetupRefreshInstallsForAgentsNeverLaunched(t *testing.T) {
 	}
 	if got := read(t, codexLog); got != codexRoot+"|plugin marketplace add agentnativeinc/v2\n"+codexRoot+"|plugin add v2@agentnativeinc\n" {
 		t.Fatalf("codex on PATH with no config folder yet: calls %q", got)
+	}
+	assertCodexPluginOnly(t, codexRoot)
+
+	customHome := t.TempDir()
+	customRoot := filepath.Join(t.TempDir(), "codex-home")
+	mustRun(t, customHome, setupEnv(customHome, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(),
+		"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog, "CODEX_HOME="+customRoot), "setup", "--refresh")
+	assertCodexPluginOnly(t, customRoot)
+}
+
+func assertCodexPluginOnly(t *testing.T, codexRoot string) {
+	t.Helper()
+	if !strings.Contains(read(t, filepath.Join(codexRoot, "config.toml")), `[plugins."v2@agentnativeinc"]`) {
+		t.Fatalf("codex plugin not installed in %s", codexRoot)
+	}
+	if _, err := os.Stat(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("v2 wrote its own Codex skill next to the plugin: %v", err)
+	}
+	if info, err := os.Stat(codexRoot); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("codex home mode: %v %v", info, err)
 	}
 }
