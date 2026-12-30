@@ -23,7 +23,7 @@ v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget 
 In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
 
 ```powershell
-$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match '<html') { 'No Windows installer yet: build from source below.' } else { Invoke-Expression $s }
+$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet: build from source below." } else { Invoke-Expression $s }
 ```
 
 Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it says so and installs nothing: build from source below.
@@ -50,18 +50,18 @@ tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin"
 
 ### Windows: build from source
 
-This also needs Go and Node: `winget install GoLang.Go OpenJS.NodeJS.LTS`, then a new terminal. In PowerShell or Git Bash:
+Windows support is on the `feat/windows-provider-setup` branch until a release has it. This also needs Go and Node: run `winget install GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
 
-```sh
-git clone https://github.com/agentnativeinc/v2 v2-src
-cd v2-src/web
-npm ci
-npm run build
-cd ..
-go build -o "$HOME/.local/bin/v2.exe" ./cmd/v2
+```powershell
+git clone --branch feat/windows-provider-setup https://github.com/agentnativeinc/v2 v2-src
+cd v2-src\web; npm ci; npm run build; cd ..
+go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
+$bin = "$HOME\.local\bin"; $p = [Environment]::GetEnvironmentVariable("Path", "User")
+if (($p -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", (@($p, $bin) | Where-Object { $_ }) -join ";", "User") }
+& "$bin\v2.exe" setup --refresh
 ```
 
-Then, in PowerShell, `& "$HOME/.local/bin/v2.exe" setup --refresh`, or in Git Bash, `"$HOME/.local/bin/v2.exe" setup --refresh`. It adds v2 to your PATH and sets up your coding agents, as the installer does.
+The last two lines put v2 on your PATH and set up your coding agents, as the installer does.
 
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 

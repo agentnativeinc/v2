@@ -12,8 +12,12 @@ import (
 )
 
 // A v2.exe in ~/.local/bin, put there without the PowerShell installer, puts that folder on the user's
-// PATH when it sets up, once, keeping what was there. A v2.exe anywhere else leaves PATH alone.
+// PATH the first time it sets up, keeping what was there, and never again once the user takes it off.
+// A v2.exe anywhere else leaves PATH alone.
 func TestWindowsSetupPutsV2OnTheUserPath(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("changes the signed-in user's PATH, so it runs only on a throwaway CI machine")
+	}
 	before, kind := userPath(t)
 	t.Cleanup(func() { restoreUserPath(t, before, kind) })
 	home := t.TempDir()
@@ -43,6 +47,12 @@ func TestWindowsSetupPutsV2OnTheUserPath(t *testing.T) {
 	out, _ = runBin(t, exe, t.TempDir(), env, "setup", "--refresh")
 	if got, _ := userPath(t); got != added || strings.Contains(out, "to your PATH") {
 		t.Fatalf("a second setup changed PATH to %q:\n%s", got, out)
+	}
+
+	restoreUserPath(t, before, kind)
+	_, _ = runBin(t, exe, t.TempDir(), env, "setup", "--refresh")
+	if got, _ := userPath(t); got != before {
+		t.Fatalf("setup put v2 back on PATH after the user took it off: %q", got)
 	}
 }
 

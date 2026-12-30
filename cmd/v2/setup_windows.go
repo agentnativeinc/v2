@@ -26,7 +26,8 @@ func killTreeOnCancel(cmd *exec.Cmd) {
 }
 
 // putOnPath adds ~/.local/bin to the user's PATH for new terminals when v2.exe runs from there, where
-// the installer and the README put it, so a v2 installed without PowerShell is found too.
+// the installer and the README put it, so a v2 installed without PowerShell is found too. It does so
+// once per user: whoever takes it off PATH later keeps it off.
 func putOnPath(home string, w io.Writer) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -36,20 +37,45 @@ func putOnPath(home string, w io.Writer) error {
 	if !sameFolder(filepath.Dir(exe), bin) {
 		return nil
 	}
-	k, err := registry.OpenKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE|registry.SET_VALUE)
+	config, err := os.UserConfigDir()
 	if err != nil {
 		return err
+	}
+	done := filepath.Join(config, "v2", "path-set")
+	if _, err := os.Stat(done); err == nil {
+		return nil
+	}
+	added, err := addToUserPath(bin)
+	if err != nil {
+		return err
+	}
+	if added {
+		announceEnvironmentChange()
+		_, _ = fmt.Fprintf(w, "Added %s to your PATH for new terminals\n", bin)
+	}
+	if err := os.MkdirAll(filepath.Dir(done), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(done, nil, 0o644)
+}
+
+// addToUserPath appends dir to the user's Path unless it's there, keeping the value's type, and
+// reports whether it did.
+func addToUserPath(dir string) (bool, error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return false, err
 	}
 	defer func() { _ = k.Close() }()
 	path, kind, err := k.GetStringValue("Path")
 	if errors.Is(err, registry.ErrNotExist) {
 		kind = registry.EXPAND_SZ
 	} else if err != nil {
-		return err
+		return false, err
 	}
-	for dir := range strings.SplitSeq(path, ";") {
-		if dir, err := registry.ExpandString(dir); err == nil && sameFolder(dir, bin) {
-			return nil
+	for entry := range strings.SplitSeq(path, ";") {
+		if entry, err := registry.ExpandString(entry); err == nil && sameFolder(entry, dir) {
+			return false, nil
 		}
 	}
 	path = strings.TrimRight(path, ";")
@@ -57,16 +83,9 @@ func putOnPath(home string, w io.Writer) error {
 		path += ";"
 	}
 	if kind == registry.SZ {
-		err = k.SetStringValue("Path", path+bin)
-	} else {
-		err = k.SetExpandStringValue("Path", path+bin)
+		return true, k.SetStringValue("Path", path+dir)
 	}
-	if err != nil {
-		return err
-	}
-	announceEnvironmentChange()
-	_, _ = fmt.Fprintf(w, "Added %s to your PATH for new terminals\n", bin)
-	return nil
+	return true, k.SetExpandStringValue("Path", path+dir)
 }
 
 // sameFolder compares the folders themselves, since Windows spells one many ways: short names like
