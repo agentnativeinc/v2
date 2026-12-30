@@ -103,6 +103,18 @@ type agentTarget struct {
 	detectDirs []string
 	skillPath  string
 	syncTarget func(content string, refresh bool) (syncResult, error)
+
+	// cli finds the agent before its first launch, when detectDirs don't exist yet.
+	cli, cliExtra string
+}
+
+func (t agentTarget) present(home string) bool {
+	return anyDirExists(t.detectDirs) || t.cli != "" && findAgentCLI(t.cli, home, t.cliExtra) != ""
+}
+
+// presentAgents are the targets set up on this machine, skipping those named in known.
+func presentAgents(home string, targets []agentTarget, known []string) []agentTarget {
+	return slices.DeleteFunc(targets, func(t agentTarget) bool { return slices.Contains(known, t.name) || !t.present(home) })
 }
 
 func setupCmd() *cobra.Command {
@@ -160,6 +172,7 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 		{
 			name:       "Claude Code",
 			detectDirs: []string{claudeRoot},
+			cli:        "claude",
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -168,6 +181,8 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 		{
 			name:       "Codex",
 			detectDirs: []string{codexRoot},
+			cli:        "codex",
+			cliExtra:   codexExtraCLI(),
 			skillPath:  filepath.Join(codexRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncCodexTarget(runner, codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -185,6 +200,7 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 				filepath.Join(home, ".gemini", "antigravity-cli"),
 				filepath.Join(home, ".gemini", "antigravity"),
 			},
+			cli:       "agy",
 			skillPath: filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncAntigravityTarget(runner, geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -1314,13 +1330,17 @@ func runSetup(refresh bool) error {
 	}
 
 	fallback := fallbackTarget(home)
-	targets := agentTargets(home, fallback, newCLIRunner())
+	targets := presentAgents(home, agentTargets(home, fallback, newCLIRunner()), nil)
 	if refresh {
 		err = refreshSetup(targets, fallback)
 	} else {
 		err = installSetup(targets, fallback)
 	}
-	_ = markSetUp(version) // a setup that failed has said why, and v2 setup tries again
+	names := make([]string, len(targets))
+	for i, t := range targets {
+		names[i] = t.name
+	}
+	_ = markSetUp(version, names) // a setup that failed has said why, and v2 setup tries again
 
 	return err
 }
@@ -1410,9 +1430,6 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	var errs []error
 
 	for _, target := range targets {
-		if !anyDirExists(target.detectDirs) {
-			continue
-		}
 		concreteMatched++
 		res, err := syncTarget(target, content, fallback, true)
 		if err != nil {
@@ -1462,9 +1479,6 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 	var errs []error
 
 	for _, target := range targets {
-		if !anyDirExists(target.detectDirs) {
-			continue
-		}
 		matched++
 		res, err := syncTarget(target, content, fallback, false)
 		if err != nil {

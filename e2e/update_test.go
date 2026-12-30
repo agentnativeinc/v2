@@ -646,3 +646,41 @@ func TestNoSetupWhereSettingsCantBeWritten(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentInstalledAfterV2IsSetUpOnTheNextCommand(t *testing.T) {
+	buildReleases(t)
+	claudeBin, codexBin := filepath.Join(t.TempDir(), "claude"), filepath.Join(t.TempDir(), "codex")
+	writeFakeClaude(t, claudeBin)
+	writeFakeCodex(t, codexBin)
+	claudeLog, codexLog := filepath.Join(t.TempDir(), "claude.log"), filepath.Join(t.TempDir(), "codex.log")
+	installCall := "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n"
+	guide := func(binary, home string, path ...string) string {
+		t.Helper()
+		env := setupEnv(home, "PATH="+strings.Join(append(path, pathWithoutAgentCLIs()), string(os.PathListSeparator)),
+			"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog)
+		out, code := runBin(t, binary, home, env, "guide")
+		if code != 0 {
+			t.Fatalf("guide: exit %d:\n%s", code, out)
+		}
+		return out
+	}
+
+	home := t.TempDir()
+	guide(newBin, home)
+	if out := guide(newBin, home, claudeBin); !strings.Contains(out, "Claude Code: installed plugin") || read(t, claudeLog) != installCall {
+		t.Fatalf("claude installed after v2: calls %q:\n%s", read(t, claudeLog), out)
+	}
+	if out := guide(newBin, home, claudeBin); strings.Contains(out, "Claude Code") || read(t, claudeLog) != installCall {
+		t.Fatalf("an unchanged machine sets nothing up again: calls %q:\n%s", read(t, claudeLog), out)
+	}
+
+	// A build from source sets up agents found later only once it was set up itself.
+	home = t.TempDir()
+	if out := guide(bin, home, claudeBin); strings.Contains(out, "Claude Code") || exists(codexLog) {
+		t.Fatalf("a build from source never set up ran setup:\n%s", out)
+	}
+	mustRun(t, home, setupEnv(home, "PATH="+claudeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+claudeLog), "setup", "--refresh")
+	if out := guide(bin, home, claudeBin, codexBin); !strings.Contains(out, "Codex: installed plugin") || !exists(codexLog) {
+		t.Fatalf("codex installed after a source build's setup:\n%s", out)
+	}
+}

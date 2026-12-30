@@ -1632,3 +1632,21 @@ func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupRefreshInstallsForAgentsNeverLaunched(t *testing.T) {
+	home := t.TempDir()
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	writeFakeClaude(t, fakeBin)
+	writeFakeCodex(t, fakeBin)
+	claudeLog, codexLog := filepath.Join(t.TempDir(), "claude.log"), filepath.Join(t.TempDir(), "codex.log")
+	codexRoot := filepath.Join(home, ".codex")
+
+	mustRun(t, home, setupEnv(home, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(),
+		"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog), "setup", "--refresh")
+	if got := read(t, claudeLog); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n" {
+		t.Fatalf("claude on PATH with no config folder yet: calls %q", got)
+	}
+	if got := read(t, codexLog); got != codexRoot+"|plugin marketplace add agentnativeinc/v2\n"+codexRoot+"|plugin add v2@agentnativeinc\n" {
+		t.Fatalf("codex on PATH with no config folder yet: calls %q", got)
+	}
+}

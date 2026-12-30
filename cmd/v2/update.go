@@ -131,7 +131,8 @@ func setupVersionFile() (string, error) {
 	return filepath.Join(dir, "v2", "setup-version"), err
 }
 
-func markSetUp(v string) error {
+// markSetUp records the version that set up this machine, then the agents it found, one per line.
+func markSetUp(v string, agents []string) error {
 	path, err := setupVersionFile()
 	if err != nil {
 		return err
@@ -139,23 +140,32 @@ func markSetUp(v string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(v), 0o644)
+	return os.WriteFile(path, []byte(strings.Join(append([]string{v}, agents...), "\n")), 0o644)
 }
 
-// setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without running its setup.
+// setUpNewVersion runs setup once for each version, since v2 update in v0.12.1 and older puts the new
+// binary in place without running its setup, and again once an agent installed later shows up. A build
+// from source does the second only after a setup of its own.
 func setUpNewVersion() {
 	path, err := setupVersionFile()
-	if err != nil || version == "dev" {
+	if err != nil {
 		return
 	}
-	if last, _ := os.ReadFile(path); string(last) == version {
+	last, _ := os.ReadFile(path)
+	lastVersion, known, _ := strings.Cut(string(last), "\n")
+	if version == "dev" && lastVersion != "dev" || lastVersion == version && !newAgent(strings.Split(known, "\n")) {
 		return
 	}
 	exe, err := os.Executable()
-	if err != nil || markSetUp("") != nil { // a setup cut short leaves "", so the next command runs it again
+	if err != nil || markSetUp(lastVersion, nil) != nil { // a setup cut short leaves no agents, so the next command runs it again
 		return
 	}
 	runSetupOf(exe, os.Stderr)
+}
+
+func newAgent(known []string) bool {
+	home, err := os.UserHomeDir()
+	return err == nil && len(presentAgents(home, agentTargets(home, agentTarget{}, nil), known)) > 0
 }
 
 // fetchVerified downloads this platform's file of release v once checksums.txt verifies against
