@@ -407,7 +407,7 @@ jobs:
             '}',
             '',
             'function Assert-DisabledAndSettingsPreserved([string]$Tag) {',
-            '  Write-Host "--- $Tag: Disable plugins + add custom settings, then run ordinary v2 guide AND v2 setup --refresh ---"',
+            '  Write-Host "--- ${Tag}: Disable plugins + add custom settings, then run ordinary v2 guide AND v2 setup --refresh ---"',
             '  $rDis = Invoke-FreshPS "claude plugin disable v2@agentnativeinc --scope user; exit `$LASTEXITCODE" $HOME 30',
             '  Log-Res "$Tag claude plugin disable" $rDis',
             '  Assert-True "$Tag claude plugin disable exit 0" ($rDis.ExitCode -eq 0)',
