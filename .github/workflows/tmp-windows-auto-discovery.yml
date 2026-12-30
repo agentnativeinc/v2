@@ -28,7 +28,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build web UI and run native Windows ^TestWindows e2e suite
+      - name: Build web UI, build v2.exe (v0.12.99), stage prerequisites, and run native ^TestWindows e2e
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -46,44 +46,6 @@ jobs:
           npm run build
           if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
           Pop-Location
-
-          $listed = & go test -list '^TestWindows' ./e2e
-          if ($LASTEXITCODE -ne 0) { throw "go test -list failed" }
-          Write-Host "Listed ^TestWindows:`n$($listed -join "`n")"
-
-          $env:V2_SERVER = 'http://127.0.0.1:1'
-          $logFile = Join-Path $env:RUNNER_TEMP 'test-windows.log'
-          $oldEap = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          & go test -v -count=1 -timeout 15m -run '^TestWindows' ./e2e 2>&1 | Tee-Object -FilePath $logFile
-          $code = $LASTEXITCODE
-          $ErrorActionPreference = $oldEap
-          if ($code -ne 0) { throw "go test ^TestWindows failed with exit $code" }
-
-          $logText = Get-Content -Raw $logFile
-          $expected = @(
-            'TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF',
-            'TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF',
-            'TestWindowsIncomingProtectedPathAliasesRefused',
-            'TestWindowsUpdateReplacesRunningExeFromZip',
-            'TestWindowsLockContentionSerializesConcurrentSaves',
-            'TestWindowsSetupPassesCodexHome',
-            'TestWindowsSessionStartHookUsesOSLoginPath'
-          )
-          foreach ($t in $expected) {
-            if ($logText -notmatch "--- PASS: $t\b") {
-              throw "Missing explicit PASS for $t"
-            }
-          }
-          Write-Host "Verified explicit PASS for all $($expected.Count) ^TestWindows e2e tests."
-
-      - name: Build v2.exe (v0.12.99), stage public prerequisites, and generate external MP4s
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
-          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
 
           $staging = Join-Path $env:RUNNER_TEMP 'auto-disc-staging'
           $relDir = Join-Path $staging 'release\latest'
@@ -122,6 +84,7 @@ jobs:
           $hostFfDir = Join-Path $env:RUNNER_TEMP 'host-ffmpeg-probe'
           Expand-Archive -Path (Join-Path $prereqDir 'ffmpeg.zip') -DestinationPath $hostFfDir -Force
           $hostFfExe = (Get-ChildItem -Recurse $hostFfDir -Filter 'ffmpeg.exe' | Select-Object -First 1).FullName
+          $hostFfBin = Split-Path -Parent $hostFfExe
 
           $oldEap = $ErrorActionPreference
           $ErrorActionPreference = 'Continue'
@@ -132,7 +95,38 @@ jobs:
           $ErrorActionPreference = $oldEap
           if ($ff1Code -ne 0 -or -not (Test-Path (Join-Path $mediaDir 'clip-v1.mp4'))) { throw "Host ffmpeg clip-v1 failed ($ff1Code)" }
           if ($ff2Code -ne 0 -or -not (Test-Path (Join-Path $mediaDir 'clip-v2.mp4'))) { throw "Host ffmpeg clip-v2 failed ($ff2Code)" }
+
+          $env:Path = "$hostFfBin;$env:Path"
+          $listed = & go test -list '^TestWindows' ./e2e
+          if ($LASTEXITCODE -ne 0) { throw "go test -list failed" }
+          Write-Host "Listed ^TestWindows:`n$($listed -join "`n")"
+
+          $env:V2_SERVER = 'http://127.0.0.1:1'
+          $logFile = Join-Path $env:RUNNER_TEMP 'test-windows.log'
+          $oldEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & go test -v -count=1 -timeout 15m -run '^TestWindows' ./e2e 2>&1 | Tee-Object -FilePath $logFile
+          $code = $LASTEXITCODE
+          $ErrorActionPreference = $oldEap
           Remove-Item -Recurse -Force $hostFfDir -ErrorAction SilentlyContinue
+          if ($code -ne 0) { throw "go test ^TestWindows failed with exit $code" }
+
+          $logText = Get-Content -Raw $logFile
+          $expected = @(
+            'TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF',
+            'TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF',
+            'TestWindowsIncomingProtectedPathAliasesRefused',
+            'TestWindowsUpdateReplacesRunningExeFromZip',
+            'TestWindowsLockContentionSerializesConcurrentSaves',
+            'TestWindowsSetupPassesCodexHome',
+            'TestWindowsSessionStartHookUsesOSLoginPath'
+          )
+          foreach ($t in $expected) {
+            if ($logText -notmatch "--- PASS: $t\b") {
+              throw "Missing explicit PASS for $t"
+            }
+          }
+          Write-Host "Verified explicit PASS for all $($expected.Count) ^TestWindows e2e tests."
 
           "STAGING_DIR=$staging" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
@@ -162,7 +156,8 @@ jobs:
 
           "FULL_IMAGE=$fullImg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
-      - name: Write pristine container auto-discovery test script into staging
+      - id: prep
+        name: Write pristine container auto-discovery test script into staging
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -582,7 +577,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Container 1 failed with exit $LASTEXITCODE" }
 
       - name: Container 2 - npm agents installed but NEVER launched before v2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -594,7 +589,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Container 2 failed with exit $LASTEXITCODE" }
 
       - name: Container 3 - v2 installed BEFORE agents (plus full Windows Server media restore + Git Bash)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
