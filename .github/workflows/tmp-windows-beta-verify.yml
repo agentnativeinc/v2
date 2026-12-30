@@ -243,7 +243,7 @@ jobs:
           		_, _ = w.Write(data)
           		return
           	}
-          	if r.URL.Path == "/api/query" || r.URL.Path == "/api/mutation" {
+          	if r.URL.Path == "/api/query" || r.URL.Path == "/api/mutation" || r.URL.Path == "/api/action" {
           		body, _ := io.ReadAll(r.Body)
           		var req struct {
           			Path string         `json:"path"`
@@ -1181,7 +1181,7 @@ jobs:
             $codexRunnerPs1 = Join-Path $llmDir 'run-codex.ps1'
             [IO.File]::WriteAllText($codexRunnerPs1, @"
           `$ErrorActionPreference = 'Continue'
-          & codex.cmd exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox 'Run the shell command "v2 --version" in this directory and reply with the exact stdout.'
+          'Run the shell command v2 --version and reply with the exact version output.' | & codex.cmd exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -
           exit `$LASTEXITCODE
           "@, [Text.UTF8Encoding]::new($false))
 
