@@ -286,10 +286,9 @@ jobs:
             $outTask = $p.StandardOutput.ReadToEndAsync()
             $errTask = $p.StandardError.ReadToEndAsync()
             if ($null -ne $StdinLines) {
-              foreach ($ln in $StdinLines) {
-                $p.StandardInput.WriteLine($ln)
-              }
-              $p.StandardInput.WriteLine('exit')
+              $stdinBytes = [Text.UTF8Encoding]::new($false).GetBytes(($StdinLines -join "`r`n") + "`r`nexit`r`n")
+              $p.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length)
+              $p.StandardInput.BaseStream.Flush()
               $p.StandardInput.Close()
             }
             $p.WaitForExit()
