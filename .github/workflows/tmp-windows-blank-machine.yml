@@ -97,9 +97,15 @@ jobs:
           if ($ff2Code -ne 0 -or -not (Test-Path (Join-Path $mediaDir 'clip-v2.mp4'))) { throw "Host ffmpeg failed generating clip-v2.mp4 (exit $ff2Code)" }
 
           $peTool = Join-Path $env:RUNNER_TEMP 'peimports.go'
+          $peExe = Join-Path $env:RUNNER_TEMP 'peimports.exe'
           [IO.File]::WriteAllLines($peTool, @(
             'package main',
-            'import ("debug/pe"; "fmt"; "os"; "sort")',
+            'import (',
+            '  "debug/pe"',
+            '  "fmt"',
+            '  "os"',
+            '  "sort"',
+            ')',
             'func main() {',
             '  f, err := pe.Open(os.Args[1])',
             '  if err != nil { panic(err) }',
@@ -110,8 +116,12 @@ jobs:
             '  for _, l := range libs { fmt.Println(l) }',
             '}'
           ), [Text.UTF8Encoding]::new($false))
-          go run $peTool $hostFfExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffmpeg-imports.txt')
-          go run $peTool $hostFpExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffprobe-imports.txt')
+          go build -o $peExe $peTool
+          if ($LASTEXITCODE -ne 0) { throw "go build peimports.exe failed" }
+          & $peExe $hostFfExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffmpeg-imports.txt')
+          if ($LASTEXITCODE -ne 0) { throw "peimports ffmpeg failed" }
+          & $peExe $hostFpExe | Set-Content -Encoding ascii (Join-Path $prereqDir 'ffprobe-imports.txt')
+          if ($LASTEXITCODE -ne 0) { throw "peimports ffprobe failed" }
           Write-Host "PE imports extracted: ffmpeg=$((Get-Content (Join-Path $prereqDir 'ffmpeg-imports.txt')).Count) DLLs, ffprobe=$((Get-Content (Join-Path $prereqDir 'ffprobe-imports.txt')).Count) DLLs"
           Remove-Item -Recurse -Force $hostFfDir -ErrorAction SilentlyContinue
 
