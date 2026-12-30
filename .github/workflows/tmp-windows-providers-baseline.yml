@@ -1,0 +1,402 @@
+name: tmp-windows-providers-baseline
+
+on:
+  push:
+    branches: [tmp/win-providers-baseline-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-providers-baseline:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build v2.exe and install official Claude Code and Codex CLIs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $toolsRoot = Join-Path $env:RUNNER_TEMP 'v2-provider-tools'
+          $v2BinDir = Join-Path $toolsRoot 'v2bin'
+          $npmPrefix = Join-Path $toolsRoot 'npm-prefix'
+          New-Item -ItemType Directory -Force -Path $v2BinDir, $npmPrefix | Out-Null
+
+          $v2Exe = Join-Path $v2BinDir 'v2.exe'
+          go build -trimpath -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+
+          npm install --prefix $npmPrefix --no-audit --no-fund @anthropic-ai/claude-code @openai/codex
+          if ($LASTEXITCODE -ne 0) { throw "npm install official CLIs failed" }
+
+          $npmBin = Join-Path $npmPrefix 'node_modules\.bin'
+          Write-Host "Installed shims in ${npmBin}:"
+          Get-ChildItem $npmBin | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Write-Host "PowerShell: $($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion)"
+          Write-Host "Go: $(go version) ($(go env GOOS)/$(go env GOARCH))"
+          Write-Host "Node: $(node --version), npm: $(npm --version)"
+          Write-Host "Git: $(git --version)"
+          & 'C:\Program Files\Git\bin\bash.exe' -lc 'bash --version | head -n 1; uname -a'
+
+          $claudeCmd = Join-Path $npmBin 'claude.cmd'
+          $codexCmd = Join-Path $npmBin 'codex.cmd'
+          Write-Host "=== claude --version ==="
+          & $claudeCmd --version
+          Write-Host "=== claude plugin --help ==="
+          & $claudeCmd plugin --help | Select-Object -First 40
+          Write-Host "=== claude mcp --help ==="
+          & $claudeCmd mcp --help | Select-Object -First 35
+          Write-Host "=== codex --version ==="
+          & $codexCmd --version
+          Write-Host "=== codex plugin --help ==="
+          & $codexCmd plugin --help | Select-Object -First 35
+          Write-Host "=== codex mcp --help ==="
+          & $codexCmd mcp --help | Select-Object -First 35
+
+          "V2_EXE=$v2Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "NPM_BIN=$npmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Run isolated Windows provider baseline matrix
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $repoRoot = (Get-Location).Path
+          $v2Exe = $env:V2_EXE
+          $npmBin = $env:NPM_BIN
+          $basePath = $env:Path
+          $runRoot = Join-Path $env:RUNNER_TEMP "v2-prov-run-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
+
+          function Redact([string]$Text) {
+            if (-not $Text) { return '' }
+            return ($Text -replace '(?i)(bearer\s+|token["=:\s]+)[^\s",}]+', '$1<redacted>')
+          }
+
+          function New-IsolatedProfile([string]$Label) {
+            $p = Join-Path $runRoot $Label
+            $homeDir = Join-Path $p 'home'
+            $appData = Join-Path $p 'appdata'
+            $localAppData = Join-Path $p 'localappdata'
+            $xdg = Join-Path $p 'xdg'
+            $gitCfg = Join-Path $p 'empty.gitconfig'
+            New-Item -ItemType Directory -Force -Path $homeDir, $appData, $localAppData, $xdg | Out-Null
+            [IO.File]::WriteAllText($gitCfg, "", [Text.UTF8Encoding]::new($false))
+            return [pscustomobject]@{
+              Root         = $p
+              Home         = $homeDir
+              AppData      = $appData
+              LocalAppData = $localAppData
+              Xdg          = $xdg
+              GitCfg       = $gitCfg
+              ClaudeDir    = Join-Path $homeDir '.claude'
+              CodexDir     = Join-Path $homeDir '.codex'
+            }
+          }
+
+          function Invoke-Bounded {
+            param(
+              [string]$FilePath,
+              [string[]]$Arguments = @(),
+              [hashtable]$Env = @{},
+              [string]$WorkDir = $runRoot,
+              [int]$TimeoutSec = 45
+            )
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $quoted = $Arguments | ForEach-Object {
+              if ($_ -match '[\s"&|<>^]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+            }
+            if ($FilePath -match '\.(cmd|bat)$') {
+              $psi.FileName = $env:ComSpec
+              $argTail = ($quoted -join ' ')
+              $psi.Arguments = "/d /c `"`"$FilePath`" $argTail`""
+            } else {
+              $psi.FileName = $FilePath
+              $psi.Arguments = ($quoted -join ' ')
+            }
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            foreach ($drop in @('GITHUB_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY')) {
+              if ($psi.EnvironmentVariables.ContainsKey($drop)) { $psi.EnvironmentVariables.Remove($drop) }
+            }
+            foreach ($k in $Env.Keys) {
+              $psi.EnvironmentVariables[$k] = [string]$Env[$k]
+            }
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $psi
+            [void]$proc.Start()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $exited = $proc.WaitForExit($TimeoutSec * 1000)
+            $timedOut = -not $exited
+            if ($timedOut) {
+              & taskkill /PID $proc.Id /T /F 2>&1 | Out-Null
+              $proc.WaitForExit(5000) | Out-Null
+            }
+            $stdout = Redact($outTask.GetAwaiter().GetResult())
+            $stderr = Redact($errTask.GetAwaiter().GetResult())
+            $code = if ($timedOut) { 124 } else { $proc.ExitCode }
+            return [pscustomobject]@{ ExitCode = $code; TimedOut = $timedOut; Stdout = $stdout; Stderr = $stderr }
+          }
+
+          function Profile-Env($Prof, [string]$PathValue, [switch]$ExplicitConfigEnv) {
+            $e = @{
+              HOME              = $Prof.Home
+              USERPROFILE       = $Prof.Home
+              APPDATA           = $Prof.AppData
+              LOCALAPPDATA      = $Prof.LocalAppData
+              XDG_CONFIG_HOME   = $Prof.Xdg
+              GIT_CONFIG_GLOBAL = $Prof.GitCfg
+              GIT_CONFIG_NOSYSTEM = '1'
+              V2_SERVER         = 'http://127.0.0.1:1'
+              PATH              = $PathValue
+              CLAUDE_CONFIG_DIR = if ($ExplicitConfigEnv) { $Prof.ClaudeDir } else { '' }
+              CODEX_HOME        = if ($ExplicitConfigEnv) { $Prof.CodexDir } else { '' }
+            }
+            return $e
+          }
+
+          function Log-Result([string]$Title, $Res) {
+            Write-Host ">>> $Title | exit=$($Res.ExitCode) timedOut=$($Res.TimedOut)"
+            if ($Res.Stdout.Trim()) { Write-Host "STDOUT:`n$($Res.Stdout.TrimEnd())" }
+            if ($Res.Stderr.Trim()) { Write-Host "STDERR:`n$($Res.Stderr.TrimEnd())" }
+          }
+
+          function Show-TreeAndFiles([string]$Label, [string]$Dir) {
+            Write-Host "--- Files under $Label ($Dir) ---"
+            if (-not (Test-Path $Dir)) { Write-Host "(missing)"; return }
+            Get-ChildItem -Recurse -Force $Dir | Select-Object FullName, Length | Format-Table -AutoSize | Out-String | Write-Host
+          }
+
+          $pathWithClis = "$npmBin;$basePath"
+          $claudeCmd = Join-Path $npmBin 'claude.cmd'
+          $codexCmd = Join-Path $npmBin 'codex.cmd'
+
+          try {
+            Write-Host "================================================================"
+            Write-Host "CASE 1A: Claude Code on PATH (.cmd shim) - v2 setup + repeat"
+            Write-Host "================================================================"
+            $p1a = New-IsolatedProfile '1a-claude-path'
+            New-Item -ItemType Directory -Force -Path $p1a.ClaudeDir | Out-Null
+            $e1a = Profile-Env $p1a $pathWithClis
+            Log-Result '1A v2 setup (first)' (Invoke-Bounded $v2Exe @('setup') $e1a $p1a.Root 60)
+            Log-Result '1A v2 setup (repeat)' (Invoke-Bounded $v2Exe @('setup') $e1a $p1a.Root 60)
+            Log-Result '1A claude plugin list' (Invoke-Bounded $claudeCmd @('plugin', 'list') $e1a $p1a.Root 30)
+            Show-TreeAndFiles '1A .claude' $p1a.ClaudeDir
+            foreach ($f in @('settings.json', 'plugins\installed_plugins.json', 'plugins\known_marketplaces.json')) {
+              $fp = Join-Path $p1a.ClaudeDir $f
+              if (Test-Path $fp) { Write-Host "FILE ${f}:`n$(Get-Content -Raw $fp)" }
+            }
+            $fb1a = Join-Path $p1a.ClaudeDir 'skills\v2\SKILL.md'
+            Write-Host "1A fallback skill exists: $(Test-Path $fb1a)"
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1B: Claude Code ONLY in %USERPROFILE%\.local\bin\claude.cmd (off PATH)"
+            Write-Host "================================================================"
+            $p1b = New-IsolatedProfile '1b-claude-localbin'
+            New-Item -ItemType Directory -Force -Path $p1b.ClaudeDir, (Join-Path $p1b.Home '.local\bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $p1b.Home '.local\bin\claude.cmd'), "@call `"$claudeCmd`" %*`r`n", [Text.UTF8Encoding]::new($false))
+            $e1b = Profile-Env $p1b $basePath
+            Log-Result '1B v2 setup (claude only in .local\bin)' (Invoke-Bounded $v2Exe @('setup') $e1b $p1b.Root 60)
+            Log-Result '1B claude plugin list' (Invoke-Bounded $claudeCmd @('plugin', 'list') $e1b $p1b.Root 30)
+            Write-Host "1B fallback skill exists: $(Test-Path (Join-Path $p1b.ClaudeDir 'skills\v2\SKILL.md'))"
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1C: Codex on PATH (.cmd shim) - v2 setup + repeat"
+            Write-Host "================================================================"
+            $p1c = New-IsolatedProfile '1c-codex-path'
+            New-Item -ItemType Directory -Force -Path $p1c.CodexDir | Out-Null
+            $e1c = Profile-Env $p1c $pathWithClis
+            Log-Result '1C v2 setup (first)' (Invoke-Bounded $v2Exe @('setup') $e1c $p1c.Root 60)
+            Log-Result '1C v2 setup (repeat)' (Invoke-Bounded $v2Exe @('setup') $e1c $p1c.Root 60)
+            Log-Result '1C codex plugin list --json' (Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e1c $p1c.Root 30)
+            Show-TreeAndFiles '1C .codex' $p1c.CodexDir
+            $cfg1c = Join-Path $p1c.CodexDir 'config.toml'
+            if (Test-Path $cfg1c) { Write-Host "FILE config.toml:`n$(Get-Content -Raw $cfg1c)" }
+            Write-Host "1C fallback skill exists: $(Test-Path (Join-Path $p1c.CodexDir 'skills\v2\SKILL.md'))"
+
+            Write-Host "================================================================"
+            Write-Host "CASE 1D: Codex ONLY in %USERPROFILE%\.local\bin\codex.cmd (off PATH)"
+            Write-Host "================================================================"
+            $p1d = New-IsolatedProfile '1d-codex-localbin'
+            New-Item -ItemType Directory -Force -Path $p1d.CodexDir, (Join-Path $p1d.Home '.local\bin') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $p1d.Home '.local\bin\codex.cmd'), "@call `"$codexCmd`" %*`r`n", [Text.UTF8Encoding]::new($false))
+            $e1d = Profile-Env $p1d $basePath
+            Log-Result '1D v2 setup (codex only in .local\bin)' (Invoke-Bounded $v2Exe @('setup') $e1d $p1d.Root 60)
+            Log-Result '1D codex plugin list --json' (Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e1d $p1d.Root 30)
+            Write-Host "1D fallback skill exists: $(Test-Path (Join-Path $p1d.CodexDir 'skills\v2\SKILL.md'))"
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2A: Direct Claude marketplace install - PUBLISHED public main"
+            Write-Host "================================================================"
+            $p2a = New-IsolatedProfile '2a-claude-published'
+            New-Item -ItemType Directory -Force -Path $p2a.ClaudeDir | Out-Null
+            $e2a = Profile-Env $p2a $pathWithClis -ExplicitConfigEnv
+            Log-Result '2A claude plugin install (published main)' (Invoke-Bounded $claudeCmd @('plugin', 'install', 'v2', '--marketplace', 'agentnativeinc/v2', '--scope', 'user') $e2a $p2a.Root 45)
+            Log-Result '2A claude plugin list' (Invoke-Bounded $claudeCmd @('plugin', 'list') $e2a $p2a.Root 30)
+            foreach ($f in @('settings.json', 'plugins\installed_plugins.json', 'plugins\known_marketplaces.json')) {
+              $fp = Join-Path $p2a.ClaudeDir $f
+              if (Test-Path $fp) { Write-Host "FILE ${f}:`n$(Get-Content -Raw $fp)" }
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2B: Direct Claude local marketplace install - CANDIDATE af97a9e"
+            Write-Host "================================================================"
+            $p2b = New-IsolatedProfile '2b-claude-candidate'
+            New-Item -ItemType Directory -Force -Path $p2b.ClaudeDir | Out-Null
+            $e2b = Profile-Env $p2b $pathWithClis -ExplicitConfigEnv
+            Log-Result '2B claude plugin marketplace add (local candidate)' (Invoke-Bounded $claudeCmd @('plugin', 'marketplace', 'add', $repoRoot) $e2b $p2b.Root 45)
+            Log-Result '2B claude plugin install v2@agentnativeinc' (Invoke-Bounded $claudeCmd @('plugin', 'install', 'v2@agentnativeinc', '--scope', 'user') $e2b $p2b.Root 45)
+            Log-Result '2B claude plugin list' (Invoke-Bounded $claudeCmd @('plugin', 'list') $e2b $p2b.Root 30)
+            foreach ($f in @('settings.json', 'plugins\installed_plugins.json', 'plugins\known_marketplaces.json')) {
+              $fp = Join-Path $p2b.ClaudeDir $f
+              if (Test-Path $fp) { Write-Host "FILE ${f}:`n$(Get-Content -Raw $fp)" }
+            }
+            $hookFile = Get-ChildItem -Recurse -Force $p2b.ClaudeDir -Filter 'session-start.sh' -ErrorAction SilentlyContinue | Select-Object -First 1
+            Write-Host "2B installed session-start.sh: $(if ($hookFile) { $hookFile.FullName } else { '(none)' })"
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2C: Direct Codex marketplace install - PUBLISHED public main"
+            Write-Host "================================================================"
+            $p2c = New-IsolatedProfile '2c-codex-published'
+            New-Item -ItemType Directory -Force -Path $p2c.CodexDir | Out-Null
+            $e2c = Profile-Env $p2c $pathWithClis -ExplicitConfigEnv
+            Log-Result '2C codex plugin marketplace add agentnativeinc/v2' (Invoke-Bounded $codexCmd @('plugin', 'marketplace', 'add', 'agentnativeinc/v2') $e2c $p2c.Root 45)
+            Log-Result '2C codex plugin add v2@agentnativeinc' (Invoke-Bounded $codexCmd @('plugin', 'add', 'v2@agentnativeinc') $e2c $p2c.Root 45)
+            Log-Result '2C codex plugin list --json' (Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e2c $p2c.Root 30)
+            $cfg2c = Join-Path $p2c.CodexDir 'config.toml'
+            if (Test-Path $cfg2c) { Write-Host "FILE config.toml:`n$(Get-Content -Raw $cfg2c)" }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 2D: Direct Codex local marketplace install - CANDIDATE af97a9e"
+            Write-Host "================================================================"
+            $p2d = New-IsolatedProfile '2d-codex-candidate'
+            New-Item -ItemType Directory -Force -Path $p2d.CodexDir | Out-Null
+            $e2d = Profile-Env $p2d $pathWithClis -ExplicitConfigEnv
+            Log-Result '2D codex plugin marketplace add (local candidate)' (Invoke-Bounded $codexCmd @('plugin', 'marketplace', 'add', $repoRoot) $e2d $p2d.Root 45)
+            Log-Result '2D codex plugin add v2@agentnativeinc' (Invoke-Bounded $codexCmd @('plugin', 'add', 'v2@agentnativeinc') $e2d $p2d.Root 45)
+            Log-Result '2D codex plugin list --json' (Invoke-Bounded $codexCmd @('plugin', 'list', '--json') $e2d $p2d.Root 30)
+            $cfg2d = Join-Path $p2d.CodexDir 'config.toml'
+            if (Test-Path $cfg2d) { Write-Host "FILE config.toml:`n$(Get-Content -Raw $cfg2d)" }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 3A: Claude SessionStart hook via Git Bash (absent vs APPDATA vs XDG login.json)"
+            Write-Host "================================================================"
+            $bashExe = 'C:\Program Files\Git\bin\bash.exe'
+            $hookPath = if ($hookFile) { $hookFile.FullName } else { Join-Path $repoRoot 'plugin\claude\session-start.sh' }
+            $p3a = New-IsolatedProfile '3a-session-hook'
+            $vidDir = Join-Path $p3a.Root 'unsaved-vid'
+            New-Item -ItemType Directory -Force -Path $vidDir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $vidDir 'clip.mp4'), 'dummy', [Text.UTF8Encoding]::new($false))
+            $e3a = Profile-Env $p3a $basePath
+            Log-Result '3A-1 hook with NO login.json' (Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15)
+
+            $appLogin = Join-Path $p3a.AppData 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $appLogin) | Out-Null
+            [IO.File]::WriteAllText($appLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            Log-Result '3A-2 hook with ONLY APPDATA\v2\login.json (real Windows location)' (Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15)
+
+            $xdgLogin = Join-Path $p3a.Xdg 'v2\login.json'
+            New-Item -ItemType Directory -Force -Path (Split-Path $xdgLogin) | Out-Null
+            [IO.File]::WriteAllText($xdgLogin, '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+            Log-Result '3A-3 hook with XDG_CONFIG_HOME/v2/login.json' (Invoke-Bounded $bashExe @($hookPath) $e3a $vidDir 15)
+
+            Write-Host "================================================================"
+            Write-Host "CASE 3B: SKILL.md and login.md lookup commands (PowerShell vs Git Bash, no remote install)"
+            Write-Host "================================================================"
+            $p3b = New-IsolatedProfile '3b-skill-lookup'
+            $localV2Dir = Join-Path $p3b.Home '.local\bin'
+            New-Item -ItemType Directory -Force -Path $localV2Dir, (Join-Path $p3b.AppData 'v2') | Out-Null
+            Copy-Item -Force $v2Exe (Join-Path $localV2Dir 'v2.exe')
+            [IO.File]::WriteAllText((Join-Path $p3b.AppData 'v2\login.json'), '{"server":"http://127.0.0.1:1"}', [Text.UTF8Encoding]::new($false))
+
+            $e3bOff = Profile-Env $p3b $basePath
+            $e3bOn = Profile-Env $p3b "$localV2Dir;$basePath"
+            Log-Result '3B-1 Git Bash SKILL.md step2 (v2 ONLY in ~/.local/bin/v2.exe, off PATH)' (Invoke-Bounded $bashExe @('-c', 'command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"') $e3bOff $p3b.Root 15)
+            Log-Result '3B-2 Git Bash SKILL.md step2 (v2 ON PATH)' (Invoke-Bounded $bashExe @('-c', 'command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"') $e3bOn $p3b.Root 15)
+            Log-Result '3B-3 Git Bash login.md step1 (v2 ONLY in ~/.local/bin/v2.exe, off PATH)' (Invoke-Bounded $bashExe @('-c', 'command -v v2 || ls ~/.local/bin/v2') $e3bOff $p3b.Root 15)
+            Log-Result '3B-4 Git Bash SKILL.md step4 login check (ONLY APPDATA\v2\login.json exists)' (Invoke-Bounded $bashExe @('-c', 'test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"') $e3bOff $p3b.Root 15)
+            Log-Result '3B-5 PowerShell SKILL.md step2 verbatim (off PATH)' (Invoke-Bounded 'powershell.exe' @('-NoProfile', '-NonInteractive', '-Command', 'command -v v2') $e3bOff $p3b.Root 15)
+            Log-Result '3B-6 PowerShell Get-Command v2 (on PATH)' (Invoke-Bounded 'powershell.exe' @('-NoProfile', '-NonInteractive', '-Command', '(Get-Command v2).Source') $e3bOn $p3b.Root 15)
+
+            Write-Host "================================================================"
+            Write-Host "CASE 4: Cursor / OpenCode / Antigravity isolated detection (FIXTURE-ONLY)"
+            Write-Host "================================================================"
+            $p4 = New-IsolatedProfile '4-fixture-only-agents'
+            New-Item -ItemType Directory -Force -Path (Join-Path $p4.Home '.cursor'), (Join-Path $p4.Xdg 'opencode'), (Join-Path $p4.Home '.gemini\antigravity') | Out-Null
+            $e4 = Profile-Env $p4 $basePath
+            Log-Result '4A v2 setup (FIXTURE-ONLY Cursor/OpenCode/Antigravity)' (Invoke-Bounded $v2Exe @('setup') $e4 $p4.Root 30)
+            Log-Result '4B v2 setup repeat (FIXTURE-ONLY)' (Invoke-Bounded $v2Exe @('setup') $e4 $p4.Root 30)
+            foreach ($sp in @(
+              (Join-Path $p4.Home '.cursor\skills\v2\SKILL.md'),
+              (Join-Path $p4.Xdg 'opencode\skills\v2\SKILL.md'),
+              (Join-Path $p4.Home '.gemini\config\skills\v2\SKILL.md')
+            )) {
+              $ok = (Test-Path $sp) -and ((Get-Content -Raw $sp) -match '<!-- installed by v2 setup -->')
+              Write-Host "4 FIXTURE-ONLY skill $sp ok=$ok"
+            }
+
+            Write-Host "================================================================"
+            Write-Host "CASE 5A: Actual Claude MCP add / get / list / remove (https://v2.video/mcp)"
+            Write-Host "================================================================"
+            $p5a = New-IsolatedProfile '5a-claude-mcp'
+            New-Item -ItemType Directory -Force -Path $p5a.ClaudeDir | Out-Null
+            $e5a = Profile-Env $p5a $pathWithClis -ExplicitConfigEnv
+            Log-Result '5A-1 claude mcp add --scope user --transport http v2 https://v2.video/mcp' (Invoke-Bounded $claudeCmd @('mcp', 'add', '--scope', 'user', '--transport', 'http', 'v2', 'https://v2.video/mcp') $e5a $p5a.Root 30)
+            foreach ($cfg in @((Join-Path $p5a.ClaudeDir '.claude.json'), (Join-Path $p5a.Home '.claude.json'))) {
+              if (Test-Path $cfg) { Write-Host "5A registration file ${cfg}:`n$(Redact (Get-Content -Raw $cfg))" }
+            }
+            Log-Result '5A-2 claude mcp get v2 (registration/status)' (Invoke-Bounded $claudeCmd @('mcp', 'get', 'v2') $e5a $p5a.Root 20)
+            Log-Result '5A-3 claude mcp list (bounded 20s, includes connectivity check)' (Invoke-Bounded $claudeCmd @('mcp', 'list') $e5a $p5a.Root 20)
+            Log-Result '5A-4 claude mcp remove --scope user v2' (Invoke-Bounded $claudeCmd @('mcp', 'remove', '--scope', 'user', 'v2') $e5a $p5a.Root 20)
+            Log-Result '5A-5 claude mcp get v2 after remove' (Invoke-Bounded $claudeCmd @('mcp', 'get', 'v2') $e5a $p5a.Root 20)
+
+            Write-Host "================================================================"
+            Write-Host "CASE 5B: Actual Codex MCP add / get / list / remove (https://v2.video/mcp)"
+            Write-Host "================================================================"
+            $p5b = New-IsolatedProfile '5b-codex-mcp'
+            New-Item -ItemType Directory -Force -Path $p5b.CodexDir | Out-Null
+            $e5b = Profile-Env $p5b $pathWithClis -ExplicitConfigEnv
+            Log-Result '5B-1 codex mcp add v2 --url https://v2.video/mcp' (Invoke-Bounded $codexCmd @('mcp', 'add', 'v2', '--url', 'https://v2.video/mcp') $e5b $p5b.Root 30)
+            $cfg5b = Join-Path $p5b.CodexDir 'config.toml'
+            if (Test-Path $cfg5b) { Write-Host "5B registration config.toml:`n$(Redact (Get-Content -Raw $cfg5b))" }
+            Log-Result '5B-2 codex mcp get v2' (Invoke-Bounded $codexCmd @('mcp', 'get', 'v2') $e5b $p5b.Root 20)
+            Log-Result '5B-3 codex mcp list' (Invoke-Bounded $codexCmd @('mcp', 'list') $e5b $p5b.Root 20)
+            Log-Result '5B-4 codex mcp remove v2' (Invoke-Bounded $codexCmd @('mcp', 'remove', 'v2') $e5b $p5b.Root 20)
+            Log-Result '5B-5 codex mcp list after remove' (Invoke-Bounded $codexCmd @('mcp', 'list') $e5b $p5b.Root 20)
+            if (Test-Path $cfg5b) { Write-Host "5B config.toml after remove:`n$(Redact (Get-Content -Raw $cfg5b))" }
+          } finally {
+            Remove-Item -Recurse -Force $runRoot -ErrorAction SilentlyContinue
+          }
