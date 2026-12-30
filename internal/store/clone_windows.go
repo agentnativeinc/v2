@@ -31,6 +31,11 @@ type setIntegrityInformation struct {
 	Flags             uint32
 }
 
+// fileSetSparse is FILE_SET_SPARSE_BUFFER.
+type fileSetSparse struct {
+	SetSparse bool
+}
+
 // duplicateExtents is DUPLICATE_EXTENTS_DATA.
 type duplicateExtents struct {
 	FileHandle       windows.Handle
@@ -118,15 +123,15 @@ func cloneInto(out, in *os.File) (bool, error) {
 		return false, nil
 	}
 
-	// ReFS shares blocks only between files alike in sparseness and integrity checksums.
-	if from.FileAttributes&windows.FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-		if err := fsctl(dst, windows.FSCTL_SET_SPARSE, none, none); err != nil {
-			return false, err
-		}
-	}
+	// ReFS shares blocks only between files with the same integrity checksums.
 	set := setIntegrityInformation{ChecksumAlgorithm: integrity.ChecksumAlgorithm, Flags: integrity.Flags}
 	if err := fsctl(dst, windows.FSCTL_SET_INTEGRITY_INFORMATION, &set, none); err != nil {
 		return false, err
+	}
+	// Setting the end of a file that isn't sparse takes room for all of it, so out is sparse until its
+	// blocks are shared.
+	if err := fsctl(dst, windows.FSCTL_SET_SPARSE, &fileSetSparse{SetSparse: true}, none); err != nil {
+		return false, unlessCannotShare(err)
 	}
 
 	size := int64(from.FileSizeHigh)<<32 | int64(from.FileSizeLow)
@@ -145,8 +150,15 @@ func cloneInto(out, in *os.File) (bool, error) {
 		}
 		at += n
 	}
-	_, err := io.CopyN(io.NewOffsetWriter(out, whole), io.NewSectionReader(in, whole, size-whole), size-whole)
-	return err == nil, err
+	if _, err := io.CopyN(io.NewOffsetWriter(out, whole), io.NewSectionReader(in, whole, size-whole), size-whole); err != nil {
+		return false, err
+	}
+	if from.FileAttributes&windows.FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+		if err := fsctl(dst, windows.FSCTL_SET_SPARSE, &fileSetSparse{SetSparse: false}, none); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // unlessCannotShare is nil for an error that means these blocks can't be shared, so a copy can do

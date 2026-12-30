@@ -90,8 +90,8 @@ func TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt(t *testing.T) {
 	save(t, proj, "-m", "first", "--change", "first cut")
 }
 
-// On a volume that shares blocks, a save and a restore clone instead of copying, so they work with less
-// free space than the clip takes.
+// On a volume that shares blocks, a save and a restore clone instead of copying, so they work with a
+// fraction of the free space the clip takes, and leave no file sparse that wasn't.
 func TestWindowsSaveAndRestoreCloneOnReFS(t *testing.T) {
 	disk := testVolume(t, "ReFS", 2048)
 	proj := filepath.Join(disk.dir, "Client Cut")
@@ -99,17 +99,22 @@ func TestWindowsSaveAndRestoreCloneOnReFS(t *testing.T) {
 	newProject(t, proj)
 	clipPath := filepath.Join(proj, "assets", "imported", "clip.mp4")
 	first := writeRandom(t, clipPath, 64<<20)
-	filler := disk.fill(t, 32<<20)
+	filler := disk.fill(t, 16<<20)
 	save(t, proj, "-m", "first", "--change", "first cut")
 	must(t, os.Remove(filler))
 
 	second := writeRandom(t, clipPath, 64<<20)
 	save(t, proj, "-m", "second", "--change", "second cut")
-	disk.fill(t, 32<<20)
+	disk.fill(t, 16<<20)
 	restore(t, proj, "v1")
 	assertBytesEqual(t, clipPath, first)
 	restore(t, proj, "v2")
 	assertBytesEqual(t, clipPath, second)
+	for _, f := range append(filesUnder(t, filepath.Join(proj, ".v2", "objects")), clipPath) {
+		if isSparse(t, f) {
+			t.Fatalf("%s is sparse, but the clip it came from isn't", f)
+		}
+	}
 }
 
 // testDisk is a volume a test made, mounted at the empty folder dir and at most max bytes big.
@@ -253,6 +258,15 @@ func (d testDisk) takeRoomOnceWriting(dir, taker string) error {
 func entries(dir string) []os.DirEntry {
 	list, _ := os.ReadDir(dir)
 	return list
+}
+
+func isSparse(t *testing.T, path string) bool {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	must(t, err)
+	attrs, err := windows.GetFileAttributes(p)
+	must(t, err)
+	return attrs&windows.FILE_ATTRIBUTE_SPARSE_FILE != 0
 }
 
 func freeOn(t *testing.T, dir string) int64 {
