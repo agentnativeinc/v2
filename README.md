@@ -28,23 +28,16 @@ $s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "N
 
 Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it prints `No Windows installer yet` or says there's no Windows download, and installs nothing: build from source below.
 
-Where PowerShell can't run it, in cmd.exe:
+Where PowerShell can't run it, paste this into cmd.exe:
 
 ```bat
-cd /d "%TEMP%"
-curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip
-curl.exe -fLO https://v2.video/releases/latest/checksums.txt
-certutil -hashfile v2-windows-amd64.zip SHA256
-findstr /e /c:"  v2-windows-amd64.zip" checksums.txt
-```
-
-A 404 from curl means there's no Windows download yet. Otherwise the hash certutil prints must be the one `findstr` shows; if it is:
-
-```bat
+set "v2dl=%TEMP%\v2-download-%RANDOM%%RANDOM%"
+mkdir "%v2dl%" && cd /d "%v2dl%" && curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip && curl.exe -fLO https://v2.video/releases/latest/checksums.txt && certutil -hashfile v2-windows-amd64.zip SHA256 | findstr /x /r "[0-9a-f][0-9a-f]*" > sha256.txt
 if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"
-tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin"
-"%USERPROFILE%\.local\bin\v2.exe" setup --refresh
+cd /d "%v2dl%" && for /f %h in (sha256.txt) do findstr /b /i /c:"%h  v2-windows-amd64.zip" checksums.txt && tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh
 ```
+
+It downloads into a new folder and stops at the first error. A 404 from curl means there's no Windows download yet. The last line installs only when `checksums.txt` has a line with the download's SHA-256 and its exact name.
 
 `setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal to call it as `v2`.
 
