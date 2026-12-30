@@ -86,10 +86,15 @@ jobs:
           $hostFfExe = (Get-ChildItem -Recurse $hostFfDir -Filter 'ffmpeg.exe' | Select-Object -First 1).FullName
           $hostFpExe = (Get-ChildItem -Recurse $hostFfDir -Filter 'ffprobe.exe' | Select-Object -First 1).FullName
 
-          & $hostFfExe -nostdin -y -f lavfi -i testsrc=duration=1:size=160x90:rate=15 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac (Join-Path $mediaDir 'clip-v1.mp4') 2>&1 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Host ffmpeg failed generating clip-v1.mp4" }
-          & $hostFfExe -nostdin -y -f lavfi -i testsrc=duration=2:size=160x90:rate=15 -f lavfi -i sine=frequency=660:duration=2 -c:v libx264 -pix_fmt yuv420p -c:a aac (Join-Path $mediaDir 'clip-v2.mp4') 2>&1 | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Host ffmpeg failed generating clip-v2.mp4" }
+          $oldEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & $hostFfExe -nostdin -y -loglevel error -f lavfi -i testsrc=duration=1:size=160x90:rate=15 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -pix_fmt yuv420p -c:a aac (Join-Path $mediaDir 'clip-v1.mp4')
+          $ff1Code = $LASTEXITCODE
+          & $hostFfExe -nostdin -y -loglevel error -f lavfi -i testsrc=duration=2:size=160x90:rate=15 -f lavfi -i sine=frequency=660:duration=2 -c:v libx264 -pix_fmt yuv420p -c:a aac (Join-Path $mediaDir 'clip-v2.mp4')
+          $ff2Code = $LASTEXITCODE
+          $ErrorActionPreference = $oldEap
+          if ($ff1Code -ne 0 -or -not (Test-Path (Join-Path $mediaDir 'clip-v1.mp4'))) { throw "Host ffmpeg failed generating clip-v1.mp4 (exit $ff1Code)" }
+          if ($ff2Code -ne 0 -or -not (Test-Path (Join-Path $mediaDir 'clip-v2.mp4'))) { throw "Host ffmpeg failed generating clip-v2.mp4 (exit $ff2Code)" }
 
           $peTool = Join-Path $env:RUNNER_TEMP 'peimports.go'
           [IO.File]::WriteAllLines($peTool, @(
