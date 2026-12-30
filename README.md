@@ -34,10 +34,10 @@ Where PowerShell can't run it, paste this into cmd.exe:
 set "v2dl=%TEMP%\v2-download-%RANDOM%%RANDOM%"
 mkdir "%v2dl%" && cd /d "%v2dl%" && curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip && curl.exe -fLO https://v2.video/releases/latest/checksums.txt && certutil -hashfile v2-windows-amd64.zip SHA256 | findstr /x /r "[0-9a-f][0-9a-f]*" > sha256.txt
 if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"
-cd /d "%v2dl%" && for /f %h in (sha256.txt) do findstr /b /i /c:"%h  v2-windows-amd64.zip" checksums.txt && tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh
+cd /d "%v2dl%" && for /f %h in (sha256.txt) do for /f "delims=" %l in (checksums.txt) do if /i "%l"=="%h  v2-windows-amd64.zip" (tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh)
 ```
 
-It downloads into a new folder and stops at the first error. A 404 from curl means there's no Windows download yet. The last line installs only when `checksums.txt` has a line with the download's SHA-256 and its exact name.
+It downloads into a new folder and stops at the first error. A 404 from curl means there's no Windows download yet. The last line installs only when a line of `checksums.txt` is exactly the download's SHA-256, two spaces and its name.
 
 `setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal to call it as `v2`.
 
