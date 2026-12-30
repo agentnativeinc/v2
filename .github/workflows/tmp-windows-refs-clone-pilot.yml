@@ -823,17 +823,23 @@ jobs:
           	unalignedSrc := filepath.Join(work, "unaligned-8m-plus-12345.src")
           	{
           		s, _ := os.Open(unalignedSrc)
-          		d1, _ := os.Create(filepath.Join(work, "neg-no-eof.bin"))
+          		noEofPath := filepath.Join(work, "neg-no-eof.bin")
+          		d1, _ := os.Create(noEofPath)
           		errNoEOF := duplicateExtents(windows.Handle(d1.Fd()), windows.Handle(s.Fd()), 0, 8<<20)
           		d1.Close()
+          		fi1, _ := os.Stat(noEofPath)
+          		noEofSize := int64(-1)
+          		if fi1 != nil {
+          			noEofSize = fi1.Size()
+          		}
 
           		d2, _ := os.Create(filepath.Join(work, "neg-unaligned-len.bin"))
           		_ = setEOF(windows.Handle(d2.Fd()), (8<<20)+12345)
           		errUnaligned := duplicateExtents(windows.Handle(d2.Fd()), windows.Handle(s.Fd()), 0, (8<<20)+12345)
           		d2.Close()
           		s.Close()
-          		fmt.Printf("[%s] CASE 4 Negative checks: missingSetEOF=%s | unalignedByteCount=%s\n",
-          			label, errCode(errNoEOF), errCode(errUnaligned))
+          		fmt.Printf("[%s] CASE 4 Negative checks: missingSetEOF=%s (dstSize=%d) | unalignedByteCount=%s\n",
+          			label, errCode(errNoEOF), noEofSize, errCode(errUnaligned))
           	}
 
           	sparseSrc := filepath.Join(work, "sparse-4m.bin")
@@ -888,6 +894,77 @@ jobs:
           	roGot, _, _ := sha256File(filepath.Join(work, "readonly-clone.bin"))
           	_ = windows.SetFileAttributes(ro16, windows.FILE_ATTRIBUTE_NORMAL)
           	fmt.Printf("[%s] CASE 7 Read-only source: err=%s hashMatch=%v\n", label, errCode(errRO), roGot == roHash)
+
+          	// CASE 8: Overcommit & CopyFileExW behavior on ReFS (1280 MiB logical on ~940 MiB volume!).
+          	if label == "ReFS-4K" {
+          		// 8a. CopyFileExW on unaligned, sparse, integrity, read-only files on ReFS.
+          		cfUnaligned := filepath.Join(work, "cf-unaligned.bin")
+          		_, eU := nativeCopyFileEx(unalignedSrc, cfUnaligned, false)
+          		eU1, _ := getExtents(unalignedSrc)
+          		eU2, _ := getExtents(cfUnaligned)
+          		sU, tU := compareExtents(eU1, eU2)
+          		hU0, szU0, _ := sha256File(unalignedSrc)
+          		hU1, szU1, _ := sha256File(cfUnaligned)
+
+          		cfSparse := filepath.Join(work, "cf-sparse.bin")
+          		_, eS := nativeCopyFileEx(sparseSrc, cfSparse, false)
+          		hS0, _, _ := sha256File(sparseSrc)
+          		hS1, _, _ := sha256File(cfSparse)
+
+          		cfInteg := filepath.Join(work, "cf-integ.bin")
+          		_, eI := nativeCopyFileEx(integSrc, cfInteg, false)
+          		hI0, _, _ := sha256File(integSrc)
+          		hI1, _, _ := sha256File(cfInteg)
+          		eI1, _ := getExtents(integSrc)
+          		eI2, _ := getExtents(cfInteg)
+          		sI, tI := compareExtents(eI1, eI2)
+
+          		fmt.Printf("[%s] CASE 8a CopyFileExW on ReFS edge cases: unaligned=(err=%s match=%v sz=%d/%d shared=%d/%d) | sparse=(err=%s match=%v) | integCRC64=(err=%s match=%v shared=%d/%d)\n",
+          			label, errCode(eU), hU0 == hU1, szU1, szU0, sU, tU, errCode(eS), hS0 == hS1, errCode(eI), hI0 == hI1, sI, tI)
+
+          		// 8b. True space-saving overcommit test: 80 x 16 MiB = 1280 MiB logical (> ~700 MiB free on 942 MiB VHDX!).
+          		ocDir := filepath.Join(work, "overcommit")
+          		_ = os.MkdirAll(ocDir, 0o755)
+          		src16 := filepath.Join(ocDir, "base-16m.bin")
+          		_, _ = writeRandomFile(src16, 16<<20)
+
+          		f0, _, _ := getDiskFreeBytes(root)
+          		var dupOK int
+          		var dupErr error
+          		for i := 0; i < 80; i++ {
+          			dst := filepath.Join(ocDir, fmt.Sprintf("dup-%03d.bin", i))
+          			if err := cloneRoundUp(src16, dst, cluster, refsMaxChunkBytes, true, true); err != nil {
+          				dupErr = err
+          				break
+          			}
+          			dupOK++
+          		}
+          		f1, _, _ := getDiskFreeBytes(root)
+          		time.Sleep(2 * time.Second)
+          		f1Wait, _, _ := getDiskFreeBytes(root)
+          		fmt.Printf("[%s] CASE 8b Overcommit FSCTL_DUPLICATE_EXTENTS (80x16MiB=1280MiB logical): created=%d/80 err=%s freeBefore=%.1fMiB freeAfter=%.1fMiB freeAfter2s=%.1fMiB\n",
+          			label, dupOK, errCode(dupErr), float64(f0)/(1<<20), float64(f1)/(1<<20), float64(f1Wait)/(1<<20))
+          		for i := 0; i < dupOK; i++ {
+          			_ = os.Remove(filepath.Join(ocDir, fmt.Sprintf("dup-%03d.bin", i)))
+          		}
+          		time.Sleep(1 * time.Second)
+
+          		f2, _, _ := getDiskFreeBytes(root)
+          		var cfOK int
+          		var cfErr2 error
+          		for i := 0; i < 80; i++ {
+          			dst := filepath.Join(ocDir, fmt.Sprintf("cf-%03d.bin", i))
+          			if _, err := nativeCopyFileEx(src16, dst, false); err != nil {
+          				cfErr2 = err
+          				break
+          			}
+          			cfOK++
+          		}
+          		f3, _, _ := getDiskFreeBytes(root)
+          		fmt.Printf("[%s] CASE 8c Overcommit CopyFileExW (80x16MiB=1280MiB logical): created=%d/80 err=%s freeBefore=%.1fMiB freeAfter=%.1fMiB\n",
+          			label, cfOK, errCode(cfErr2), float64(f2)/(1<<20), float64(f3)/(1<<20))
+          		_ = os.RemoveAll(ocDir)
+          	}
 
           	return nil
           }
