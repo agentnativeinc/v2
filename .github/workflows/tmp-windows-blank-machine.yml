@@ -88,18 +88,25 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $relDir 'checksums.txt'), "$zipSha  v2-windows-amd64.zip`n", [Text.UTF8Encoding]::new($false))
           Write-Host "Staged release zip sha256=$zipSha"
 
-          Write-Host "=== Download Official Public Windows Prerequisites (Git for Windows, FFmpeg, Node.js) ==="
-          $gitRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' -Headers @{ 'User-Agent' = 'v2-blank-win-test' }
-          $gitAsset = $gitRel.assets | Where-Object { $_.name -match '^Git-.*-64-bit\.exe$' } | Select-Object -First 1
-          if (-not $gitAsset) { throw "Could not find Git-*-64-bit.exe in git-for-windows latest release" }
-          Write-Host "Downloading $($gitAsset.name)..."
-          Invoke-WebRequest -UseBasicParsing -Uri $gitAsset.browser_download_url -OutFile (Join-Path $prereqDir 'git-setup.exe')
-
-          $minGitAsset = $gitRel.assets | Where-Object { $_.name -match '^MinGit-.*-64-bit\.zip$' -and $_.name -notmatch 'busybox' } | Select-Object -First 1
-          if ($minGitAsset) {
-            Write-Host "Downloading $($minGitAsset.name) (fallback for non-admin local-user mode)..."
-            Invoke-WebRequest -UseBasicParsing -Uri $minGitAsset.browser_download_url -OutFile (Join-Path $prereqDir 'mingit.zip')
+          Write-Host "=== Host Runner Preinstalled Tool Inventory (outside blank user's minimal PATH) ==="
+          foreach ($ht in @('git','ffmpeg','node','npm','go','choco','winget','docker','7z','pwsh')) {
+            $hc = Get-Command $ht -ErrorAction SilentlyContinue
+            Write-Host "  host $ht : $(if ($hc) { $hc.Source } else { '(not found)' })"
           }
+
+          Write-Host "=== Download Official Public Windows Prerequisites (PortableGit, FFmpeg, Node.js) ==="
+          $gitRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' -Headers @{ 'User-Agent' = 'v2-blank-win-test' }
+          $pgAsset = $gitRel.assets | Where-Object { $_.name -match '^PortableGit-.*-64-bit\.7z\.exe$' } | Select-Object -First 1
+          if (-not $pgAsset) { throw "Could not find PortableGit-*-64-bit.7z.exe in git-for-windows latest release" }
+          Write-Host "Downloading $($pgAsset.name)..."
+          $pgSfx = Join-Path $prereqDir 'portablegit.7z.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri $pgAsset.browser_download_url -OutFile $pgSfx
+          $pgStage = Join-Path $prereqDir 'portablegit'
+          New-Item -ItemType Directory -Force -Path $pgStage | Out-Null
+          & 7z x $pgSfx "-o$pgStage" -y | Out-Null
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $pgStage 'bin\bash.exe'))) { throw "7z extract of PortableGit failed" }
+          Remove-Item -Force $pgSfx
+          Write-Host "Extracted official PortableGit (with cmd\git.exe and bin\bash.exe) into $pgStage"
 
           $nodeVer = (node --version).Trim()
           $nodeUrl = "https://nodejs.org/dist/$nodeVer/node-$nodeVer-win-x64.zip"
@@ -112,57 +119,17 @@ jobs:
           Get-ChildItem $prereqDir | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
           "STAGING_DIR=$staging" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
-      - name: Check Windows Docker Server Core container support
+      - name: Select blank Windows execution mode (local-user after Server Core ffmpeg DLL finding)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
           Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
           Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
 
-          Write-Host "=== Checking Windows Docker Engine, Services, and Existing Images ==="
-          Get-Service *docker*, *container* -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
-          $dockerSvc = Get-Service docker -ErrorAction SilentlyContinue
-          if ($dockerSvc -and $dockerSvc.Status -ne 'Running') {
-            Write-Host "Attempting Start-Service docker..."
-            Start-Service docker -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 5
-            Get-Service docker -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
-          }
-          $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
-          if (-not $dockerCmd) {
-            Write-Host "docker CLI not found; falling back to local-user mode."
-            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-            exit 0
-          }
-          docker version
-          docker info --format 'OSType={{.OSType}} Isolation={{.Isolation}} ServerVersion={{.ServerVersion}}'
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "Docker daemon unavailable on this runner; falling back to local-user mode."
-            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-            exit 0
-          }
-          docker images
-
-          $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
-          $existing = (docker images -q $image 2>$null | Out-String).Trim()
-          if (-not $existing) {
-            Write-Host "Pulling $image ..."
-            docker pull $image
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "docker pull $image failed (exit $LASTEXITCODE); falling back to local-user mode."
-              "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-              exit 0
-            }
-          }
-          $smoke = (docker run --rm --isolation=process $image cmd /c echo DOCKER_SERVERCORE_OK 2>&1 | Out-String)
-          Write-Host "Container smoke output: $($smoke.Trim()) (exit=$LASTEXITCODE)"
-          if ($LASTEXITCODE -eq 0 -and $smoke -match 'DOCKER_SERVERCORE_OK') {
-            "BLANK_MODE=docker" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-            "BLANK_IMAGE=$image" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-          } else {
-            Write-Host "Container smoke failed; falling back to local-user mode."
-            "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
-          }
+          Write-Host "=== Blank Windows Mode Decision ==="
+          Write-Host "Prior pilot run 52695631772 verified mcr.microsoft.com/windows/servercore:ltsc2025 runs on windows-latest after Start-Service docker, but official Gyan.FFmpeg fails to launch inside headless Server Core because Server Core omits Windows Desktop multimedia DLLs (e.g. avicap32.dll/msvfw32.dll)."
+          Write-Host "Using NEW local standard Windows users (v2blankA, v2blankB) with real loaded user profiles and minimal Windows system-only PATH on this fresh Desktop-capable Windows Server 2025 runner so real Gyan.FFmpeg, Git for Windows + Git Bash, Node.js, Claude Code, Codex, and v2.exe all execute natively."
+          "BLANK_MODE=local-user" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - id: prep
         name: Write blank-machine test script into staging
@@ -247,6 +214,7 @@ jobs:
             '    if ($psi.EnvironmentVariables.ContainsKey($drop)) { $psi.EnvironmentVariables.Remove($drop) }',
             '  }',
             '  $psi.EnvironmentVariables["V2_SERVER"] = "http://127.0.0.1:1"',
+            '  $psi.EnvironmentVariables["HOME"] = $HOME',
             '  if ($UsePersistentPath) { $psi.EnvironmentVariables["PATH"] = Get-PersistentPath }',
             '  foreach ($k in $ExtraEnv.Keys) {',
             '    if ($null -eq $ExtraEnv[$k]) { if ($psi.EnvironmentVariables.ContainsKey($k)) { $psi.EnvironmentVariables.Remove($k) } }',
@@ -305,17 +273,15 @@ jobs:
             '  $toolsBase = if ($Mode -eq "local-user") { Join-Path $HOME "tools" } else { "C:\tools" }',
             '  New-Item -ItemType Directory -Force -Path $toolsBase | Out-Null',
             '  if ($Mode -eq "docker") {',
-            '    $gitProc = Start-Process -FilePath (Join-Path $StagingDir "prereqs\git-setup.exe") -ArgumentList @("/VERYSILENT","/NORESTART","/SP-","/SUPPRESSMSGBOXES","/DIR=C:\Program Files\Git") -PassThru',
-            '    if (-not $gitProc.WaitForExit(180000)) { & taskkill /PID $gitProc.Id /T /F 2>&1 | Out-Null; throw "Git installer timed out" }',
-            '    if ($gitProc.ExitCode -ne 0) { throw "Git installer failed with exit $($gitProc.ExitCode)" }',
-            '    Add-PersistentPath "C:\Program Files\Git\cmd" "Machine"',
-            '    $script:bashExePath = "C:\Program Files\Git\bin\bash.exe"',
+            '    $gitDir = "C:\tools\git"',
+            '    Copy-Item -Recurse -Force (Join-Path $StagingDir "prereqs\portablegit") $gitDir',
+            '    Add-PersistentPath (Join-Path $gitDir "cmd") "Machine"',
+            '    $script:bashExePath = Join-Path $gitDir "bin\bash.exe"',
             '  } else {',
-            '    $gitDir = Join-Path $toolsBase "mingit"',
-            '    Expand-Archive -Path (Join-Path $StagingDir "prereqs\mingit.zip") -DestinationPath $gitDir -Force',
+            '    $gitDir = Join-Path $toolsBase "git"',
+            '    Copy-Item -Recurse -Force (Join-Path $StagingDir "prereqs\portablegit") $gitDir',
             '    Add-PersistentPath (Join-Path $gitDir "cmd") "User"',
-            '    $candBash = @( (Join-Path $gitDir "bin\bash.exe"), (Join-Path $gitDir "usr\bin\bash.exe"), "C:\Program Files\Git\bin\bash.exe" ) | Where-Object { Test-Path $_ } | Select-Object -First 1',
-            '    $script:bashExePath = $candBash',
+            '    $script:bashExePath = Join-Path $gitDir "bin\bash.exe"',
             '  }',
             '  Expand-Archive -Path (Join-Path $StagingDir "prereqs\ffmpeg.zip") -DestinationPath (Join-Path $toolsBase "ffmpeg") -Force',
             '  $ffExe = Get-ChildItem -Recurse (Join-Path $toolsBase "ffmpeg") -Filter "ffmpeg.exe" | Select-Object -First 1',
@@ -355,40 +321,40 @@ jobs:
             'function Run-SyntheticInstaller([string]$SiteUrl, [string]$Label) {',
             '  Write-Host "--- SYNTHETIC INSTALL HARNESS ($Label): local zip + SHA256 + persistent User PATH + git/ffmpeg warnings + setup --refresh ONLY ---"',
             '  $code = @(',
-            '    "$ErrorActionPreference = ''Stop''",',
-            '    "$ProgressPreference = ''SilentlyContinue''",',
-            '    "$site = ''" + $SiteUrl + "''",',
-            '    "$file = ''v2-windows-amd64.zip''",',
-            '    "$bin = Join-Path (Join-Path $HOME ''.local'') ''bin''",',
-            '    "$exe = Join-Path $bin ''v2.exe''",',
-            '    "$tmp = Join-Path ([IO.Path]::GetTempPath()) (''v2-synth-install-'' + [guid]::NewGuid())",',
-            '    "New-Item -ItemType Directory -Path $tmp | Out-Null",',
-            '    "try {",',
-            '    "  $sums = Join-Path $tmp ''checksums.txt''",',
-            '    "  $zip = Join-Path $tmp $file",',
-            '    "  $unzipped = Join-Path $tmp ''unzipped''",',
-            '    "  Invoke-WebRequest -UseBasicParsing -Uri ($site + ''/latest/checksums.txt'') -OutFile $sums",',
-            '    "  $want = (Get-Content $sums | ForEach-Object { $s,$n = -split $_; if ($n -ceq $file) { $s } } | Select-Object -First 1)",',
-            '    "  if (-not $want) { throw ''no windows zip in checksums.txt'' }",',
-            '    "  Invoke-WebRequest -UseBasicParsing -Uri ($site + ''/latest/'' + $file) -OutFile $zip",',
-            '    "  if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $want) { throw ''checksum mismatch'' }",',
-            '    "  Expand-Archive -Path $zip -DestinationPath $unzipped",',
-            '    "  $new = Join-Path $unzipped ''v2.exe''",',
-            '    "  $ver = & $new --version",',
-            '    "  if ($LASTEXITCODE -ne 0 -or $ver -notmatch ''^v2 version '') { throw ''downloaded v2 failed'' }",',
-            '    "  New-Item -ItemType Directory -Force -Path $bin | Out-Null",',
-            '    "  if (Test-Path $exe) { Remove-Item ($exe + ''.old'') -Force -ErrorAction SilentlyContinue; Move-Item $exe ($exe + ''.old'') }",',
-            '    "  Move-Item $new $exe",',
-            '    "} finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }",',
-            '    "$up = [Environment]::GetEnvironmentVariable(''Path'', ''User'')",',
-            '    "if (($up -split '';'' | ForEach-Object { $_.TrimEnd(''\'') }) -notcontains $bin) { [Environment]::SetEnvironmentVariable(''Path'', ((@($up, $bin) | Where-Object { $_ }) -join '';''), ''User'') }",',
-            '    "if (($env:Path -split '';'' | ForEach-Object { $_.TrimEnd(''\'') }) -notcontains $bin) { $env:Path = $bin + '';'' + $env:Path }",',
-            '    "if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning ''v2 needs git: run winget install Git.Git, then open a new terminal'' }",',
-            '    "if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning ''v2 needs ffmpeg: run winget install Gyan.FFmpeg, then open a new terminal'' }",',
-            '    "& $exe setup --refresh",',
-            '    "Write-Output (''SYNTHETIC_INSTALLED='' + $ver + ''|'' + $exe)"',
+            '    ''$ErrorActionPreference = "Stop"'',',
+            '    ''$ProgressPreference = "SilentlyContinue"'',',
+            '    ''$site = $env:V2_SYNTH_SITE'',',
+            '    ''$file = "v2-windows-amd64.zip"'',',
+            '    ''$bin = Join-Path (Join-Path $HOME ".local") "bin"'',',
+            '    ''$exe = Join-Path $bin "v2.exe"'',',
+            '    ''$tmp = Join-Path ([IO.Path]::GetTempPath()) ("v2-synth-install-" + [guid]::NewGuid())'',',
+            '    ''New-Item -ItemType Directory -Path $tmp | Out-Null'',',
+            '    ''try {'',',
+            '    ''  $sums = Join-Path $tmp "checksums.txt"'',',
+            '    ''  $zip = Join-Path $tmp $file'',',
+            '    ''  $unzipped = Join-Path $tmp "unzipped"'',',
+            '    ''  Invoke-WebRequest -UseBasicParsing -Uri "$site/latest/checksums.txt" -OutFile $sums'',',
+            '    ''  $want = (Get-Content $sums | ForEach-Object { $s,$n = -split $_; if ($n -ceq $file) { $s } } | Select-Object -First 1)'',',
+            '    ''  if (-not $want) { throw "no windows zip in checksums.txt" }'',',
+            '    ''  Invoke-WebRequest -UseBasicParsing -Uri "$site/latest/$file" -OutFile $zip'',',
+            '    ''  if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $want) { throw "checksum mismatch" }'',',
+            '    ''  Expand-Archive -Path $zip -DestinationPath $unzipped'',',
+            '    ''  $new = Join-Path $unzipped "v2.exe"'',',
+            '    ''  $ver = & $new --version'',',
+            '    ''  if ($LASTEXITCODE -ne 0 -or $ver -notmatch "^v2 version ") { throw "downloaded v2 failed" }'',',
+            '    ''  New-Item -ItemType Directory -Force -Path $bin | Out-Null'',',
+            '    ''  if (Test-Path $exe) { Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue; Move-Item $exe "$exe.old" }'',',
+            '    ''  Move-Item $new $exe'',',
+            '    ''} finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }'',',
+            '    ''$up = [Environment]::GetEnvironmentVariable("Path", "User")'',',
+            '    ''if (($up -split ";" | ForEach-Object { $_.TrimEnd("\") }) -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", ((@($up, $bin) | Where-Object { $_ }) -join ";"), "User") }'',',
+            '    ''if (($env:Path -split ";" | ForEach-Object { $_.TrimEnd("\") }) -notcontains $bin) { $env:Path = "$bin;$env:Path" }'',',
+            '    ''if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning "v2 needs git: run winget install Git.Git, then open a new terminal" }'',',
+            '    ''if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Warning "v2 needs ffmpeg: run winget install Gyan.FFmpeg, then open a new terminal" }'',',
+            '    ''& $exe setup --refresh'',',
+            '    ''Write-Output "SYNTHETIC_INSTALLED=$ver|$exe"''',
             '  ) -join "`n"',
-            '  $res = Invoke-FreshPS $code $HOME 90',
+            '  $res = Invoke-FreshPS $code $HOME 90 @{ V2_SYNTH_SITE = $SiteUrl }',
             '  Log-Res "SYNTHETIC INSTALL ($Label)" $res',
             '  return $res',
             '}',
