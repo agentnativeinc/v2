@@ -1,0 +1,951 @@
+name: tmp-windows-storage-verify
+
+on:
+  push:
+    branches: [tmp/win-storage-verify-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -buildvcs=false
+
+jobs:
+  windows-storage-verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build web UI, build v2.exe (6141f26), and stage host ffmpeg
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          Write-Host "HEAD: $(git rev-parse HEAD)"
+          Write-Host "Host OS: $([System.Environment]::OSVersion.VersionString) ($env:PROCESSOR_ARCHITECTURE)"
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          Push-Location web
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+          Pop-Location
+
+          $workDir = Join-Path $env:RUNNER_TEMP 'storage-verify'
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          $v2Exe = Join-Path $workDir 'v2.exe'
+          go build -trimpath -ldflags '-X main.version=v0.12.99' -o $v2Exe ./cmd/v2
+          if ($LASTEXITCODE -ne 0) { throw "go build v2.exe failed" }
+          Write-Host "Built v2.exe: $((& $v2Exe --version | Out-String).Trim()) ($((Get-Item $v2Exe).Length) bytes)"
+
+          $ffZip = Join-Path $workDir 'ffmpeg.zip'
+          $ffDir = Join-Path $workDir 'ffmpeg'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath $ffDir -Force
+          Remove-Item -Force $ffZip
+          $ffBin = (Get-ChildItem -Recurse $ffDir -Filter 'ffmpeg.exe' | Select-Object -First 1).DirectoryName
+          $ffBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+          "WORK_DIR=$workDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "V2_EXE=$v2Exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - id: e2e
+        name: Run all 10 native ^TestWindows e2e tests (continue independent proof even if failed)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+          $env:V2_SERVER = 'http://127.0.0.1:1'
+
+          $listed = & go test -list '^TestWindows' ./e2e
+          Write-Host "Listed ^TestWindows:`n$($listed -join "`n")"
+
+          $logFile = Join-Path $env:WORK_DIR 'test-windows-10.log'
+          & go test -v -count=1 -timeout 15m -run '^TestWindows' ./e2e 2>&1 | Tee-Object -FilePath $logFile
+          $code = $LASTEXITCODE
+          Write-Host "go test ^TestWindows exited: $code"
+
+          $logText = if (Test-Path $logFile) { Get-Content -Raw $logFile } else { '' }
+          $expected = @(
+            'TestWindowsInitSaveEditLogRestoreWithSpacesAndAutoCRLF',
+            'TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF',
+            'TestWindowsIncomingProtectedPathAliasesRefused',
+            'TestWindowsUpdateReplacesRunningExeFromZip',
+            'TestWindowsLockContentionSerializesConcurrentSaves',
+            'TestWindowsSetupPassesCodexHome',
+            'TestWindowsSessionStartHookUsesOSLoginPath',
+            'TestWindowsSaveRefusesWhenTheDiskHasNoRoom',
+            'TestWindowsRestoreRefusesWhenTheDiskHasNoRoom',
+            'TestWindowsSaveAndRestoreCloneOnReFS'
+          )
+          $missingPass = @()
+          $skipped = @()
+          foreach ($t in $expected) {
+            if ($logText -match "--- SKIP: $t\b") { $skipped += $t }
+            if ($logText -notmatch "--- PASS: $t\b") { $missingPass += $t }
+          }
+          Write-Host "E2E CHECK: total=$($expected.Count) missingPass=[$($missingPass -join ', ')] skipped=[$($skipped -join ', ')]"
+          $e2eFailed = ($code -ne 0) -or ($missingPass.Count -gt 0) -or ($skipped.Count -gt 0)
+          "E2E_FAILED=$e2eFailed" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          exit 0
+
+      - name: Build disposable Go storage verification harness
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $srcFile = Join-Path $env:WORK_DIR 'storage_verify.go'
+          $goCode = @'
+          //go:build windows
+
+          package main
+
+          import (
+          	"bytes"
+          	"crypto/rand"
+          	"crypto/sha256"
+          	"encoding/binary"
+          	"encoding/hex"
+          	"errors"
+          	"flag"
+          	"fmt"
+          	"io"
+          	"os"
+          	"os/exec"
+          	"path/filepath"
+          	"strings"
+          	"sync"
+          	"time"
+          	"unsafe"
+
+          	"golang.org/x/sys/windows"
+          )
+
+          const fileSupportsBlockRefcounting = 0x08000000
+
+          type extent struct {
+          	StartVCN int64
+          	NextVCN  int64
+          	LCN      int64
+          }
+
+          var (
+          	passCount int
+          	failures  []string
+          )
+
+          func check(label string, cond bool, detail string) {
+          	if cond {
+          		passCount++
+          		if detail != "" {
+          			fmt.Printf("[PASS] %s (%s)\n", label, detail)
+          		} else {
+          			fmt.Printf("[PASS] %s\n", label)
+          		}
+          		return
+          	}
+          	msg := label
+          	if detail != "" {
+          		msg += " -- " + detail
+          	}
+          	fmt.Printf("[FAIL] %s\n", msg)
+          	failures = append(failures, msg)
+          }
+
+          func getDiskFreeBytes(dir string) (int64, int64, error) {
+          	p16, err := windows.UTF16PtrFromString(dir)
+          	if err != nil {
+          		return 0, 0, err
+          	}
+          	var avail, total, free uint64
+          	if err := windows.GetDiskFreeSpaceEx(p16, &avail, &total, &free); err != nil {
+          		return 0, 0, err
+          	}
+          	return int64(avail), int64(total), nil
+          }
+
+          func getExtents(path string) ([]extent, error) {
+          	f, err := os.Open(path)
+          	if err != nil {
+          		return nil, err
+          	}
+          	defer f.Close()
+          	h := windows.Handle(f.Fd())
+          	var out []extent
+          	var startVCN int64
+          	buf := make([]byte, 128*1024)
+          	for {
+          		var ret uint32
+          		err := windows.DeviceIoControl(
+          			h,
+          			windows.FSCTL_GET_RETRIEVAL_POINTERS,
+          			(*byte)(unsafe.Pointer(&startVCN)), uint32(unsafe.Sizeof(startVCN)),
+          			&buf[0], uint32(len(buf)),
+          			&ret, nil,
+          		)
+          		if err != nil && !errors.Is(err, windows.ERROR_MORE_DATA) {
+          			if errors.Is(err, windows.ERROR_HANDLE_EOF) {
+          				break
+          			}
+          			return out, err
+          		}
+          		if ret < 16 {
+          			break
+          		}
+          		count := binary.LittleEndian.Uint32(buf[0:4])
+          		curVCN := int64(binary.LittleEndian.Uint64(buf[8:16]))
+          		for i := uint32(0); i < count; i++ {
+          			off := 16 + int(i)*16
+          			if off+16 > int(ret) {
+          				break
+          			}
+          			nextVCN := int64(binary.LittleEndian.Uint64(buf[off : off+8]))
+          			lcn := int64(binary.LittleEndian.Uint64(buf[off+8 : off+16]))
+          			out = append(out, extent{StartVCN: curVCN, NextVCN: nextVCN, LCN: lcn})
+          			curVCN = nextVCN
+          		}
+          		if !errors.Is(err, windows.ERROR_MORE_DATA) {
+          			break
+          		}
+          		startVCN = curVCN
+          	}
+          	return out, nil
+          }
+
+          func compareAllocatedExtents(a, b []extent) (sharedClusters, totalAllocated int64) {
+          	expandAlloc := func(es []extent) map[int64]int64 {
+          		m := map[int64]int64{}
+          		for _, e := range es {
+          			if e.LCN < 0 {
+          				continue
+          			}
+          			for v := e.StartVCN; v < e.NextVCN; v++ {
+          				m[v] = e.LCN + (v - e.StartVCN)
+          			}
+          		}
+          		return m
+          	}
+          	ma, mb := expandAlloc(a), expandAlloc(b)
+          	for v, la := range ma {
+          		totalAllocated++
+          		if lb, ok := mb[v]; ok && la == lb {
+          			sharedClusters++
+          		}
+          	}
+          	return sharedClusters, totalAllocated
+          }
+
+          func sha256File(path string) (string, int64, error) {
+          	f, err := os.Open(path)
+          	if err != nil {
+          		return "", 0, err
+          	}
+          	defer f.Close()
+          	h := sha256.New()
+          	n, err := io.Copy(h, f)
+          	if err != nil {
+          		return "", 0, err
+          	}
+          	return hex.EncodeToString(h.Sum(nil)), n, nil
+          }
+
+          func writeRandomFile(path string, size int64) (string, error) {
+          	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+          		return "", err
+          	}
+          	f, err := os.Create(path)
+          	if err != nil {
+          		return "", err
+          	}
+          	h := sha256.New()
+          	w := io.MultiWriter(f, h)
+          	if _, err := io.CopyN(w, rand.Reader, size); err != nil {
+          		f.Close()
+          		return "", err
+          	}
+          	if err := f.Close(); err != nil {
+          		return "", err
+          	}
+          	return hex.EncodeToString(h.Sum(nil)), nil
+          }
+
+          func writeZeroFile(path string, size int64) error {
+          	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+          	if err != nil {
+          		return err
+          	}
+          	chunk := make([]byte, 1<<20)
+          	for rem := size; rem > 0; {
+          		n := min(rem, int64(len(chunk)))
+          		if _, err := f.Write(chunk[:n]); err != nil {
+          			f.Close()
+          			return err
+          		}
+          		rem -= n
+          	}
+          	return f.Close()
+          }
+
+          func fillToLeave(root, name string, leave int64) (string, int64, error) {
+          	avail, _, err := getDiskFreeBytes(root)
+          	if err != nil {
+          		return "", 0, err
+          	}
+          	p := filepath.Join(root, name)
+          	if avail > leave {
+          		if err := writeZeroFile(p, avail-leave); err != nil {
+          			return "", 0, err
+          		}
+          	}
+          	after, _, _ := getDiskFreeBytes(root)
+          	return p, after, nil
+          }
+
+          func listFiles(dir string) []string {
+          	var out []string
+          	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+          		if err == nil && !info.IsDir() {
+          			out = append(out, p)
+          		}
+          		return nil
+          	})
+          	return out
+          }
+
+          func runV2(v2Exe, dir string, args ...string) (string, int) {
+          	cmd := exec.Command(v2Exe, args...)
+          	cmd.Dir = dir
+          	cmd.Env = append(os.Environ(), "V2_SERVER=http://127.0.0.1:1")
+          	out, err := cmd.CombinedOutput()
+          	code := 0
+          	if err != nil {
+          		if ee, ok := err.(*exec.ExitError); ok {
+          			code = ee.ExitCode()
+          		} else {
+          			code = 1
+          		}
+          	}
+          	return string(out), code
+          }
+
+          func objPath(proj, sum string) string {
+          	return filepath.Join(proj, ".v2", "objects", sum[:2], sum[2:])
+          }
+
+          func verifyReFSSuite(v2Exe, label, root string, cluster int64, doLargeSparse, doTightFree bool) {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("SUITE 1: REAL v2.exe ON %s (%s, cluster=%d)\n", label, root, cluster)
+          	fmt.Printf("================================================================\n")
+
+          	proj := filepath.Join(root, "v2-refs-proj")
+          	_ = os.MkdirAll(filepath.Join(proj, "assets", "imported"), 0o755)
+          	out, code := runV2(v2Exe, proj, "init")
+          	check(label+" v2 init", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+          	if code != 0 {
+          		return
+          	}
+
+          	// 1a. Unaligned 8MiB+12345B save, LCN verify, independent edit, save v2, restore v1, CoW verify.
+          	clip := filepath.Join(proj, "assets", "imported", "clip.mp4")
+          	sz1 := int64((8 << 20) + 12345)
+          	h1, err := writeRandomFile(clip, sz1)
+          	check(label+" write v1 unaligned clip", err == nil, fmt.Sprintf("sz=%d sha=%s", sz1, h1[:12]))
+
+          	out, code = runV2(v2Exe, proj, "save", "-m", "v1", "--prompt", "cut 1", "--change", "added clip")
+          	check(label+" v2 save v1", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+
+          	extWork1, errW1 := getExtents(clip)
+          	extObj1, errO1 := getExtents(objPath(proj, h1))
+          	sh1, tot1 := compareAllocatedExtents(extWork1, extObj1)
+          	wantWhole1 := sz1 / cluster
+          	check(label+" save v1 shares all whole cluster LCNs", errW1 == nil && errO1 == nil && sh1 >= wantWhole1 && tot1 > 0,
+          		fmt.Sprintf("shared=%d/%d want>=%d err=(%v,%v)", sh1, tot1, wantWhole1, errW1, errO1))
+
+          	// Independent edit -> v2 save v2 -> verify v1 object unchanged & v2 shares LCNs.
+          	sz2 := int64((8 << 20) + 54321)
+          	h2, err := writeRandomFile(clip, sz2)
+          	check(label+" write v2 unaligned clip", err == nil && h2 != h1, fmt.Sprintf("sz=%d sha=%s", sz2, h2[:12]))
+          	out, code = runV2(v2Exe, proj, "save", "-m", "v2", "--prompt", "cut 2", "--change", "edited clip")
+          	check(label+" v2 save v2", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+
+          	obj1HashAfterV2, obj1SzAfterV2, _ := sha256File(objPath(proj, h1))
+          	check(label+" v1 store object untouched after v2 edit", obj1HashAfterV2 == h1 && obj1SzAfterV2 == sz1,
+          		fmt.Sprintf("sz=%d", obj1SzAfterV2))
+
+          	extWork2, _ := getExtents(clip)
+          	extObj2, _ := getExtents(objPath(proj, h2))
+          	sh2, tot2 := compareAllocatedExtents(extWork2, extObj2)
+          	wantWhole2 := sz2 / cluster
+          	check(label+" save v2 shares all whole cluster LCNs", sh2 >= wantWhole2 && tot2 > 0,
+          		fmt.Sprintf("shared=%d/%d want>=%d", sh2, tot2, wantWhole2))
+
+          	// Restore v1 -> verify exact SHA256 + exact size + LCN sharing with v1 object.
+          	out, code = runV2(v2Exe, proj, "restore", "v1")
+          	check(label+" v2 restore v1", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+          	gotH1, gotSz1, _ := sha256File(clip)
+          	check(label+" restored v1 exact bytes+SHA256", gotH1 == h1 && gotSz1 == sz1, fmt.Sprintf("sz=%d", gotSz1))
+
+          	extRest1, _ := getExtents(clip)
+          	shR1, totR1 := compareAllocatedExtents(extRest1, extObj1)
+          	check(label+" restore v1 shares all whole cluster LCNs", shR1 >= wantWhole1 && totR1 > 0,
+          		fmt.Sprintf("shared=%d/%d want>=%d", shR1, totR1, wantWhole1))
+
+          	// Independent CoW mutation on restored file -> verify v1 object SHA256 still untouched.
+          	fm, ferr := os.OpenFile(clip, os.O_RDWR, 0)
+          	if ferr == nil {
+          		_, _ = fm.WriteAt(bytes.Repeat([]byte{0x5A}, int(cluster)), 4<<20)
+          		fm.Close()
+          	}
+          	obj1HashAfterMut, _, _ := sha256File(objPath(proj, h1))
+          	clipHashAfterMut, _, _ := sha256File(clip)
+          	check(label+" CoW edit after restore leaves v1 object intact", obj1HashAfterMut == h1 && clipHashAfterMut != h1, "")
+
+          	// 1b. >4 GiB sparse file crossing 4 GiB FSCTL_DUPLICATE_EXTENTS_TO_FILE chunk boundary.
+          	if doLargeSparse {
+          		fmt.Printf("--- %s: >4 GiB sparse chunk-boundary test (4 GiB + 2 MiB logical, ~1.2 MiB physical) ---\n", label)
+          		spProj := filepath.Join(root, "v2-sparse4g")
+          		_ = os.MkdirAll(filepath.Join(spProj, "assets", "imported"), 0o755)
+          		_, _ = runV2(v2Exe, spProj, "init")
+          		spFile := filepath.Join(spProj, "assets", "imported", "huge-sparse.mp4")
+          		const logicalSize = (4 << 30) + (2 << 20)
+          		f, createErr := os.Create(spFile)
+          		var setSpErr error
+          		if createErr == nil {
+          			var ret uint32
+          			setSpErr = windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_SET_SPARSE, nil, 0, nil, 0, &ret, nil)
+          		} else {
+          			setSpErr = createErr
+          		}
+          		bHead := make([]byte, 64<<10)
+          		bMid := make([]byte, 64<<10)
+          		bEdge := make([]byte, 64<<10)
+          		bTail := make([]byte, 1<<20)
+          		_, _ = rand.Read(bHead)
+          		_, _ = rand.Read(bMid)
+          		_, _ = rand.Read(bEdge)
+          		_, _ = rand.Read(bTail)
+          		_, _ = f.WriteAt(bHead, 0)
+          		_, _ = f.WriteAt(bMid, 2<<30)
+          		_, _ = f.WriteAt(bEdge, (4<<30)-(64<<10))
+          		_, _ = f.WriteAt(bTail, (4<<30)+(1<<20))
+          		_ = f.Truncate(logicalSize)
+          		_ = f.Close()
+
+          		freeBefore4G, _, _ := getDiskFreeBytes(root)
+          		hSp, szSp, errHSp := sha256File(spFile)
+          		check(label+" >4GiB sparse file created", setSpErr == nil && errHSp == nil && szSp == logicalSize,
+          			fmt.Sprintf("size=%d free=%.1fMiB", szSp, float64(freeBefore4G)/(1<<20)))
+
+          		out, code = runV2(v2Exe, spProj, "save", "-m", "v1-4g", "--prompt", "4g", "--change", "added 4g sparse")
+          		freeAfterSave4G, _, _ := getDiskFreeBytes(root)
+          		check(label+" v2 save >4GiB sparse crosses chunk boundary", code == 0,
+          			fmt.Sprintf("exit=%d freeBefore=%.1fMiB freeAfter=%.1fMiB out=%q", code, float64(freeBefore4G)/(1<<20), float64(freeAfterSave4G)/(1<<20), strings.TrimSpace(out)))
+          		if code == 0 {
+          			eS1, _ := getExtents(spFile)
+          			eS2, _ := getExtents(objPath(spProj, hSp))
+          			shSp, totSp := compareAllocatedExtents(eS1, eS2)
+          			// Verify there is an allocated extent past 4 GiB (VCN >= (4<<30)/cluster).
+          			vcn4G := (4 << 30) / cluster
+          			hasPast4G := false
+          			for _, e := range eS2 {
+          				if e.LCN >= 0 && e.StartVCN >= vcn4G {
+          					hasPast4G = true
+          					break
+          				}
+          			}
+          			check(label+" >4GiB sparse object shares allocated LCNs including past 4GiB", shSp == totSp && totSp > 0 && hasPast4G,
+          				fmt.Sprintf("sharedAlloc=%d/%d hasPast4G=%v extents=%d", shSp, totSp, hasPast4G, len(eS2)))
+
+          			// Edit & restore >4GiB sparse.
+          			_ = os.WriteFile(spFile, []byte("small-v2"), 0o644)
+          			_, _ = runV2(v2Exe, spProj, "save", "-m", "v2-small", "--prompt", "small", "--change", "replaced")
+          			outR, codeR := runV2(v2Exe, spProj, "restore", "v1")
+          			gotSpH, gotSpSz, _ := sha256File(spFile)
+          			eSR, _ := getExtents(spFile)
+          			shSR, totSR := compareAllocatedExtents(eSR, eS2)
+          			check(label+" v2 restore >4GiB sparse exact bytes + shared LCNs",
+          				codeR == 0 && gotSpH == hSp && gotSpSz == logicalSize && shSR == totSR && totSR > 0,
+          				fmt.Sprintf("exit=%d sz=%d sharedAlloc=%d/%d out=%q", codeR, gotSpSz, shSR, totSR, strings.TrimSpace(outR)))
+          		}
+          		_ = os.RemoveAll(spProj)
+          	}
+
+          	// 1c. Tight-free cheap clone diagnostic (64 MiB clip with only 32 MiB free on ReFS).
+          	if doTightFree {
+          		fmt.Printf("--- %s: Tight-free ReFS clone diagnostic (64 MiB clip with ~32 MiB free) ---\n", label)
+          		tProj := filepath.Join(root, "v2-tight-refs")
+          		_ = os.MkdirAll(filepath.Join(tProj, "assets", "imported"), 0o755)
+          		_, _ = runV2(v2Exe, tProj, "init")
+          		tClip := filepath.Join(tProj, "assets", "imported", "big64.mp4")
+          		h64, _ := writeRandomFile(tClip, 64<<20)
+          		filler, freeTight, ferr := fillToLeave(root, "tight-filler.bin", 32<<20)
+          		fmt.Printf("[%s] Tight-free before save: clip=64MiB free=%.2f MiB (fillErr=%v)\n", label, float64(freeTight)/(1<<20), ferr)
+          		outS, codeS := runV2(v2Exe, tProj, "save", "-m", "v1-tight", "--prompt", "tight", "--change", "64m")
+          		freeAfterS, _, _ := getDiskFreeBytes(root)
+          		check(label+" tight-free ReFS save (64MiB clip, 32MiB free)", codeS == 0,
+          			fmt.Sprintf("exit=%d freeBefore=%.1fMiB freeAfter=%.1fMiB out=%q", codeS, float64(freeTight)/(1<<20), float64(freeAfterS)/(1<<20), strings.TrimSpace(outS)))
+          		if codeS == 0 {
+          			e1, _ := getExtents(tClip)
+          			e2, _ := getExtents(objPath(tProj, h64))
+          			sh, tot := compareAllocatedExtents(e1, e2)
+          			check(label+" tight-free ReFS save shared LCNs", sh == tot && tot > 0, fmt.Sprintf("shared=%d/%d", sh, tot))
+          		}
+          		_ = os.Remove(filler)
+          		_ = os.RemoveAll(tProj)
+          	}
+          }
+
+          func verifyNTFSAndCrossVolume(v2Exe, refs4k, refs64k, ntfsDir string) {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("SUITE 2: NTFS NO-SHARING & CROSS-VOLUME FALLBACK\n")
+          	fmt.Printf("================================================================\n")
+
+          	// 2a. NTFS save/restore -> 0% LCN sharing + exact SHA256.
+          	nProj := filepath.Join(ntfsDir, "v2-ntfs-proj")
+          	_ = os.MkdirAll(filepath.Join(nProj, "assets", "imported"), 0o755)
+          	_, code := runV2(v2Exe, nProj, "init")
+          	check("NTFS v2 init", code == 0, fmt.Sprintf("exit=%d", code))
+          	nClip := filepath.Join(nProj, "assets", "imported", "ntfs-clip.mp4")
+          	nh1, _ := writeRandomFile(nClip, (8<<20)+12345)
+          	out, code := runV2(v2Exe, nProj, "save", "-m", "v1", "--prompt", "ntfs", "--change", "clip")
+          	check("NTFS v2 save v1", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+          	eW, _ := getExtents(nClip)
+          	eO, _ := getExtents(objPath(nProj, nh1))
+          	sh, tot := compareAllocatedExtents(eW, eO)
+          	check("NTFS save has 0% LCN sharing (copied)", sh == 0 && tot > 0, fmt.Sprintf("shared=%d/%d", sh, tot))
+
+          	// 2b. Cross-volume v2 import (NTFS -> ReFS-4K, ReFS-4K -> NTFS, ReFS-4K -> ReFS-64K).
+          	if refs4k != "" {
+          		extNtfsSrc := filepath.Join(ntfsDir, "external-from-ntfs.mp4")
+          		hExtN, _ := writeRandomFile(extNtfsSrc, (4<<20)+777)
+          		rProj := filepath.Join(refs4k, "v2-cross-import")
+          		_ = os.MkdirAll(rProj, 0o755)
+          		_, _ = runV2(v2Exe, rProj, "init")
+          		outI1, codeI1 := runV2(v2Exe, rProj, "import", extNtfsSrc)
+          		impPath := filepath.Join(rProj, "assets", "imported", "external-from-ntfs.mp4")
+          		gotI1, _, _ := sha256File(impPath)
+          		check("Cross-volume v2 import NTFS->ReFS4K exact SHA256", codeI1 == 0 && gotI1 == hExtN,
+          			fmt.Sprintf("exit=%d out=%q", codeI1, strings.TrimSpace(outI1)))
+
+          		// ReFS4K -> NTFS import
+          		outI2, codeI2 := runV2(v2Exe, nProj, "import", impPath)
+          		gotI2, _, _ := sha256File(filepath.Join(nProj, "assets", "imported", "external-from-ntfs.mp4"))
+          		check("Cross-volume v2 import ReFS4K->NTFS exact SHA256", codeI2 == 0 && gotI2 == hExtN,
+          			fmt.Sprintf("exit=%d out=%q", codeI2, strings.TrimSpace(outI2)))
+
+          		if refs64k != "" {
+          			r64Proj := filepath.Join(refs64k, "v2-cross-64")
+          			_ = os.MkdirAll(r64Proj, 0o755)
+          			_, _ = runV2(v2Exe, r64Proj, "init")
+          			outI3, codeI3 := runV2(v2Exe, r64Proj, "import", impPath)
+          			gotI3, _, _ := sha256File(filepath.Join(r64Proj, "assets", "imported", "external-from-ntfs.mp4"))
+          			check("Cross-volume v2 import ReFS4K->ReFS64K exact SHA256", codeI3 == 0 && gotI3 == hExtN,
+          				fmt.Sprintf("exit=%d out=%q", codeI3, strings.TrimSpace(outI3)))
+          		}
+
+          		// 2c. Cross-volume linked .v2/objects (ReFS working tree -> NTFS objects via directory junction).
+          		jProj := filepath.Join(refs4k, "v2-cross-junction")
+          		_ = os.MkdirAll(filepath.Join(jProj, "assets", "imported"), 0o755)
+          		_, _ = runV2(v2Exe, jProj, "init")
+          		ntfsObjs := filepath.Join(ntfsDir, "linked-objects")
+          		_ = os.MkdirAll(ntfsObjs, 0o755)
+          		_ = os.RemoveAll(filepath.Join(jProj, ".v2", "objects"))
+          		mk := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(jProj, ".v2", "objects"), ntfsObjs)
+          		mkOut, mkErr := mk.CombinedOutput()
+          		check("Create cross-volume .v2/objects junction (ReFS4K->NTFS)", mkErr == nil, strings.TrimSpace(string(mkOut)))
+          		if mkErr == nil {
+          			jClip := filepath.Join(jProj, "assets", "imported", "jclip.mp4")
+          			jh1, _ := writeRandomFile(jClip, (4<<20)+321)
+          			outJS, codeJS := runV2(v2Exe, jProj, "save", "-m", "v1", "--prompt", "j", "--change", "jclip")
+          			objOnNtfs := filepath.Join(ntfsObjs, jh1[:2], jh1[2:])
+          			gotObjH, _, errObj := sha256File(objOnNtfs)
+          			check("Cross-volume linked objects v2 save falls back to copy cleanly",
+          				codeJS == 0 && errObj == nil && gotObjH == jh1,
+          				fmt.Sprintf("exit=%d out=%q", codeJS, strings.TrimSpace(outJS)))
+          			jh2, _ := writeRandomFile(jClip, (4<<20)+654)
+          			_, _ = runV2(v2Exe, jProj, "save", "-m", "v2", "--prompt", "j2", "--change", "jclip2")
+          			outJR, codeJR := runV2(v2Exe, jProj, "restore", "v1")
+          			gotJR, _, _ := sha256File(jClip)
+          			check("Cross-volume linked objects v2 restore falls back to copy cleanly",
+          				codeJR == 0 && gotJR == jh1 && jh2 != jh1,
+          				fmt.Sprintf("exit=%d out=%q", codeJR, strings.TrimSpace(outJR)))
+          		}
+          	}
+          }
+
+          func verifyLowSpaceSuite(v2Exe, lowRoot string) {
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("SUITE 3: LOW-SPACE PREFLIGHT, AGGREGATE, UNCHANGED, SMALL CHANGE, RECOVERY & POST-PREFLIGHT LOSS (%s)\n", lowRoot)
+          	fmt.Printf("================================================================\n")
+
+          	proj := filepath.Join(lowRoot, "Client Cut")
+          	_ = os.MkdirAll(filepath.Join(proj, "assets", "imported"), 0o755)
+          	out, code := runV2(v2Exe, proj, "init")
+          	check("LowSpace v2 init", code == 0, fmt.Sprintf("exit=%d out=%q", code, strings.TrimSpace(out)))
+          	if code != 0 {
+          		return
+          	}
+
+          	// 3a. Single-file preflight refusal (need/drive/free/shortfall) + zero objects + unchanged footage.
+          	clipA := filepath.Join(proj, "assets", "imported", "a.mp4")
+          	ha1, _ := writeRandomFile(clipA, 16<<20)
+          	f1, free1, _ := fillToLeave(lowRoot, "fill1.bin", 8<<20)
+          	out1, code1 := runV2(v2Exe, proj, "save", "-m", "v1", "--prompt", "p1", "--change", "c1")
+          	gotHa1, _, _ := sha256File(clipA)
+          	objs1 := listFiles(filepath.Join(proj, ".v2", "objects"))
+          	check("3a Preflight refuses save with need/drive/free/shortfall",
+          		code1 != 0 && strings.Contains(out1, "can't save, nothing was changed:") &&
+          			strings.Contains(out1, "free on "+lowRoot) && strings.Contains(out1, "short)"),
+          		fmt.Sprintf("exit=%d free=%.1fMiB out=%q", code1, float64(free1)/(1<<20), strings.TrimSpace(out1)))
+          	check("3a Refused save leaves footage untouched and store empty", gotHa1 == ha1 && len(objs1) == 0, fmt.Sprintf("objs=%v", objs1))
+          	_ = os.Remove(f1)
+
+          	// 3b. Aggregate two changed files: each 12 MiB fits individually in 18 MiB free, but 24 MiB aggregate does NOT.
+          	_ = os.Remove(clipA)
+          	ha, _ := writeRandomFile(clipA, 12<<20)
+          	clipB := filepath.Join(proj, "assets", "imported", "b.mp4")
+          	hb, _ := writeRandomFile(clipB, 12<<20)
+          	f2, free2, _ := fillToLeave(lowRoot, "fill2.bin", 18<<20)
+          	out2, code2 := runV2(v2Exe, proj, "save", "-m", "v1-agg", "--prompt", "agg", "--change", "two clips")
+          	objs2 := listFiles(filepath.Join(proj, ".v2", "objects"))
+          	gotHa, _, _ := sha256File(clipA)
+          	gotHb, _, _ := sha256File(clipB)
+          	check("3b Preflight refuses aggregate 24MiB > 18MiB free",
+          		code2 != 0 && strings.Contains(out2, "24 MB") && strings.Contains(out2, lowRoot) && strings.Contains(out2, "short)"),
+          		fmt.Sprintf("exit=%d free=%.1fMiB out=%q", code2, float64(free2)/(1<<20), strings.TrimSpace(out2)))
+          	check("3b Refused aggregate save wrote 0 objects and kept both files intact", len(objs2) == 0 && gotHa == ha && gotHb == hb, "")
+          	_ = os.Remove(f2)
+
+          	// 3c. Recovery after freeing space -> save v1 succeeds cleanly.
+          	out3, code3 := runV2(v2Exe, proj, "save", "-m", "v1", "--prompt", "p1", "--change", "a and b")
+          	check("3c Recovery v2 save v1 succeeds", code3 == 0, fmt.Sprintf("exit=%d out=%q", code3, strings.TrimSpace(out3)))
+
+          	// 3d. Unchanged footage skipped + small text edit + small 2MiB binary allowed with only 6 MiB free (< 24 MiB total footage!).
+          	f3, free3, _ := fillToLeave(lowRoot, "fill3.bin", 6<<20)
+          	_ = os.WriteFile(filepath.Join(proj, "notes.txt"), []byte("tiny edit\n"), 0o644)
+          	out4, code4 := runV2(v2Exe, proj, "save", "-m", "v2-text", "--prompt", "notes", "--change", "text only")
+          	check("3d Unchanged 24MiB footage skipped: text-only save succeeds with 6MiB free",
+          		code4 == 0, fmt.Sprintf("exit=%d free=%.1fMiB out=%q", code4, float64(free3)/(1<<20), strings.TrimSpace(out4)))
+
+          	smallClip := filepath.Join(proj, "assets", "imported", "small.mp4")
+          	hs, _ := writeRandomFile(smallClip, 2<<20)
+          	out5, code5 := runV2(v2Exe, proj, "save", "-m", "v3-small", "--prompt", "small", "--change", "2m clip")
+          	gotHsObj, _, errHs := sha256File(objPath(proj, hs))
+          	check("3d Small 2MiB change succeeds with ~4MiB free while 24MiB unchanged footage skipped",
+          		code5 == 0 && errHs == nil && gotHsObj == hs, fmt.Sprintf("exit=%d out=%q", code5, strings.TrimSpace(out5)))
+          	_ = os.Remove(f3)
+
+          	// 3e. Restore preflight refusal & recovery.
+          	haV4, _ := writeRandomFile(clipA, 12<<20)
+          	out6, code6 := runV2(v2Exe, proj, "save", "-m", "v4-editA", "--prompt", "edit a", "--change", "new a")
+          	check("3e Save v4 with modified a.mp4", code6 == 0, fmt.Sprintf("exit=%d out=%q", code6, strings.TrimSpace(out6)))
+
+          	f4, free4, _ := fillToLeave(lowRoot, "fill4.bin", 6<<20)
+          	out7, code7 := runV2(v2Exe, proj, "restore", "v1")
+          	gotHaStillV4, _, _ := sha256File(clipA)
+          	var v2tmps []string
+          	for _, p := range listFiles(proj) {
+          		if strings.HasSuffix(p, ".v2tmp") {
+          			v2tmps = append(v2tmps, p)
+          		}
+          	}
+          	check("3e Restore preflight refuses with need/drive/free/shortfall",
+          		code7 != 0 && strings.Contains(out7, "can't restore v1, nothing was changed:") &&
+          			strings.Contains(out7, "12 MB") && strings.Contains(out7, lowRoot) && strings.Contains(out7, "short)"),
+          		fmt.Sprintf("exit=%d free=%.1fMiB out=%q", code7, float64(free4)/(1<<20), strings.TrimSpace(out7)))
+          	check("3e Refused restore keeps v4 footage and leaves no .v2tmp", gotHaStillV4 == haV4 && len(v2tmps) == 0, fmt.Sprintf("tmps=%v", v2tmps))
+
+          	_ = os.Remove(f4)
+          	out8, code8 := runV2(v2Exe, proj, "restore", "v1")
+          	gotHaRestored, _, _ := sha256File(clipA)
+          	check("3e Recovery v2 restore v1 exact SHA256", code8 == 0 && gotHaRestored == ha,
+          		fmt.Sprintf("exit=%d out=%q", code8, strings.TrimSpace(out8)))
+
+          	// 3f. Post-preflight space loss simulation on tiny disposable NTFS VHDX.
+          	// Remove old objects/project and create a fresh project where free (~34 MiB) > clip (30 MiB) at preflight,
+          	// while a concurrent writer grabs 24 MiB on the same disposable disk during save.
+          	_ = os.RemoveAll(proj)
+          	rProj := filepath.Join(lowRoot, "RaceCut")
+          	_ = os.MkdirAll(filepath.Join(rProj, "assets", "imported"), 0o755)
+          	_, _ = runV2(v2Exe, rProj, "init")
+          	rClip := filepath.Join(rProj, "assets", "imported", "race30.mp4")
+          	hr, _ := writeRandomFile(rClip, 30<<20)
+          	f5, freeR, _ := fillToLeave(lowRoot, "fill-race-base.bin", 34<<20)
+          	raceFill := filepath.Join(lowRoot, "race-stealer.bin")
+          	fmt.Printf("[3f] Post-preflight space-loss test: clip=30MiB freeAtStart=%.1fMiB\n", float64(freeR)/(1<<20))
+
+          	var wg sync.WaitGroup
+          	wg.Add(1)
+          	go func() {
+          		defer wg.Done()
+          		// Wait until .v2/objects/.tmp-* appears (meaning preflight passed and copy started), then steal 20 MiB!
+          		deadline := time.Now().Add(5 * time.Second)
+          		for time.Now().Before(deadline) {
+          			for _, p := range listFiles(filepath.Join(rProj, ".v2", "objects")) {
+          				if strings.HasPrefix(filepath.Base(p), ".tmp-") {
+          					_ = writeZeroFile(raceFill, 20<<20)
+          					return
+          				}
+          			}
+          			time.Sleep(2 * time.Millisecond)
+          		}
+          	}()
+          	outR, codeR := runV2(v2Exe, rProj, "save", "-m", "v1-race", "--prompt", "race", "--change", "30m")
+          	wg.Wait()
+          	gotHr, _, _ := sha256File(rClip)
+          	var strayTmp []string
+          	for _, p := range listFiles(filepath.Join(rProj, ".v2", "objects")) {
+          		if strings.HasPrefix(filepath.Base(p), ".tmp-") {
+          			strayTmp = append(strayTmp, p)
+          		}
+          	}
+          	fmt.Printf("[3f] Post-preflight race result: exit=%d footageIntact=%v strayTmp=%v out=%q\n",
+          		codeR, gotHr == hr, strayTmp, strings.TrimSpace(outR))
+          	check("3f Post-preflight space loss leaves footage intact and zero stray .tmp-*",
+          		gotHr == hr && len(strayTmp) == 0, fmt.Sprintf("exit=%d stray=%v", codeR, strayTmp))
+          	_ = os.Remove(raceFill)
+          	_ = os.Remove(f5)
+          	if codeR != 0 {
+          		outRec, codeRec := runV2(v2Exe, rProj, "save", "-m", "v1-after-race", "--prompt", "race", "--change", "30m")
+          		check("3f Recovery save succeeds after post-preflight failure", codeRec == 0, fmt.Sprintf("exit=%d out=%q", codeRec, strings.TrimSpace(outRec)))
+          	}
+          }
+
+          func verifyMountedFolderDiagnostic(v2Exe, mountDir string) {
+          	if mountDir == "" {
+          		return
+          	}
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("SUITE 4: MOUNTED-FOLDER VHDX DIAGNOSTIC (NO DRIVE LETTER): %s\n", mountDir)
+          	fmt.Printf("================================================================\n")
+          	p16, _ := windows.UTF16PtrFromString(mountDir)
+          	h, err := windows.CreateFile(p16, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+          		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+          	if err != nil {
+          		fmt.Printf("[MNT] CreateFile failed: %v\n", err)
+          		return
+          	}
+          	defer windows.CloseHandle(h)
+          	final := make([]uint16, windows.MAX_LONG_PATH)
+          	n0, err0 := windows.GetFinalPathNameByHandle(h, &final[0], windows.MAX_LONG_PATH, 0)
+          	finalStr := ""
+          	if err0 == nil {
+          		finalStr = windows.UTF16ToString(final[:n0])
+          	}
+          	var rootStr, guidStr string
+          	var rootErr, freeErr, guidErr error
+          	var free uint64
+          	if err0 == nil {
+          		root := make([]uint16, n0+1)
+          		rootErr = windows.GetVolumePathName(&final[0], &root[0], n0+1)
+          		if rootErr == nil {
+          			rootStr = windows.UTF16ToString(root)
+          			freeErr = windows.GetDiskFreeSpaceEx(&root[0], &free, nil, nil)
+          			guid := make([]uint16, windows.MAX_PATH)
+          			guidErr = windows.GetVolumeNameForVolumeMountPoint(&root[0], &guid[0], windows.MAX_PATH)
+          			if guidErr == nil {
+          				guidStr = windows.UTF16ToString(guid)
+          			}
+          		}
+          	}
+          	fmt.Printf("[MNT] GetFinalPathNameByHandle(0): n=%d err=%v path=%q\n", n0, err0, finalStr)
+          	fmt.Printf("[MNT] GetVolumePathName: err=%v root=%q | GetDiskFreeSpaceEx: err=%v free=%d | GetVolumeNameForVolumeMountPoint: err=%v guid=%q\n",
+          		rootErr, rootStr, freeErr, free, guidErr, guidStr)
+
+          	proj := filepath.Join(mountDir, "MntProj")
+          	_ = os.MkdirAll(filepath.Join(proj, "assets", "imported"), 0o755)
+          	_, _ = runV2(v2Exe, proj, "init")
+          	clip := filepath.Join(proj, "assets", "imported", "clip.mp4")
+          	_, _ = writeRandomFile(clip, 16<<20)
+          	filler, freeM, _ := fillToLeave(mountDir, "mnt-fill.bin", 8<<20)
+          	outM, codeM := runV2(v2Exe, proj, "save", "-m", "v1", "--prompt", "mnt", "--change", "c")
+          	fmt.Printf("[MNT] Low-space v2 save on folder-mounted VHDX (free=%.1fMiB): exit=%d out=%q\n", float64(freeM)/(1<<20), codeM, strings.TrimSpace(outM))
+          	check("4 Mounted-folder VHDX preflight refuses cleanly",
+          		codeM != 0 && strings.Contains(outM, "can't save, nothing was changed:") && strings.Contains(outM, "short)"),
+          		fmt.Sprintf("exit=%d out=%q", codeM, strings.TrimSpace(outM)))
+          	_ = os.Remove(filler)
+          }
+
+          func main() {
+          	v2Exe := flag.String("v2", "", "Path to v2.exe")
+          	refs4k := flag.String("refs4k", "", "ReFS 4KB root")
+          	refs64k := flag.String("refs64k", "", "ReFS 64KB root")
+          	ntfsDir := flag.String("ntfs", "", "Host temp NTFS dir")
+          	lowRoot := flag.String("lowspace", "", "Tiny disposable NTFS root")
+          	mntDir := flag.String("mntfolder", "", "Mounted-folder VHDX path (no drive letter)")
+          	flag.Parse()
+
+          	_ = exec.Command("git", "config", "--global", "user.name", "Verify User").Run()
+          	_ = exec.Command("git", "config", "--global", "user.email", "verify@example.com").Run()
+
+          	if *refs4k != "" {
+          		verifyReFSSuite(*v2Exe, "ReFS-4K", *refs4k, 4096, true, true)
+          	}
+          	if *refs64k != "" {
+          		verifyReFSSuite(*v2Exe, "ReFS-64K", *refs64k, 65536, false, false)
+          	}
+          	if *ntfsDir != "" {
+          		verifyNTFSAndCrossVolume(*v2Exe, *refs4k, *refs64k, *ntfsDir)
+          	}
+          	if *lowRoot != "" {
+          		verifyLowSpaceSuite(*v2Exe, *lowRoot)
+          	}
+          	if *mntDir != "" {
+          		verifyMountedFolderDiagnostic(*v2Exe, *mntDir)
+          	}
+
+          	fmt.Printf("\n================================================================\n")
+          	fmt.Printf("INDEPENDENT VERIFICATION SUMMARY: passed=%d failed=%d\n", passCount, len(failures))
+          	fmt.Printf("================================================================\n")
+          	for _, f := range failures {
+          		fmt.Printf("FAILURE: %s\n", f)
+          	}
+          	if len(failures) > 0 {
+          		os.Exit(1)
+          	}
+          }
+          '@
+          [IO.File]::WriteAllText($srcFile, $goCode + "`n", [Text.UTF8Encoding]::new($false))
+
+          $verifyExe = Join-Path $env:WORK_DIR 'storage_verify.exe'
+          go build -o $verifyExe $srcFile
+          if ($LASTEXITCODE -ne 0) { throw "go build storage_verify.exe failed" }
+          Write-Host "Built $verifyExe ($((Get-Item $verifyExe).Length) bytes)"
+          "VERIFY_EXE=$verifyExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Run fail-closed independent ReFS (4K + 64K), >4GiB sparse, cross-volume, low-space, and mounted-folder VHDX suite
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+
+          $runId = [guid]::NewGuid().ToString('N').Substring(0, 12)
+          $createdVhds = New-Object System.Collections.Generic.List[string]
+          $mountedFolders = New-Object System.Collections.Generic.List[hashtable]
+          $preDrives = @((Get-PSDrive -PSProvider FileSystem).Name)
+          Write-Host "Pre-existing drives (never touched): $($preDrives -join ', ')"
+          Get-Disk | Select-Object Number, FriendlyName, BusType, PartitionStyle, IsSystem, IsBoot, @{N='SizeGB';E={[math]::Round($_.Size/1GB,2)}} | Format-Table -AutoSize | Out-String | Write-Host
+
+          function New-DisposableVHDX([string]$Tag, [int]$SizeMB, [string]$FS, [int]$ClusterBytes, [string]$VolLabel, [string]$MountFolder = '') {
+            $vhdPath = Join-Path $env:WORK_DIR "v2-verify-$Tag-$runId.vhdx"
+            if (Test-Path $vhdPath) { throw "Refusing to reuse existing file: $vhdPath" }
+            $dpFile = Join-Path $env:WORK_DIR "create-$Tag-$runId.txt"
+            [IO.File]::WriteAllText($dpFile, "create vdisk file=`"$vhdPath`" maximum=$SizeMB type=expandable`r`n", [Text.ASCIIEncoding]::new())
+            $dpOut = (& diskpart /s $dpFile 2>&1 | Out-String).Trim()
+            Remove-Item -Force $dpFile -ErrorAction SilentlyContinue
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vhdPath)) {
+              throw "diskpart create vdisk failed for $vhdPath (exit=$LASTEXITCODE): $dpOut"
+            }
+            $createdVhds.Add($vhdPath)
+
+            Mount-DiskImage -ImagePath $vhdPath -NoDriveLetter | Out-Null
+            Start-Sleep -Seconds 2
+            $img = Get-DiskImage -ImagePath $vhdPath
+            $fullWanted = [IO.Path]::GetFullPath($vhdPath)
+            if (-not $img.Attached) { throw "Fail-closed: VHDX not attached ($vhdPath)" }
+            if ([IO.Path]::GetFullPath($img.ImagePath).ToLowerInvariant() -ne $fullWanted.ToLowerInvariant()) { throw "Fail-closed: ImagePath mismatch" }
+            if ($null -eq $img.Number -or $img.Number -le 0) { throw "Fail-closed: invalid disk number" }
+
+            $disk = Get-Disk -Number $img.Number
+            Write-Host "Verified VHDX [$Tag]: Number=$($disk.Number) BusType=$($disk.BusType) Style=$($disk.PartitionStyle) Parts=$($disk.NumberOfPartitions) IsSys=$($disk.IsSystem) IsBoot=$($disk.IsBoot) Size=$($disk.Size)"
+            if ($disk.BusType -ne 'File Backed Virtual') { throw "Fail-closed: BusType=$($disk.BusType)" }
+            if ($disk.IsSystem -or $disk.IsBoot) { throw "Fail-closed: disk marked system/boot" }
+            if ($disk.PartitionStyle -ne 'RAW') { throw "Fail-closed: PartitionStyle=$($disk.PartitionStyle)" }
+            if ($disk.NumberOfPartitions -ne 0) { throw "Fail-closed: NumberOfPartitions=$($disk.NumberOfPartitions)" }
+            if ([IO.Path]::GetFullPath($disk.Location).ToLowerInvariant() -ne $fullWanted.ToLowerInvariant()) { throw "Fail-closed: disk Location mismatch" }
+            $minBytes = [int64]($SizeMB * 0.9 * 1MB)
+            $maxBytes = [int64]($SizeMB * 1.1 * 1MB)
+            if ($disk.Size -lt $minBytes -or $disk.Size -gt $maxBytes) { throw "Fail-closed: unexpected disk size $($disk.Size) for ${SizeMB}MB" }
+
+            Initialize-Disk -Number $disk.Number -PartitionStyle GPT | Out-Null
+            if ($MountFolder) {
+              New-Item -ItemType Directory -Force -Path $MountFolder | Out-Null
+              $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+              $null = Format-Volume -Partition $part -FileSystem $FS -AllocationUnitSize $ClusterBytes -NewFileSystemLabel $VolLabel -Confirm:$false
+              Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AccessPath $MountFolder
+              $mountedFolders.Add(@{ Vhd = $vhdPath; Folder = $MountFolder })
+              Write-Host "Formatted disposable $FS [$Tag] mounted at folder: $MountFolder"
+              return $MountFolder
+            }
+            $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+            if (-not $part.DriveLetter) { throw "Fail-closed: no drive letter assigned" }
+            if ($preDrives -contains [string]$part.DriveLetter) { throw "Fail-closed: drive letter $($part.DriveLetter) was pre-existing" }
+
+            $null = Format-Volume -Partition $part -FileSystem $FS -AllocationUnitSize $ClusterBytes -NewFileSystemLabel $VolLabel -Confirm:$false
+            $vCheck = Get-Volume -DriveLetter $part.DriveLetter
+            Write-Host "Formatted disposable $FS [$Tag]: Drive=$($part.DriveLetter):\ FS=$($vCheck.FileSystem) Cluster=$($vCheck.AllocationUnitSize) Label=$($vCheck.FileSystemLabel) FreeMB=$([math]::Round($vCheck.SizeRemaining/1MB,1))"
+            if ($vCheck.FileSystem -ne $FS -or $vCheck.AllocationUnitSize -ne $ClusterBytes -or $vCheck.FileSystemLabel -ne $VolLabel) {
+              throw "Fail-closed: volume check failed ($($vCheck.FileSystem), $($vCheck.AllocationUnitSize), $($vCheck.FileSystemLabel))"
+            }
+            return "$($part.DriveLetter):\"
+          }
+
+          $ntfsDir = Join-Path $env:WORK_DIR "ntfs-$runId"
+          $mntFolderPath = Join-Path $env:WORK_DIR "mnt-ntfs-$runId"
+          New-Item -ItemType Directory -Force -Path $ntfsDir | Out-Null
+          $indepFailed = $false
+
+          try {
+            $refs4k = New-DisposableVHDX 'refs4k' 2048 'ReFS' 4096 'V2VREFS4'
+            $refs64k = New-DisposableVHDX 'refs64k' 2048 'ReFS' 65536 'V2VREFS64'
+            $lowNtfs = New-DisposableVHDX 'lowntfs' 96 'NTFS' 4096 'V2VLOW96'
+            $mntDir = New-DisposableVHDX 'mntntfs' 64 'NTFS' 4096 'V2VMNT64' $mntFolderPath
+
+            $oldEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $env:VERIFY_EXE -v2 $env:V2_EXE -refs4k $refs4k -refs64k $refs64k -ntfs $ntfsDir -lowspace $lowNtfs -mntfolder $mntDir
+            $vCode = $LASTEXITCODE
+            $ErrorActionPreference = $oldEap
+            if ($vCode -ne 0) { $indepFailed = $true }
+          } finally {
+            foreach ($mf in $mountedFolders) {
+              try {
+                $im = Get-DiskImage -ImagePath $mf.Vhd -ErrorAction SilentlyContinue
+                if ($im -and $im.Attached) {
+                  Get-Partition -DiskNumber $im.Number -ErrorAction SilentlyContinue | ForEach-Object {
+                    Remove-PartitionAccessPath -DiskNumber $im.Number -PartitionNumber $_.PartitionNumber -AccessPath $mf.Folder -ErrorAction SilentlyContinue
+                  }
+                }
+              } catch {}
+            }
+            foreach ($vp in $createdVhds) {
+              if (Test-Path $vp) {
+                try {
+                  Dismount-DiskImage -ImagePath $vp -ErrorAction Continue | Out-Null
+                  Start-Sleep -Seconds 1
+                  $after = Get-DiskImage -ImagePath $vp -ErrorAction SilentlyContinue
+                  Write-Host "Cleanup dismounted $vp (Attached=$($after.Attached))"
+                } catch {
+                  Write-Host "Cleanup dismount warning for $vp : $($_.Exception.Message)"
+                }
+                Remove-Item -Force $vp -ErrorAction Continue
+                Write-Host "Cleanup removed $vp (Exists=$(Test-Path $vp))"
+              }
+            }
+            Remove-Item -Recurse -Force $ntfsDir, $mntFolderPath -ErrorAction SilentlyContinue
+          }
+
+          if ($env:E2E_FAILED -eq 'True' -or $indepFailed) {
+            throw "Verification failed (E2E_FAILED=$env:E2E_FAILED, indepFailed=$indepFailed)"
+          }
