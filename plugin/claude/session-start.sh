@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 
-if [ "$(uname -s)" = "Darwin" ]; then
-  login_file="${HOME:-}/Library/Application Support/v2/login.json"
-else
-  login_file="${XDG_CONFIG_HOME:-${HOME:-}/.config}/v2/login.json"
-fi
+case "$(uname -s)" in
+  Darwin) login_file="${HOME:-}/Library/Application Support/v2/login.json" ;;
+  MINGW* | MSYS* | CYGWIN*) login_file="${APPDATA:-}/v2/login.json" ;;
+  *) login_file="${XDG_CONFIG_HOME:-${HOME:-}/.config}/v2/login.json" ;;
+esac
 
 ctx="If this session makes or edits a video, load the v2 skill first and follow it. Otherwise ignore this and do not mention v2."
 

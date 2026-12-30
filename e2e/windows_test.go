@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -377,4 +378,93 @@ func waitUntil(t *testing.T, timeout time.Duration, ok func() bool, failMsg func
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal(failMsg())
+}
+
+func TestWindowsSetupPassesCodexHome(t *testing.T) {
+	home := t.TempDir()
+	codexDir := filepath.Join(home, ".codex")
+	localBin := filepath.Join(home, ".local", "bin")
+	must(t, os.MkdirAll(codexDir, 0o755))
+	must(t, os.MkdirAll(localBin, 0o755))
+
+	if runtime.GOOS == "windows" {
+		shimDir := t.TempDir()
+		installToolShim(t, shimDir, "codex-probe", "unused")
+		cmdShim := "@\"" + filepath.Join(shimDir, "codex-probe.exe") + "\" %*\r\n"
+		must(t, os.WriteFile(filepath.Join(localBin, "codex.cmd"), []byte(cmdShim), 0o755))
+	} else {
+		installToolShim(t, localBin, "codex", "unused")
+	}
+
+	dumpFile := filepath.Join(t.TempDir(), "codex-home.txt")
+	env := setupEnv(home, "V2_SHIM_DUMP_CODEX_HOME="+dumpFile)
+	_, _ = v2(t, t.TempDir(), env, "setup")
+
+	if !exists(dumpFile) {
+		t.Fatal("v2 setup did not invoke codex from ~/.local/bin")
+	}
+	if got := strings.TrimSpace(read(t, dumpFile)); got != codexDir {
+		t.Fatalf("codex received CODEX_HOME=%q, want %q", got, codexDir)
+	}
+}
+
+func TestWindowsSessionStartHookUsesOSLoginPath(t *testing.T) {
+	hook, err := filepath.Abs(filepath.Join("..", "plugin", "claude", "session-start.sh"))
+	must(t, err)
+
+	shell := "sh"
+	if runtime.GOOS == "windows" {
+		gitPath, err := exec.LookPath("git")
+		must(t, err)
+		candidate := filepath.Join(filepath.Dir(filepath.Dir(gitPath)), "bin", "bash.exe")
+		if exists(candidate) {
+			shell = candidate
+		} else {
+			shell, err = exec.LookPath("bash")
+			must(t, err)
+		}
+	}
+
+	home := t.TempDir()
+	appdata := t.TempDir()
+	xdg := t.TempDir()
+	proj := t.TempDir()
+	baseEnv := []string{
+		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"APPDATA=" + appdata,
+		"XDG_CONFIG_HOME=" + xdg,
+	}
+
+	runHook := func() string {
+		t.Helper()
+		cmd := exec.Command(shell, hook)
+		cmd.Dir = proj
+		cmd.Env = append(os.Environ(), baseEnv...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("session-start.sh failed (%v):\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	if out := runHook(); !strings.Contains(out, "v2: not signed in.") {
+		t.Fatalf("expected sign-in notice without login.json:\n%s", out)
+	}
+
+	var loginPath string
+	switch runtime.GOOS {
+	case "darwin":
+		loginPath = filepath.Join(home, "Library", "Application Support", "v2", "login.json")
+	case "windows":
+		loginPath = filepath.Join(appdata, "v2", "login.json")
+	default:
+		loginPath = filepath.Join(xdg, "v2", "login.json")
+	}
+	must(t, os.MkdirAll(filepath.Dir(loginPath), 0o755))
+	must(t, os.WriteFile(loginPath, []byte(`{"server":"http://127.0.0.1:1"}`), 0o600))
+
+	if out := runHook(); strings.Contains(out, "v2: not signed in.") {
+		t.Fatalf("unexpected sign-in notice when %s exists:\n%s", loginPath, out)
+	}
 }

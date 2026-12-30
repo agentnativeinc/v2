@@ -721,8 +721,8 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
 		t.Fatalf("expected stale standalone skills to be removed after plugin installs")
 	}
-	wantCodexInstall := "|plugin marketplace add agentnativeinc/v2\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexInstall := codexRoot + "|plugin marketplace add agentnativeinc/v2\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexInstall {
 		t.Fatalf("unexpected codex install calls:\n%s", got)
 	}
@@ -738,8 +738,8 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 		!strings.Contains(out, "Antigravity: updated plugin (v2)") {
 		t.Fatalf("expected updated plugins: got:\n%s", out)
 	}
-	wantCodexUpdate := "|plugin marketplace upgrade agentnativeinc\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexUpdate := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexUpdate {
 		t.Fatalf("unexpected codex update calls:\n%s", got)
 	}
@@ -1096,7 +1096,7 @@ func TestSetupIgnoresForeignPluginsAndPreservesLocalAndSymlinks(t *testing.T) {
 	if !strings.Contains(localMpOut, "Codex: installed plugin (v2@agentnativeinc)") {
 		t.Fatalf("local marketplace plugin install failed:\n%s", localMpOut)
 	}
-	if got := read(t, codexLog); got != "|plugin add v2@agentnativeinc\n" {
+	if got := read(t, codexLog); got != filepath.Join(localMpHome, ".codex")+"|plugin add v2@agentnativeinc\n" {
 		t.Fatalf("local marketplace should skip marketplace add, got:\n%s", got)
 	}
 	if !strings.Contains(read(t, filepath.Join(localMpHome, ".codex", "config.toml")), `source_type = "local"`) {
@@ -1113,7 +1113,8 @@ func TestSetupIgnoresForeignPluginsAndPreservesLocalAndSymlinks(t *testing.T) {
 	if !strings.Contains(removedOut, "Codex: updated plugin (v2@agentnativeinc)") {
 		t.Fatalf("expected removed marketplace recovery update, got:\n%s", removedOut)
 	}
-	wantRecovery := "|plugin marketplace add agentnativeinc/v2\n|plugin add v2@agentnativeinc\n"
+	removedRoot := filepath.Join(removedMpHome, ".codex")
+	wantRecovery := removedRoot + "|plugin marketplace add agentnativeinc/v2\n" + removedRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantRecovery {
 		t.Fatalf("unexpected calls on removed marketplace recovery:\n%s", got)
 	}

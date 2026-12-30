@@ -456,8 +456,8 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 		!strings.Contains(out2, "Antigravity: updated plugin (v2)") {
 		t.Fatalf("update plugin bump: exit %d:\n%s", code2, out2)
 	}
-	wantCodexCalls := "|plugin marketplace upgrade agentnativeinc\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexCalls := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexCalls {
 		t.Fatalf("unexpected codex update calls:\n%s", got)
 	}

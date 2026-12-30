@@ -514,10 +514,12 @@ func claudeCLIEnv(home string) map[string]string {
 	}
 }
 
+// codexCLIEnv names the Codex home v2 reads, so codex installs there too: on Windows codex finds its
+// home from the user profile, not HOME.
 func codexCLIEnv(home string) map[string]string {
 	return map[string]string{
 		"HOME":       home,
-		"CODEX_HOME": os.Getenv("CODEX_HOME"),
+		"CODEX_HOME": codexRootDir(home),
 	}
 }
 

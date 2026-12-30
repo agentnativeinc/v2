@@ -219,7 +219,9 @@ jobs:
             "TestWindowsRestorePreservesLFWithTextAutoAndCoreEOLCRLF",
             "TestWindowsIncomingProtectedPathAliasesRefused",
             "TestWindowsUpdateReplacesRunningExeFromZip",
-            "TestWindowsLockContentionSerializesConcurrentSaves"
+            "TestWindowsLockContentionSerializesConcurrentSaves",
+            "TestWindowsSetupPassesCodexHome",
+            "TestWindowsSessionStartHookUsesOSLoginPath"
           )
           foreach ($name in $required) {
             if ($out -notmatch "(?m)^--- PASS: $name \(") {
