@@ -412,11 +412,15 @@ jobs:
             Assert-True '1C repeat setup already installed' ($r1c2.ExitCode -eq 0 -and $r1c2.Stdout -match 'Codex: v2 plugin already installed')
             Assert-CodexPluginEnabled '1C' $r1cL
             Assert-True '1C no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1c.CodexDir 'skills\v2\SKILL.md')))
-            $cache1c = Get-ChildItem -Recurse -Force (Join-Path $p1c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
-            Assert-True '1C plugin files written in isolated .codex' ((Test-Path $cfg1c) -and ($null -ne $cache1c)) "cache=$(if ($cache1c) { $cache1c.FullName } else { 'none' })"
-            if (-not $runnerCodexExistedBefore) {
-              Assert-True '1C no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
+            function Assert-NoRunnerCodexLeak([string]$Label) {
+              $leakCache = Test-Path (Join-Path $runnerDefaultCodex 'plugins\cache\agentnativeinc')
+              $leakCfg = (Test-Path (Join-Path $runnerDefaultCodex 'config.toml')) -and ((Get-Content -Raw (Join-Path $runnerDefaultCodex 'config.toml')) -match 'agentnativeinc')
+              Assert-True "$Label no leak to runneradmin default .codex" ((-not $leakCache) -and (-not $leakCfg)) "cache=$leakCache,cfg=$leakCfg"
             }
+
+            $cache1c = Get-ChildItem -Recurse -Force (Join-Path $p1c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '[/\\]skills[/\\]v2[/\\]SKILL\.md$' } | Select-Object -First 1
+            Assert-True '1C plugin files written in isolated .codex' ((Test-Path $cfg1c) -and ($null -ne $cache1c)) "cache=$(if ($cache1c) { $cache1c.FullName } else { 'none' })"
+            Assert-NoRunnerCodexLeak '1C'
 
             Write-Host "================================================================"
             Write-Host "CASE 1D: Codex 0.180.0 ONLY in %USERPROFILE%\.local\bin\codex.cmd (off PATH, CODEX_HOME UNSET)"
@@ -437,9 +441,7 @@ jobs:
             Assert-CodexPluginEnabled '1D' $r1dL
             Assert-True '1D no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $p1d.CodexDir 'skills\v2\SKILL.md')))
             Assert-True '1D plugin files written in isolated .codex' (Test-Path (Join-Path $p1d.CodexDir 'config.toml'))
-            if (-not $runnerCodexExistedBefore) {
-              Assert-True '1D no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
-            }
+            Assert-NoRunnerCodexLeak '1D'
 
             Write-Host "================================================================"
             Write-Host "CASE 1E: Codex 0.180.0 on PATH with EXPLICIT custom CODEX_HOME"
@@ -459,9 +461,7 @@ jobs:
             Assert-CodexPluginEnabled '1E' $r1eL
             Assert-True '1E no unwanted fallback SKILL.md' (-not (Test-Path (Join-Path $customCodexHome 'skills\v2\SKILL.md')))
             Assert-True '1E files written in custom CODEX_HOME, not default .codex' ((Test-Path (Join-Path $customCodexHome 'config.toml')) -and (-not (Test-Path $p1e.CodexDir)))
-            if (-not $runnerCodexExistedBefore) {
-              Assert-True '1E no leak to runneradmin default .codex' (-not (Test-Path $runnerDefaultCodex))
-            }
+            Assert-NoRunnerCodexLeak '1E'
 
             Write-Host "================================================================"
             Write-Host "CASE 2A: Direct Claude PUBLISHED marketplace (agentnativeinc/v2 main)"
@@ -477,10 +477,11 @@ jobs:
             Assert-ClaudePluginEnabled '2A' $r2aL
             $cache2a = Join-Path $p2a.ClaudeDir 'plugins\cache'
             $pubClaudeHook = Get-ChildItem -Recurse -Force $cache2a -Filter 'session-start.sh' -ErrorAction SilentlyContinue | Select-Object -First 1
-            $pubClaudeSkill = Get-ChildItem -Recurse -Force $cache2a -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $pubClaudeSkill = Get-ChildItem -Recurse -Force $cache2a -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '[/\\]skills[/\\]v2[/\\]SKILL\.md$' } | Select-Object -First 1
             $pubClaudeLogin = Get-ChildItem -Recurse -Force $cache2a -Filter 'login.md' -ErrorAction SilentlyContinue | Select-Object -First 1
             Assert-True '2A published cached files present' ($null -ne $pubClaudeHook -and $null -ne $pubClaudeSkill -and $null -ne $pubClaudeLogin)
             if ($pubClaudeHook -and $pubClaudeSkill -and $pubClaudeLogin) {
+              Write-Host "2A cached v2 SKILL.md: $($pubClaudeSkill.FullName)"
               $cmp2aHook = Compare-NormalizedFiles $pubClaudeHook.FullName (Join-Path $repoRoot 'plugin\claude\session-start.sh')
               $cmp2aSkill = Compare-NormalizedFiles $pubClaudeSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
               $cmp2aLogin = Compare-NormalizedFiles $pubClaudeLogin.FullName (Join-Path $repoRoot 'plugin\commands\login.md')
@@ -507,10 +508,11 @@ jobs:
             Assert-ClaudePluginEnabled '2B' $r2bL
             $cache2b = Join-Path $p2b.ClaudeDir 'plugins\cache'
             $patClaudeHook = Get-ChildItem -Recurse -Force $cache2b -Filter 'session-start.sh' -ErrorAction SilentlyContinue | Select-Object -First 1
-            $patClaudeSkill = Get-ChildItem -Recurse -Force $cache2b -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $patClaudeSkill = Get-ChildItem -Recurse -Force $cache2b -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '[/\\]skills[/\\]v2[/\\]SKILL\.md$' } | Select-Object -First 1
             $patClaudeLogin = Get-ChildItem -Recurse -Force $cache2b -Filter 'login.md' -ErrorAction SilentlyContinue | Select-Object -First 1
             Assert-True '2B patched cached files present' ($null -ne $patClaudeHook -and $null -ne $patClaudeSkill -and $null -ne $patClaudeLogin)
             if ($patClaudeHook -and $patClaudeSkill -and $patClaudeLogin) {
+              Write-Host "2B cached v2 SKILL.md: $($patClaudeSkill.FullName)"
               $cmp2bHook = Compare-NormalizedFiles $patClaudeHook.FullName (Join-Path $repoRoot 'plugin\claude\session-start.sh')
               $cmp2bSkill = Compare-NormalizedFiles $patClaudeSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
               $cmp2bLogin = Compare-NormalizedFiles $patClaudeLogin.FullName (Join-Path $repoRoot 'plugin\commands\login.md')
@@ -537,9 +539,10 @@ jobs:
             Log-Result '2C codex plugin list --json' $r2cL
             Assert-True '2C marketplace add + plugin add exit=0' ($r2cM.ExitCode -eq 0 -and $r2cI.ExitCode -eq 0)
             Assert-CodexPluginEnabled '2C' $r2cL
-            $pubCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $pubCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2c.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '[/\\]skills[/\\]v2[/\\]SKILL\.md$' } | Select-Object -First 1
             Assert-True '2C published cached SKILL.md present' ($null -ne $pubCodexSkill)
             if ($pubCodexSkill) {
+              Write-Host "2C cached v2 SKILL.md: $($pubCodexSkill.FullName)"
               $cmp2cSkill = Compare-NormalizedFiles $pubCodexSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
               Write-Host "2C Codex published vs patched b18226b SKILL.md equal=$($cmp2cSkill.Equal) pub=$($cmp2cSkill.CachedSha) patched=$($cmp2cSkill.SourceSha)"
               Assert-True '2C Codex published SKILL.md differs from patched b18226b' (-not $cmp2cSkill.Equal)
@@ -559,9 +562,10 @@ jobs:
             Log-Result '2D codex plugin list --json' $r2dL
             Assert-True '2D marketplace add + plugin add exit=0' ($r2dM.ExitCode -eq 0 -and $r2dI.ExitCode -eq 0)
             Assert-CodexPluginEnabled '2D' $r2dL
-            $patCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2d.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $patCodexSkill = Get-ChildItem -Recurse -Force (Join-Path $p2d.CodexDir 'plugins\cache') -Filter 'SKILL.md' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '[/\\]skills[/\\]v2[/\\]SKILL\.md$' } | Select-Object -First 1
             Assert-True '2D patched cached SKILL.md present' ($null -ne $patCodexSkill)
             if ($patCodexSkill) {
+              Write-Host "2D cached v2 SKILL.md: $($patCodexSkill.FullName)"
               $cmp2dSkill = Compare-NormalizedFiles $patCodexSkill.FullName (Join-Path $repoRoot 'plugin\skills\v2\SKILL.md')
               Write-Host "2D Codex local patched vs b18226b SKILL.md equal=$($cmp2dSkill.Equal) cached=$($cmp2dSkill.CachedSha) src=$($cmp2dSkill.SourceSha)"
               Assert-True '2D Codex cached SKILL.md matches patched b18226b bytes (EOL-normalized)' $cmp2dSkill.Equal
@@ -616,13 +620,13 @@ jobs:
             Log-Result '3B-GB-1 Git Bash SKILL.md step2 (on PATH)' $rGb1
             Assert-True '3B-GB-1 Git Bash on-path' ($rGb1.ExitCode -eq 0 -and $rGb1.Stdout.Trim() -eq 'on-path')
 
-            $rGb2 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"); echo "FOUND=$p"; "$p" version') $e3bOff $p3b.Root 15
+            $rGb2 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"); echo "FOUND=$p"; "$p" --version') $e3bOff $p3b.Root 15
             Log-Result '3B-GB-2 Git Bash SKILL.md step2 (off PATH, spaces) + invoke' $rGb2
-            Assert-True '3B-GB-2 Git Bash off-path finds and executes v2 with spaces' ($rGb2.ExitCode -eq 0 -and $rGb2.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb2.Stdout -match 'v2 ')
+            Assert-True '3B-GB-2 Git Bash off-path finds and executes v2 with spaces' ($rGb2.ExitCode -eq 0 -and $rGb2.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb2.Stdout -match 'v2 version')
 
-            $rGb3 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 || ls ~/.local/bin/v2); echo "FOUND=$p"; "$p" version') $e3bOff $p3b.Root 15
+            $rGb3 = Invoke-Bounded $bashExe @('-c', 'p=$(command -v v2 || ls ~/.local/bin/v2); echo "FOUND=$p"; "$p" --version') $e3bOff $p3b.Root 15
             Log-Result '3B-GB-3 Git Bash login.md step1 (off PATH, spaces) + invoke' $rGb3
-            Assert-True '3B-GB-3 Git Bash login.md off-path finds and executes v2' ($rGb3.ExitCode -eq 0 -and $rGb3.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb3.Stdout -match 'v2 ')
+            Assert-True '3B-GB-3 Git Bash login.md off-path finds and executes v2' ($rGb3.ExitCode -eq 0 -and $rGb3.Stdout -match 'FOUND=.*/user home/\.local/bin/v2' -and $rGb3.Stdout -match 'v2 version')
 
             $gbLoginCheck = 'test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json" || test -f "$APPDATA/v2/login.json"'
             $rGb4a = Invoke-Bounded $bashExe @('-c', $gbLoginCheck) $e3bOff $p3b.Root 15
@@ -658,10 +662,10 @@ jobs:
             Log-Result '3B-PS-3 PowerShell login.md step1 (on PATH)' $rPs3
             Assert-True '3B-PS-3 PowerShell login.md Get-Command v2 on PATH' ($rPs3.ExitCode -eq 0 -and $rPs3.Stdout.Trim() -eq $localV2Exe)
 
-            $psLoginOff = '$ok = Test-Path "$HOME\.local\bin\v2.exe"; Write-Output "EXISTS=$ok"; $v = & "$HOME\.local\bin\v2.exe" version; $code = $LASTEXITCODE; Write-Output $v; exit $code'
+            $psLoginOff = '$ok = Test-Path "$HOME\.local\bin\v2.exe"; Write-Output "EXISTS=$ok"; $v = & "$HOME\.local\bin\v2.exe" --version; $code = $LASTEXITCODE; Write-Output $v; exit $code'
             $rPs4 = Invoke-PS $psLoginOff $e3bOff $p3b.Root 15
             Log-Result '3B-PS-4 PowerShell login.md step1 (off PATH, spaces) + invoke' $rPs4
-            Assert-True '3B-PS-4 PowerShell login.md off-path Test-Path + invoke with spaces' ($rPs4.ExitCode -eq 0 -and $rPs4.Stdout -match 'EXISTS=True' -and $rPs4.Stdout -match 'v2 ')
+            Assert-True '3B-PS-4 PowerShell login.md off-path Test-Path + invoke with spaces' ($rPs4.ExitCode -eq 0 -and $rPs4.Stdout -match 'EXISTS=True' -and $rPs4.Stdout -match 'v2 version')
 
             Remove-Item -Force $p3bXdgLogin
             $rPs5a = Invoke-PS 'Test-Path "$env:APPDATA\v2\login.json"' $e3bOff $p3b.Root 15
