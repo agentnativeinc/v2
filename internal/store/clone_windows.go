@@ -54,8 +54,6 @@ func Clone(src, dst string) error {
 	return err
 }
 
-// noRoomFor says how much more room a copy of src at dst needs, after something else took the space
-// v2 checked for before writing. It is nil when that can't be told.
 func noRoomFor(src, dst string) error {
 	if fi, err := os.Stat(src); err == nil {
 		v, ok := VolumeOf(dst)
@@ -89,15 +87,12 @@ func cloneOrCopy(src, dst string) error {
 	if removeErr := os.Remove(dst); err != nil || removeErr != nil {
 		return errors.Join(err, removeErr)
 	}
-	// What v2 checked before writing counted a clone, so check again for the whole copy.
 	if err := noRoomFor(src, dst); err != nil {
 		return err
 	}
 	return copyFile(src, dst)
 }
 
-// cloneInto makes the empty file out share the blocks of in, which is on a volume that can share them,
-// and reports false, with nothing to undo but out itself, where it can't.
 func cloneInto(out, in *os.File) (bool, error) {
 	src, dst := windows.Handle(in.Fd()), windows.Handle(out.Fd())
 	var from, to windows.ByHandleFileInformation
@@ -167,10 +162,8 @@ func unlessCannotShare(err error) error {
 	return err
 }
 
-// none is an empty buffer for fsctl.
 var none *struct{}
 
-// fsctl sends code to h, in being the buffer it reads and out the one it fills.
 func fsctl[In, Out any](h windows.Handle, code uint32, in *In, out *Out) error {
 	var n uint32
 	//nolint:gosec // G103, G115: each buffer is the call's own struct, a few bytes long

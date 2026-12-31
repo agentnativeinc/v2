@@ -62,8 +62,6 @@ func TestWindowsRestoreRefusesWhenTheDiskHasNoRoom(t *testing.T) {
 	assertBytesEqual(t, clipPath, first)
 }
 
-// Something else filling the disk after v2 checked for room fails the save with the drive and how
-// much more room it needs, and leaves nothing half written.
 func TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt(t *testing.T) {
 	disk := testVolume(t, "NTFS", 192)
 	proj := filepath.Join(disk.dir, "Client Cut")
@@ -90,8 +88,6 @@ func TestWindowsSaveSaysHowMuchRoomWhenTheDiskFillsDuringIt(t *testing.T) {
 	save(t, proj, "-m", "first", "--change", "first cut")
 }
 
-// On a volume that shares blocks, a save and a restore clone instead of copying, so they work with a
-// fraction of the free space the clip takes, and leave no file sparse that wasn't.
 func TestWindowsSaveAndRestoreCloneOnReFS(t *testing.T) {
 	disk := testVolume(t, "ReFS", 2048)
 	proj := filepath.Join(disk.dir, "Client Cut")
@@ -117,14 +113,11 @@ func TestWindowsSaveAndRestoreCloneOnReFS(t *testing.T) {
 	}
 }
 
-// testDisk is a volume a test made, mounted at the empty folder dir and at most max bytes big.
 type testDisk struct {
 	dir string
 	max int64
 }
 
-// testVolume makes a disk of mb megabytes formatted as fs, mounted at an empty folder, and removes it
-// when the test ends. It formats nothing but the new, empty virtual disk it made.
 func testVolume(t *testing.T, fs string, mb int) testDisk {
 	t.Helper()
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -136,7 +129,7 @@ func testVolume(t *testing.T, fs string, mb int) testDisk {
 	t.Cleanup(func() { powershell(t, removeDisk, env) })
 	powershell(t, makeDisk, env)
 	d := testDisk{dir: mount, max: int64(mb) << 20}
-	d.check(t)
+	d.requireOwnVolume(t)
 	return d
 }
 
@@ -191,9 +184,7 @@ func longPath(t *testing.T, dir string) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-// check stops the test unless d.dir is the root of a volume of its own, other than its parent's, and no
-// bigger than d.max, so filling it can't fill any other disk.
-func (d testDisk) check(t *testing.T) {
+func (d testDisk) requireOwnVolume(t *testing.T) {
 	t.Helper()
 	if root := volumeRoot(t, d.dir); !strings.EqualFold(root, d.dir+`\`) || strings.EqualFold(root, volumeRoot(t, filepath.Dir(d.dir))) {
 		t.Fatalf("%s isn't a disk of its own: its volume is at %s", d.dir, root)
@@ -216,11 +207,9 @@ func volumeRoot(t *testing.T, dir string) string {
 	return windows.UTF16ToString(buf)
 }
 
-// fill writes a file at the root of d until about leave bytes are free there, never more than d.max,
-// and returns it.
 func (d testDisk) fill(t *testing.T, leave int64) string {
 	t.Helper()
-	d.check(t)
+	d.requireOwnVolume(t)
 	filler := filepath.Join(d.dir, "filler.bin")
 	f, err := os.OpenFile(filler, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	must(t, err)
@@ -234,8 +223,6 @@ func (d testDisk) fill(t *testing.T, leave int64) string {
 	return filler
 }
 
-// takeRoomOnceWriting waits for a file to appear under dir, then writes the file taker until the disk is
-// full, never more than d.max.
 func (d testDisk) takeRoomOnceWriting(dir, taker string) error {
 	for deadline := time.Now().Add(time.Minute); len(entries(dir)) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {

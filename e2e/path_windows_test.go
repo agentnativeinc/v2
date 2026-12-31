@@ -11,9 +11,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// A v2.exe in ~/.local/bin, put there without the PowerShell installer, puts that folder on the user's
-// PATH the first time it sets up, keeping what was there, and never again once the user takes it off.
-// A v2.exe anywhere else leaves PATH alone.
 func TestWindowsSetupPutsV2OnTheUserPath(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" {
 		t.Skip("changes the signed-in user's PATH, so it runs only on a throwaway CI machine")

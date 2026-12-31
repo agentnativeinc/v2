@@ -334,8 +334,6 @@ func TestSaveDoesNotRereadAnUnchangedFileDatedInTheFuture(t *testing.T) {
 	}
 }
 
-// A file an agent rewrites while a long clip before it is being saved goes in whole: its size is the
-// size of the bytes its hash names.
 func TestSaveRecordsTheSizeOfAFileChangedDuringIt(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)

@@ -46,7 +46,6 @@ func buildReleases(t *testing.T) {
 	})
 }
 
-// releaseFiles are the names v2 update can ask for, one per platform. release.sh builds no Windows ARM file.
 var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64", "v2-windows-amd64.zip", "v2-windows-arm64.zip"}
 
 // thisPlatform is the file this machine's v2 must download.
@@ -686,7 +685,6 @@ func TestAgentInstalledAfterV2IsSetUpOnTheNextCommand(t *testing.T) {
 		t.Fatalf("an unchanged machine sets nothing up again: calls %q:\n%s", read(t, claudeLog), out)
 	}
 
-	// A build from source sets up agents found later only once it was set up itself.
 	home = t.TempDir()
 	if out := guide(bin, home, claudeBin); strings.Contains(out, "Claude Code") || exists(codexLog) {
 		t.Fatalf("a build from source never set up ran setup:\n%s", out)

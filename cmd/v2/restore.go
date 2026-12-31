@@ -446,7 +446,7 @@ func removeTemps(tmps map[string]string) {
 // diskMedia is the media in the folder now, by path, as the next save would list it: what is there,
 // not what the newest version says.
 func diskMedia(dir string) (map[string]asset, error) {
-	files, err := walk.Scan(dir, nil, store.Hash) // hash only; nothing is stored
+	files, err := walk.Scan(dir, nil, store.Hash)
 	if err != nil {
 		return nil, err
 	}

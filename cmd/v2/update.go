@@ -131,7 +131,6 @@ func setupVersionFile() (string, error) {
 	return filepath.Join(dir, "v2", "setup-version"), err
 }
 
-// markSetUp records the version that set up this machine, then the agents it found, one per line.
 func markSetUp(v string, agents []string) error {
 	path, err := setupVersionFile()
 	if err != nil {
@@ -157,7 +156,7 @@ func setUpNewVersion() {
 		return
 	}
 	exe, err := os.Executable()
-	if err != nil || markSetUp(lastVersion, nil) != nil { // a setup cut short leaves no agents, so the next command runs it again
+	if err != nil || markSetUp(lastVersion, nil) != nil {
 		return
 	}
 	runSetupOf(exe, os.Stderr)

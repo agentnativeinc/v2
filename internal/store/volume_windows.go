@@ -12,7 +12,7 @@ import (
 // VolumeOf is the volume a file made at path would be on, through links and mounted folders. It reports
 // false when Windows can't say, and then v2 writes without checking first.
 func VolumeOf(path string) (Volume, bool) {
-	h, err := openFolder(filepath.Dir(path))
+	h, err := openNearestFolder(filepath.Dir(path))
 	if err != nil {
 		return Volume{}, false
 	}
@@ -48,7 +48,6 @@ func VolumeOf(path string) (Volume, bool) {
 
 var getDiskFreeSpace = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetDiskFreeSpaceW")
 
-// clusterSize is the cluster size of the volume mounted at root, or 0 when Windows can't say.
 func clusterSize(root *uint16) int64 {
 	var sectors, bytes, free, total uint32
 	//nolint:gosec // G103: GetDiskFreeSpaceW fills these four counts
@@ -60,8 +59,7 @@ func clusterSize(root *uint16) int64 {
 	return int64(sectors) * int64(bytes)
 }
 
-// openFolder opens dir, or the nearest folder above it that exists.
-func openFolder(dir string) (windows.Handle, error) {
+func openNearestFolder(dir string) (windows.Handle, error) {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, err
@@ -69,7 +67,7 @@ func openFolder(dir string) (windows.Handle, error) {
 	h, err := windows.CreateFile(p, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
 		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if up := filepath.Dir(dir); up != dir && (errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND)) {
-		return openFolder(up)
+		return openNearestFolder(up)
 	}
 	return h, err
 }

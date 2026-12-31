@@ -17,7 +17,6 @@ var (
 	binDir string
 )
 
-// exe is what a program's file name ends in here: Windows runs only .exe files.
 var exe = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
 
 const pathSep = string(os.PathListSeparator)
@@ -142,7 +141,6 @@ func TestInitKeepsExistingRepo(t *testing.T) {
 	}
 }
 
-// pathWith is a folder holding just these tools, for a PATH that lacks the rest.
 // Windows uses a compiled executable forwarder so tools like git.exe keep their sibling paths without symlinks.
 func pathWith(t *testing.T, tools ...string) string {
 	t.Helper()

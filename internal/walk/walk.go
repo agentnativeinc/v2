@@ -122,7 +122,6 @@ func Scan(root string, ready func([]File) error, hash func(path string) (string,
 			continue
 		}
 		p := filepath.Join(root, f.Path)
-		// Hashing the files before this one can take minutes, and it may have changed since.
 		k, err := statKey(p)
 		if err != nil {
 			return nil, err
@@ -189,7 +188,6 @@ func diskClock(root string) (int64, error) {
 	return st.ModTime().UnixNano(), nil
 }
 
-// scanFile is p's entry, its Sha256 left empty for a binary that needs hashing.
 func scanFile(p string, cached entry, now int64) (entry, error) {
 	k, err := statKey(p)
 	if err != nil {

@@ -689,8 +689,6 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 	}
 }
 
-// Claude Desktop keeps its own claude off PATH; the sessions it starts name it in CLAUDE_CODE_EXECPATH.
-// A home that only got the skill moves to the plugin once Claude Code runs setup, as the tip says.
 func TestSetupInstallsClaudePluginInsideClaudeDesktop(t *testing.T) {
 	home := t.TempDir()
 	desktop := filepath.Join(t.TempDir(), "Application Support", "claude-code", "2.1.358")
@@ -703,7 +701,6 @@ func TestSetupInstallsClaudePluginInsideClaudeDesktop(t *testing.T) {
 		return setupEnv(home, "CLAUDE_CODE_EXECPATH="+execPath, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
 	}
 
-	// Outside a session, with a path that's gone, or with a runtime that isn't claude: the skill and the tip.
 	must(t, os.Rename(claude, node))
 	for _, unusable := range []string{"", claude, node} {
 		must(t, os.RemoveAll(filepath.Join(home, ".claude", "skills")))

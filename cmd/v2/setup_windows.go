@@ -45,9 +45,6 @@ func processPath(pid string) string {
 	return windows.UTF16ToString(buf[:size])
 }
 
-// putOnPath adds ~/.local/bin to the user's PATH for new terminals when v2.exe runs from there, where
-// the installer and the README put it, so a v2 installed without PowerShell is found too. It does so
-// once per user: whoever takes it off PATH later keeps it off.
 func putOnPath(home string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -79,8 +76,6 @@ func putOnPath(home string) error {
 	return os.WriteFile(done, nil, 0o644)
 }
 
-// addToUserPath appends dir to the user's Path unless it's there, keeping the value's type, and
-// reports whether it did.
 func addToUserPath(dir string) (bool, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {

@@ -11,26 +11,20 @@ import (
 	"github.com/agentnativeinc/v2/internal/walk"
 )
 
-// room adds up what a command will write on each volume, so it can refuse before writing any of it
-// instead of filling the disk partway through. Free space can still run out while it writes, when
-// something else writes there too.
 type room struct {
-	what    string
-	need    map[string]int64 // by volume ID
-	volumes map[string]store.Volume
-	at      map[string]store.Volume // by folder, so each is looked up once
+	what           string
+	needByID       map[string]int64
+	volumeByID     map[string]store.Volume
+	volumeByFolder map[string]store.Volume
 }
 
-// newRoom starts counting for what, or reports false where v2 doesn't check: anywhere but Windows.
 func newRoom(what, dir string) (*room, bool) {
 	if _, ok := store.VolumeOf(filepath.Join(dir, ".v2")); !ok {
 		return nil, false
 	}
-	return &room{what: what, need: map[string]int64{}, volumes: map[string]store.Volume{}, at: map[string]store.Volume{}}, true
+	return &room{what: what, needByID: map[string]int64{}, volumeByID: map[string]store.Volume{}, volumeByFolder: map[string]store.Volume{}}, true
 }
 
-// add counts a file of size bytes written at path, cloned or copied from the file from, or downloaded
-// when from is "".
 func (r *room) add(path, from string, size int64) {
 	to, ok := r.volume(path)
 	if !ok {
@@ -41,34 +35,31 @@ func (r *room) add(path, from string, size int64) {
 		v, ok := r.volume(from)
 		cloned = ok && v.Shares(to)
 	}
-	r.volumes[to.ID] = to
-	r.need[to.ID] += to.Takes(size, cloned)
+	r.volumeByID[to.ID] = to
+	r.needByID[to.ID] += to.Takes(size, cloned)
 }
 
 func (r *room) volume(path string) (store.Volume, bool) {
 	dir := filepath.Dir(path)
-	v, ok := r.at[dir]
+	v, ok := r.volumeByFolder[dir]
 	if !ok {
 		v, ok = store.VolumeOf(path)
 		if ok {
-			r.at[dir] = v
+			r.volumeByFolder[dir] = v
 		}
 	}
 	return v, ok
 }
 
 func (r *room) check() error {
-	for _, v := range slices.SortedFunc(maps.Values(r.volumes), func(a, b store.Volume) int { return cmp.Compare(a.Name, b.Name) }) {
-		if need := r.need[v.ID]; need > v.Free {
+	for _, v := range slices.SortedFunc(maps.Values(r.volumeByID), func(a, b store.Volume) int { return cmp.Compare(a.Name, b.Name) }) {
+		if need := r.needByID[v.ID]; need > v.Free {
 			return fmt.Errorf("can't %s, nothing was changed: %w", r.what, store.NoRoomError{Volume: v, Need: need})
 		}
 	}
 	return nil
 }
 
-// roomToSave checks there is room in the store for what a save copies into it: each binary it hashes,
-// and each one the store has lost. Counted whole, binaries not yet hashed may be content the store
-// already has, so when they don't fit they are hashed where they are, and each content is counted once.
 func roomToSave(dir string) func([]walk.File) error {
 	return func(files []walk.File) error {
 		r, ok := newRoom("save", dir)
@@ -96,32 +87,27 @@ func roomToSave(dir string) func([]walk.File) error {
 	}
 }
 
-// countPuts counts each new content once, and the largest of the rest once more: a copy into the store
-// takes its whole size until it replaces the object it matches.
 func countPuts(r *room, dir string, puts []walk.File) error {
-	clear(r.need)
+	clear(r.needByID)
 	into := filepath.Join(objectsDir(dir), "new")
 	seen := map[string]bool{}
-	var again walk.File
+	var largestDuplicate walk.File
 	for _, f := range puts {
 		if f.Sha256 != "" && (seen[f.Sha256] || store.Has(objectsDir(dir), f.Sha256)) {
-			if f.Size > again.Size {
-				again = f
+			if f.Size > largestDuplicate.Size {
+				largestDuplicate = f
 			}
 			continue
 		}
 		seen[f.Sha256] = f.Sha256 != ""
 		r.add(into, filepath.Join(dir, f.Path), f.Size)
 	}
-	if again.Size > 0 {
-		r.add(into, filepath.Join(dir, again.Path), again.Size)
+	if largestDuplicate.Size > 0 {
+		r.add(into, filepath.Join(dir, largestDuplicate.Path), largestDuplicate.Size)
 	}
 	return r.check()
 }
 
-// roomToMove checks there is room for what moving the folder's media from current to target writes:
-// each object the store doesn't have, downloaded once, and each changed file, all held as temporary
-// copies until every one is in hand.
 func roomToMove(dir, what string, current, target map[string]asset) error {
 	r, ok := newRoom(what, dir)
 	if !ok {
