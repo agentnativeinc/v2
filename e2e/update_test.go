@@ -243,7 +243,7 @@ func TestUpdateInstallsAndRefreshesSkills(t *testing.T) {
 	if strings.Contains(out, "Run `v2 setup`") || strings.Contains(out, "Run `v2 login`") {
 		t.Fatalf("unexpected setup/login hint during update:\n%s", out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect Claude plugin tip when Claude skill was skipped:\n%s", out)
 	}
 	if got := read(t, filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
@@ -279,7 +279,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 
 	outA, codeA := runBin(t, linkA, t.TempDir(), setupEnv(homeA, "V2_SERVER="+siteA.url), "update")
 	if codeA != 0 || !strings.Contains(outA, "Claude Code: installed") ||
-		!strings.Contains(outA, "/plugin install v2 --marketplace agentnativeinc/v2") {
+		!strings.Contains(outA, claudePluginTip) {
 		t.Fatalf("case A first update: exit %d:\n%s", codeA, outA)
 	}
 	if got := read(t, filepath.Join(homeA, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
@@ -290,7 +290,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 	if codeA2 != 0 || !strings.Contains(outA2, "up to date") {
 		t.Fatalf("case A second update: exit %d:\n%s", codeA2, outA2)
 	}
-	if strings.Contains(outA2, "Claude Code:") || strings.Contains(outA2, "/plugin install v2") {
+	if strings.Contains(outA2, "Claude Code:") || strings.Contains(outA2, claudePluginTip) {
 		t.Fatalf("case A second update should be quiet when already up to date:\n%s", outA2)
 	}
 
@@ -318,7 +318,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 	if exists(filepath.Join(homeC, ".claude", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("case C: expected stale standalone Claude skill to be removed")
 	}
-	if strings.Contains(outC, "/plugin install v2") {
+	if strings.Contains(outC, claudePluginTip) {
 		t.Fatalf("case C: unexpected plugin tip:\n%s", outC)
 	}
 
@@ -363,7 +363,7 @@ func TestUpdateClaudePluginLifecycle(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
 		t.Fatalf("update install plugin: exit %d:\n%s", code, out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect plugin tip on direct install:\n%s", out)
 	}
 	if exists(filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")) {
@@ -403,7 +403,7 @@ func TestUpdateClaudePluginLifecycle(t *testing.T) {
 	publish(t, siteOff, "v0.9.1", b, releaseKey)
 	offEnv := setupEnv(homeOff, "V2_SERVER="+siteOff.url, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE=fail")
 	outOff, codeOff := runBin(t, linkOff, t.TempDir(), offEnv, "update")
-	if codeOff != 0 || !strings.Contains(outOff, "Claude Code: installed") || !strings.Contains(outOff, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if codeOff != 0 || !strings.Contains(outOff, "Claude Code: installed") || !strings.Contains(outOff, claudePluginTip) {
 		t.Fatalf("offline fallback during update failed: exit %d:\n%s", codeOff, outOff)
 	}
 	if got := read(t, filepath.Join(homeOff, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {

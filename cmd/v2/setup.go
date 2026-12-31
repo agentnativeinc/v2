@@ -29,7 +29,7 @@ const (
 	officialPluginKey     = "v2@" + officialMarketplace
 	pluginMarketplaceRepo = "agentnativeinc/v2"
 	pluginRepoURL         = "https://github.com/" + pluginMarketplaceRepo
-	claudePluginCmd       = "/plugin install v2 --marketplace " + pluginMarketplaceRepo
+	claudePluginTip       = "For the sign-in notice and /v2:login, ask Claude Code to run `v2 setup`, then start a new session."
 	defaultAgentTimeout   = 25 * time.Second
 	defaultSetupBudget    = 45 * time.Second
 	cliWaitDelay          = 2 * time.Second
@@ -173,6 +173,7 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 			name:       "Claude Code",
 			detectDirs: []string{claudeRoot},
 			cli:        "claude",
+			cliExtra:   claudeExtraCLI(),
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -411,6 +412,19 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 	return claudePluginInfo{state: pluginNone}
 }
 
+// claudeExtraCLI is the claude running this session. Claude Desktop keeps its own copy off PATH.
+func claudeExtraCLI() string {
+	path := os.Getenv("CLAUDE_CODE_EXECPATH")
+	if path == "" {
+		path = processPath(os.Getenv("CLAUDE_PID"))
+	}
+	if name := strings.ToLower(filepath.Base(path)); name != "claude" && name != "claude.exe" {
+		return ""
+	}
+
+	return path
+}
+
 func codexExtraCLI() string {
 	if runtime.GOOS == "darwin" {
 		return macOSCodexCLI
@@ -636,11 +650,11 @@ func printInstalledPluginStatus(agentName, key, skillPath string, removed bool) 
 	fmt.Printf("%s: installed plugin (%s)\n", agentName, key)
 }
 
-func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback agentTarget, refresh bool) (syncResult, error) {
+func syncSkillFallback(agentName, skillPath, content, pluginTip string, fallback agentTarget, refresh bool) (syncResult, error) {
 	if targetLinksFallback(skillPath, fallback.skillPath) {
 		return syncResult{
 			needsSharedFallback: true,
-			sharedPluginTip:     pluginCmd,
+			sharedPluginTip:     pluginTip,
 		}, nil
 	}
 
@@ -652,7 +666,7 @@ func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback
 
 	if refresh {
 		if status == "installed" {
-			return syncResult{pluginTip: pluginCmd}, nil
+			return syncResult{pluginTip: pluginTip}, nil
 		}
 		return syncResult{}, nil
 	}
@@ -660,7 +674,7 @@ func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback
 		return syncResult{}, nil
 	}
 
-	return syncResult{pluginTip: pluginCmd}, nil
+	return syncResult{pluginTip: pluginTip}, nil
 }
 
 func printSkillFallbackStatus(agentName, skillPath, status string, refresh bool) {
@@ -681,7 +695,7 @@ func syncActiveClaudePlugin(runner *cliRunner, claudeRoot, home, skillPath strin
 	removed, removeErr := removeManagedSkillFile(skillPath)
 
 	updated := false
-	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" && info.marketplace == officialMarketplace {
+	if claudeBin := findAgentCLI("claude", home, claudeExtraCLI()); claudeBin != "" && info.marketplace == officialMarketplace {
 		env := claudeCLIEnv(home)
 		if runner.run(claudeBin, env, "plugin", "marketplace", "update", info.marketplace) == nil {
 			if runner.run(claudeBin, env, "plugin", "update", info.key, "--scope", "user") == nil {
@@ -725,7 +739,7 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 		return syncResult{}, nil
 	}
 
-	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" {
+	if claudeBin := findAgentCLI("claude", home, claudeExtraCLI()); claudeBin != "" {
 		env := claudeCLIEnv(home)
 		if err := runner.run(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user"); err != nil {
 			printPluginFailure("Claude Code", err)
@@ -736,7 +750,7 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 		}
 	}
 
-	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, fallback, refresh)
+	return syncSkillFallback("Claude Code", skillPath, content, claudePluginTip, fallback, refresh)
 }
 
 func readCodexConfig(configPath string) (codexConfig, bool) {
@@ -1471,7 +1485,7 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	}
 
 	if pluginTip != "" {
-		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
+		fmt.Println(pluginTip)
 	}
 
 	return errors.Join(errs...)
@@ -1520,7 +1534,7 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 	}
 
 	if pluginTip != "" {
-		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
+		fmt.Println(pluginTip)
 	}
 	if _, err := readLogin(); err != nil {
 		fmt.Println("Run `v2 login` to sign in.")

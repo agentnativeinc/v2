@@ -221,6 +221,7 @@ jobs:
             "TestWindowsUpdateReplacesRunningExeFromZip",
             "TestWindowsLockContentionSerializesConcurrentSaves",
             "TestWindowsSetupPassesCodexHome",
+            "TestWindowsSetupUsesClaudeDesktopsOwnCLI",
             "TestWindowsSessionStartHookUsesOSLoginPath",
             "TestWindowsSaveRefusesWhenTheDiskHasNoRoom",
             "TestWindowsRestoreRefusesWhenTheDiskHasNoRoom",

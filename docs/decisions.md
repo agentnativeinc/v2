@@ -587,6 +587,13 @@ The file also lists the agents that setup found, and an agent counts as found by
 
 When a plugin doesn't install, setup names the agent command that failed, to run for the reason, before writing the skill. The agents' own messages are long and differ (Claude Code's last line after a network failure is a git hint), so v2 doesn't quote them. `v2 update` shows the new binary's setup errors instead of dropping them.
 
+## Setup finds the claude it runs inside (2026-12-31)
+
+- **Trigger.** A Windows tester using Claude Code in Claude Desktop was sent to the plugin marketplace for the sign-in notice, and v2 wasn't there. Claude Desktop keeps its own `claude` off PATH, so setup wrote the skill instead and printed a `/plugin install` line. In Claude Desktop, plugins open in a browser that lists only marketplaces already added.
+- **The session names its own `claude`.** Claude Code sets `CLAUDE_CODE_EXECPATH` to its path in the shells it starts, except in the PowerShell tool on Windows, which gets only `CLAUDE_PID`, so there v2 asks Windows which program that process runs. Neither is documented, so setup tries them last, only for a file named `claude`, and without them still writes the skill. Searching Claude Desktop's own folders would tie v2 to a private layout.
+- **The tip says to ask Claude Code to run `v2 setup`.** That works in the terminal and in Claude Desktop, needs no listing, and is also the retry after a failed install.
+- **A plugin change needs a new plugin version.** Agents compare versions, so the Windows sign-in path in `session-start.sh` reaches people who have 0.0.4 only as 0.0.5. Setup installs the plugin from this repo's `main`, so that change has to be on `main` before a Windows build is handed out.
+
 ## Claude Code is told which videos v2 hasn't saved (2026-12-17)
 
 - **Trigger.** In a folder holding a video and no `.v2/`, asked to change that video, the agent re-rendered over it before the first `v2 save` in 3 of 16 runs, with the skill's save-first rule worded three ways. The original was gone.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -406,6 +407,44 @@ func TestWindowsSetupPassesCodexHome(t *testing.T) {
 	if got := strings.TrimSpace(read(t, dumpFile)); got != codexDir {
 		t.Fatalf("codex received CODEX_HOME=%q, want %q", got, codexDir)
 	}
+}
+
+func TestWindowsSetupUsesClaudeDesktopsOwnCLI(t *testing.T) {
+	desktop := filepath.Join(t.TempDir(), "AppData", "Roaming", "Claude Desktop", "claude-code", "2.1.358")
+	must(t, os.MkdirAll(desktop, 0o755))
+	installToolShim(t, desktop, "claude", "unused")
+	claude := filepath.Join(desktop, "claude"+exe)
+	setup := func(session string) {
+		t.Helper()
+		home := t.TempDir()
+		must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+		dumpFile := filepath.Join(t.TempDir(), "args.txt")
+		out := mustRun(t, t.TempDir(), setupEnv(home, "V2_SHIM_DUMP_ARGS="+dumpFile, session), "setup")
+		if !exists(dumpFile) {
+			t.Fatalf("%s: v2 setup did not run Claude Desktop's own claude:\n%s", session, out)
+		}
+		if got := read(t, dumpFile); got != "plugin install v2 --marketplace agentnativeinc/v2 --scope user" {
+			t.Fatalf("%s: claude received %q", session, got)
+		}
+		if !strings.Contains(out, "couldn't install the v2 plugin") || !strings.Contains(out, claudePluginTip) {
+			t.Fatalf("%s: expected the failed install and how to retry it:\n%s", session, out)
+		}
+	}
+
+	// Claude Code's Bash tool names its claude; its PowerShell tool only gives the process ID.
+	setup("CLAUDE_CODE_EXECPATH=" + claude)
+	if runtime.GOOS != "windows" {
+		return
+	}
+	release := filepath.Join(t.TempDir(), "release")
+	running := exec.Command(claude)
+	running.Env = append(os.Environ(), "V2_SHIM_PAUSE_LOCK="+filepath.Join(t.TempDir(), "running"), "V2_SHIM_PAUSE_RELEASE="+release)
+	must(t, running.Start())
+	defer func() {
+		_ = os.WriteFile(release, nil, 0o644)
+		_ = running.Wait()
+	}()
+	setup("CLAUDE_PID=" + strconv.Itoa(running.Process.Pid))
 }
 
 func TestWindowsSessionStartHookUsesOSLoginPath(t *testing.T) {

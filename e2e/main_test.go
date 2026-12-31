@@ -43,6 +43,9 @@ func TestMain(m *testing.M) {
 		os.Unsetenv("XDG_CONFIG_HOME"),
 		os.Unsetenv("CLAUDE_CONFIG_DIR"),
 		os.Unsetenv("CODEX_HOME"),
+		// Tests run from inside Claude Code would install plugins with the developer's own claude.
+		os.Unsetenv("CLAUDE_CODE_EXECPATH"),
+		os.Unsetenv("CLAUDE_PID"),
 	); err != nil {
 		panic(err)
 	}

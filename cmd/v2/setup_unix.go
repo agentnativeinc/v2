@@ -21,5 +21,8 @@ func killTreeOnCancel(cmd *exec.Cmd) {
 	}
 }
 
+// processPath isn't needed here: Claude Code sets CLAUDE_CODE_EXECPATH.
+func processPath(string) string { return "" }
+
 // putOnPath does nothing here: the installer adds ~/.local/bin to the shell's profile.
 func putOnPath(string, io.Writer) error { return nil }

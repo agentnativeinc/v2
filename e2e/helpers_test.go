@@ -315,6 +315,10 @@ func main() {
 		_ = os.WriteFile(dump, []byte(os.Getenv("CODEX_HOME")), 0o644)
 		os.Exit(1)
 	}
+	if dump := os.Getenv("V2_SHIM_DUMP_ARGS"); dump != "" {
+		_ = os.WriteFile(dump, []byte(strings.Join(os.Args[1:], " ")), 0o644)
+		os.Exit(1)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		os.Exit(1)

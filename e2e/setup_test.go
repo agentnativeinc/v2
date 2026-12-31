@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const testSetupMarker = "<!-- installed by v2 setup -->"
+const (
+	testSetupMarker = "<!-- installed by v2 setup -->"
+	claudePluginTip = "For the sign-in notice and /v2:login, ask Claude Code to run `v2 setup`, then start a new session."
+)
 
 func wantSetupSkill(t *testing.T) string {
 	t.Helper()
@@ -262,7 +265,7 @@ func TestSetupInstallsAndUpdates(t *testing.T) {
 			t.Fatalf("%s content mismatch", path)
 		}
 	}
-	if !strings.Contains(out, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(out, claudePluginTip) {
 		t.Fatalf("expected Claude plugin tip in output, got:\n%s", out)
 	}
 	if !strings.Contains(out, "v2 login") {
@@ -380,7 +383,7 @@ func TestSetupSkipsAgentsWithPluginInstalled(t *testing.T) {
 	if !exists(filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("expected Cursor skill file to be installed")
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect Claude plugin tip when plugin already installed, got:\n%s", out)
 	}
 }
@@ -592,12 +595,12 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 		return setupEnv(home, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
 	}
 
-	// 1. Fresh install removes stale managed SKILL.md and omits /plugin install tip.
+	// 1. Fresh install removes stale managed SKILL.md and omits the plugin tip.
 	out := mustRun(t, home, envFor("install"), "setup")
 	if !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
 		t.Fatalf("install plugin: got:\n%s", out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect manual plugin tip after direct install:\n%s", out)
 	}
 	if exists(filepath.Join(claudeRoot, "skills", "v2", "SKILL.md")) {
@@ -678,11 +681,48 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 	offlineHome := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(offlineHome, ".claude"), 0o755))
 	offlineOut := mustRun(t, offlineHome, setupEnv(offlineHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE=fail"), "setup")
-	if !strings.Contains(offlineOut, "Claude Code: installed") || !strings.Contains(offlineOut, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(offlineOut, "Claude Code: installed") || !strings.Contains(offlineOut, claudePluginTip) {
 		t.Fatalf("offline fallback missing expected output:\n%s", offlineOut)
 	}
 	if got := read(t, filepath.Join(offlineHome, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
 		t.Fatalf("offline fallback SKILL.md mismatch")
+	}
+}
+
+// Claude Desktop keeps its own claude off PATH; the sessions it starts name it in CLAUDE_CODE_EXECPATH.
+// A home that only got the skill moves to the plugin once Claude Code runs setup, as the tip says.
+func TestSetupInstallsClaudePluginInsideClaudeDesktop(t *testing.T) {
+	home := t.TempDir()
+	desktop := filepath.Join(t.TempDir(), "Application Support", "claude-code", "2.1.358")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	writeFakeClaude(t, desktop)
+	claude, node := filepath.Join(desktop, "claude"), filepath.Join(desktop, "node")
+	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	envFor := func(execPath, mode string) []string {
+		return setupEnv(home, "CLAUDE_CODE_EXECPATH="+execPath, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
+	}
+
+	// Outside a session, with a path that's gone, or with a runtime that isn't claude: the skill and the tip.
+	must(t, os.Rename(claude, node))
+	for _, unusable := range []string{"", claude, node} {
+		must(t, os.RemoveAll(filepath.Join(home, ".claude", "skills")))
+		out := mustRun(t, home, envFor(unusable, "install"), "setup")
+		if !strings.Contains(out, "Claude Code: installed (") || !strings.Contains(out, claudePluginTip) || read(t, logPath) != "" {
+			t.Fatalf("CLAUDE_CODE_EXECPATH=%q: calls %q, got:\n%s", unusable, read(t, logPath), out)
+		}
+	}
+
+	must(t, os.Rename(node, claude))
+	out := mustRun(t, home, envFor(claude, "install"), "setup")
+	if !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") || strings.Contains(out, claudePluginTip) {
+		t.Fatalf("setup inside Claude Desktop: got:\n%s", out)
+	}
+	if got := read(t, logPath); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n" {
+		t.Fatalf("unexpected claude calls on install:\n%s", got)
+	}
+	if out := mustRun(t, home, envFor(claude, "bump"), "setup", "--refresh"); !strings.Contains(out, "Claude Code: updated plugin (v2@agentnativeinc)") {
+		t.Fatalf("refresh inside Claude Desktop: got:\n%s", out)
 	}
 }
 
@@ -1472,7 +1512,7 @@ func TestSetupSharedAgentsSkillsAndNestedSymlinks(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(homeC, ".claude"), 0o755))
 	must(t, os.Symlink(filepath.Join(homeC, ".agents", "skills"), filepath.Join(homeC, ".claude", "skills")))
 	outC := mustRun(t, homeC, setupEnv(homeC), "setup")
-	if !strings.Contains(outC, "Agents: installed") || !strings.Contains(outC, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(outC, "Agents: installed") || !strings.Contains(outC, claudePluginTip) {
 		t.Fatalf("offline shared .claude fallback missing install/tip:\n%s", outC)
 	}
 	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")

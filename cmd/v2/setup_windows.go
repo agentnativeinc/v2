@@ -25,6 +25,27 @@ func killTreeOnCancel(cmd *exec.Cmd) {
 	}
 }
 
+// processPath is the program running as pid. On Windows, Claude Code's PowerShell tool sets CLAUDE_PID
+// but not CLAUDE_CODE_EXECPATH.
+func processPath(pid string) string {
+	id, err := strconv.ParseUint(pid, 10, 32)
+	if err != nil {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(id))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var buf [windows.MAX_LONG_PATH]uint16
+	size := uint32(windows.MAX_LONG_PATH)
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) != nil {
+		return ""
+	}
+
+	return windows.UTF16ToString(buf[:size])
+}
+
 // putOnPath adds ~/.local/bin to the user's PATH for new terminals when v2.exe runs from there, where
 // the installer and the README put it, so a v2 installed without PowerShell is found too. It does so
 // once per user: whoever takes it off PATH later keeps it off.
