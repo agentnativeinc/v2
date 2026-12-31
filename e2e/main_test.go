@@ -152,7 +152,7 @@ func pathWith(t *testing.T, tools ...string) string {
 			if runtime.GOOS == "windows" {
 				installToolShim(t, bare, tool, p)
 			} else {
-				must(t, os.Symlink(p, filepath.Join(bare, filepath.Base(p))))
+				must(t, os.Symlink(p, filepath.Join(bare, tool)))
 			}
 		}
 	}

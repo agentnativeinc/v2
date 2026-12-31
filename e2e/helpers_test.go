@@ -42,22 +42,7 @@ func withWindowsHome(env []string) []string {
 	if home == "" {
 		return env
 	}
-	out := slices.Clone(env)
-	for _, key := range []string{"USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
-		if !hasEnvKey(out, key) {
-			out = append(out, key+"="+home)
-		}
-	}
-	return out
-}
-
-func hasEnvKey(env []string, key string) bool {
-	for _, e := range env {
-		if k, _, ok := strings.Cut(e, "="); ok && strings.EqualFold(k, key) {
-			return true
-		}
-	}
-	return false
+	return append([]string{"USERPROFILE=" + home, "APPDATA=" + home, "LOCALAPPDATA=" + home}, env...)
 }
 
 // v2 runs the binary under test in dir and returns combined output and exit code.

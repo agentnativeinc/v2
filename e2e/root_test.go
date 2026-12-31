@@ -9,8 +9,8 @@ import (
 
 func TestInitRefusesBroadFolders(t *testing.T) {
 	home := t.TempDir()
-	env := []string{"HOME=" + home}
-	for _, d := range []string{"", "Desktop", "Documents", "Downloads"} {
+	env := []string{"HOME=" + home, "OneDrive=" + filepath.Join(home, "OneDrive")}
+	for _, d := range []string{"", "Desktop", "Documents", "Downloads", "Videos", "OneDrive", "OneDrive/Documents"} {
 		dir := filepath.Join(home, d)
 		must(t, os.MkdirAll(dir, 0o755))
 		if out, code := v2(t, dir, env, "init"); code == 0 || !strings.Contains(out, "won't track all of") || exists(filepath.Join(dir, ".git")) {

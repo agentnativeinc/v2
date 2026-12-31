@@ -46,7 +46,7 @@ func buildReleases(t *testing.T) {
 	})
 }
 
-// releaseFiles are what release.sh uploads besides the checksums: a Mac zip and bare Linux binaries.
+// releaseFiles are the names v2 update can ask for, one per platform. release.sh builds no Windows ARM file.
 var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64", "v2-windows-amd64.zip", "v2-windows-arm64.zip"}
 
 // thisPlatform is the file this machine's v2 must download.

@@ -15,7 +15,7 @@ func refusedHere(p string) bool {
 	}
 	for name := range strings.SplitSeq(p, "/") {
 		if strings.ContainsAny(name, `<>"|?*\`) || strings.TrimRight(name, ". ") != name ||
-			strings.IndexFunc(name, func(r rune) bool { return r < 32 }) >= 0 {
+			strings.ContainsFunc(name, func(r rune) bool { return r < 32 }) {
 			return true
 		}
 	}
