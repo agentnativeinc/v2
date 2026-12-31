@@ -397,15 +397,15 @@ func TestWindowsSetupPassesCodexHome(t *testing.T) {
 		installToolShim(t, localBin, "codex", "unused")
 	}
 
-	dumpFile := filepath.Join(t.TempDir(), "codex-home.txt")
-	env := setupEnv(home, "V2_SHIM_DUMP_CODEX_HOME="+dumpFile)
+	dumpFile := filepath.Join(t.TempDir(), "codex-call.txt")
+	env := setupEnv(home, "V2_SHIM_DUMP="+dumpFile)
 	_, _ = v2(t, t.TempDir(), env, "setup")
 
 	if !exists(dumpFile) {
 		t.Fatal("v2 setup did not invoke codex from ~/.local/bin")
 	}
-	if got := strings.TrimSpace(read(t, dumpFile)); got != codexDir {
-		t.Fatalf("codex received CODEX_HOME=%q, want %q", got, codexDir)
+	if got := read(t, dumpFile); got != codexDir+"|plugin marketplace add agentnativeinc/v2" {
+		t.Fatalf("codex received %q, want CODEX_HOME %q", got, codexDir)
 	}
 }
 
@@ -418,12 +418,12 @@ func TestWindowsSetupUsesClaudeDesktopsOwnCLI(t *testing.T) {
 		t.Helper()
 		home := t.TempDir()
 		must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
-		dumpFile := filepath.Join(t.TempDir(), "args.txt")
-		out := mustRun(t, t.TempDir(), setupEnv(home, "V2_SHIM_DUMP_ARGS="+dumpFile, session), "setup")
+		dumpFile := filepath.Join(t.TempDir(), "claude-call.txt")
+		out := mustRun(t, t.TempDir(), setupEnv(home, "V2_SHIM_DUMP="+dumpFile, session), "setup")
 		if !exists(dumpFile) {
 			t.Fatalf("%s: v2 setup did not run Claude Desktop's own claude:\n%s", session, out)
 		}
-		if got := read(t, dumpFile); got != "plugin install v2 --marketplace agentnativeinc/v2 --scope user" {
+		if got := read(t, dumpFile); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user" {
 			t.Fatalf("%s: claude received %q", session, got)
 		}
 		if !strings.Contains(out, "couldn't install the v2 plugin") || !strings.Contains(out, claudePluginTip) {

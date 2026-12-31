@@ -26,8 +26,10 @@ func VolumeOf(path string) (Volume, bool) {
 	if err != nil || n >= windows.MAX_LONG_PATH {
 		return Volume{}, false
 	}
-	root := make([]uint16, n+1)
-	if windows.GetVolumePathName(&final[0], &root[0], n+1) != nil {
+	// Room for the trailing backslash a mounted folder's path lacks: one short, Windows leaves it off, and
+	// GetVolumeNameForVolumeMountPoint then fails.
+	root := make([]uint16, n+2)
+	if windows.GetVolumePathName(&final[0], &root[0], n+2) != nil {
 		return Volume{}, false
 	}
 	var free uint64

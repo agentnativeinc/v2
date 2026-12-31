@@ -1707,8 +1707,8 @@ func assertCodexPluginOnly(t *testing.T, codexRoot string) {
 	if !strings.Contains(read(t, filepath.Join(codexRoot, "config.toml")), `[plugins."v2@agentnativeinc"]`) {
 		t.Fatalf("codex plugin not installed in %s", codexRoot)
 	}
-	if _, err := os.Stat(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")); !os.IsNotExist(err) {
-		t.Fatalf("v2 wrote its own Codex skill next to the plugin: %v", err)
+	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatal("v2 wrote its own Codex skill next to the plugin")
 	}
 	if info, err := os.Stat(codexRoot); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("codex home mode: %v %v", info, err)

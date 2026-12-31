@@ -112,7 +112,7 @@ func (t agentTarget) present(home string) bool {
 	return anyDirExists(t.detectDirs) || t.cli != "" && findAgentCLI(t.cli, home, t.cliExtra) != ""
 }
 
-// presentAgents are the targets set up on this machine, skipping those named in known.
+// presentAgents are the targets installed on this machine, skipping those named in known.
 func presentAgents(home string, targets []agentTarget, known []string) []agentTarget {
 	return slices.DeleteFunc(targets, func(t agentTarget) bool { return slices.Contains(known, t.name) || !t.present(home) })
 }
@@ -1360,7 +1360,7 @@ func runSetup(refresh bool) error {
 	}
 	_ = markSetUp(version, names) // a setup that failed has said why, and v2 setup tries again
 
-	if pathErr := putOnPath(home, os.Stdout); pathErr != nil {
+	if pathErr := putOnPath(home); pathErr != nil {
 		err = errors.Join(err, fmt.Errorf("couldn't add v2 to your PATH: %w", pathErr))
 	}
 	return err
@@ -1444,14 +1444,12 @@ func syncTarget(target agentTarget, content string, fallback agentTarget, refres
 
 func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
-	concreteMatched := 0
 	needsSharedFallback := false
 	pluginTip := ""
 	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
-		concreteMatched++
 		res, err := syncTarget(target, content, fallback, true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
@@ -1468,7 +1466,7 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 		}
 	}
 
-	if concreteMatched > 0 {
+	if len(targets) > 0 {
 		status, err := syncFallbackAfterConcrete(fallback, content, needsSharedFallback, true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
@@ -1493,14 +1491,12 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 
 func installSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
-	matched := 0
 	needsSharedFallback := false
 	pluginTip := ""
 	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
-		matched++
 		res, err := syncTarget(target, content, fallback, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
@@ -1517,7 +1513,7 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 		}
 	}
 
-	if matched == 0 {
+	if len(targets) == 0 {
 		res, err := syncTarget(fallback, content, fallback, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))

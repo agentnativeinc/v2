@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +48,7 @@ func processPath(pid string) string {
 // putOnPath adds ~/.local/bin to the user's PATH for new terminals when v2.exe runs from there, where
 // the installer and the README put it, so a v2 installed without PowerShell is found too. It does so
 // once per user: whoever takes it off PATH later keeps it off.
-func putOnPath(home string, w io.Writer) error {
+func putOnPath(home string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -72,7 +71,7 @@ func putOnPath(home string, w io.Writer) error {
 	}
 	if added {
 		announceEnvironmentChange()
-		_, _ = fmt.Fprintf(w, "Added %s to your PATH for new terminals\n", bin)
+		fmt.Printf("Added %s to your PATH for new terminals\n", bin)
 	}
 	if err := os.MkdirAll(filepath.Dir(done), 0o755); err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -330,6 +331,31 @@ func TestSaveDoesNotRereadAnUnchangedFileDatedInTheFuture(t *testing.T) {
 	save(t, dir, "-m", "three", "--change", "three")
 	if got := assets(t, dir)["assets/imported/cam.mp4"].Sha256; got != want {
 		t.Fatal("a rewritten file that was dated in the future was not saved")
+	}
+}
+
+// A file an agent rewrites while a long clip before it is being saved goes in whole: its size is the
+// size of the bytes its hash names.
+func TestSaveRecordsTheSizeOfAFileChangedDuringIt(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	long, voice := filepath.Join(proj, "assets/imported/a.mp4"), filepath.Join(proj, "assets/imported/b.wav")
+	writeRandom(t, voice, 1000)
+	put(t, proj, "assets/imported/a.mp4", "")
+	must(t, os.Truncate(long, 512<<20))
+
+	cmd := exec.Command(bin, "save", "-m", "x", "--prompt", "p", "--change", "y")
+	cmd.Dir, cmd.Env = proj, append(os.Environ(), gitIdentity...)
+	must(t, cmd.Start())
+	waitUntil(t, 10*time.Second, func() bool {
+		copying, _ := filepath.Glob(filepath.Join(proj, ".v2/objects/.tmp-*"))
+		return len(copying) > 0
+	}, func() string { return "the save never stored a.mp4" })
+	changed := writeRandom(t, voice, 5000)
+	must(t, cmd.Wait())
+
+	if got := assets(t, proj)["assets/imported/b.wav"]; got.Sha256 != sum(changed) || got.Size != 5000 {
+		t.Fatalf("saved b.wav as %+v, want 5000 bytes with hash %s", got, sum(changed))
 	}
 }
 

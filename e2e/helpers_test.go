@@ -296,12 +296,8 @@ import (
 )
 
 func main() {
-	if dump := os.Getenv("V2_SHIM_DUMP_CODEX_HOME"); dump != "" {
-		_ = os.WriteFile(dump, []byte(os.Getenv("CODEX_HOME")), 0o644)
-		os.Exit(1)
-	}
-	if dump := os.Getenv("V2_SHIM_DUMP_ARGS"); dump != "" {
-		_ = os.WriteFile(dump, []byte(strings.Join(os.Args[1:], " ")), 0o644)
+	if dump := os.Getenv("V2_SHIM_DUMP"); dump != "" {
+		_ = os.WriteFile(dump, []byte(os.Getenv("CODEX_HOME")+"|"+strings.Join(os.Args[1:], " ")), 0o644)
 		os.Exit(1)
 	}
 	self, err := os.Executable()

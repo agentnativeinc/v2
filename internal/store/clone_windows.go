@@ -58,8 +58,9 @@ func Clone(src, dst string) error {
 // v2 checked for before writing. It is nil when that can't be told.
 func noRoomFor(src, dst string) error {
 	if fi, err := os.Stat(src); err == nil {
-		if v, ok := VolumeOf(dst); ok && v.Takes(fi.Size(), false) > v.Free {
-			return NoRoomError{Volume: v, Need: v.Takes(fi.Size(), false)}
+		v, ok := VolumeOf(dst)
+		if need := v.Takes(fi.Size(), false); ok && need > v.Free {
+			return NoRoomError{Volume: v, Need: need}
 		}
 	}
 	return nil
@@ -88,12 +89,7 @@ func cloneOrCopy(src, dst string) error {
 	if removeErr := os.Remove(dst); err != nil || removeErr != nil {
 		return errors.Join(err, removeErr)
 	}
-	return copyRefused(src, dst)
-}
-
-// copyRefused copies src to dst after the volume refused to clone it, once there is room: what v2
-// checked before writing counted a clone.
-func copyRefused(src, dst string) error {
+	// What v2 checked before writing counted a clone, so check again for the whole copy.
 	if err := noRoomFor(src, dst); err != nil {
 		return err
 	}

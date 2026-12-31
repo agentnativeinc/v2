@@ -121,11 +121,18 @@ func Scan(root string, ready func([]File) error, hash func(path string) (string,
 		if !f.Binary || f.Sha256 != "" {
 			continue
 		}
-		e := seen[f.Path]
-		if e.Sha256, err = hash(filepath.Join(root, filepath.FromSlash(f.Path))); err != nil {
+		p := filepath.Join(root, f.Path)
+		// Hashing the files before this one can take minutes, and it may have changed since.
+		k, err := statKey(p)
+		if err != nil {
 			return nil, err
 		}
-		seen[f.Path], files[i].Sha256 = e, e.Sha256
+		sum, err := hash(p)
+		if err != nil {
+			return nil, err
+		}
+		seen[f.Path] = entry{key: k, Binary: true, Sha256: sum, Racy: k.Mtime >= now}
+		files[i].Size, files[i].Sha256 = k.Size, sum
 	}
 	return files, writeCache(cachePath, seen)
 }

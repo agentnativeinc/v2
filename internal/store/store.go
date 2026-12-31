@@ -111,7 +111,7 @@ func copyFile(src, dst string) error {
 	}
 	var w io.Writer = out
 	if fi.Size() >= announceSize {
-		fmt.Fprintf(os.Stderr, "copying %s%s…\n", Human(fi.Size()), copyReason)
+		fmt.Fprintf(os.Stderr, "copying %s%s…\n", human(fi.Size()), copyReason)
 		w = io.MultiWriter(out, &Progress{Total: fi.Size()})
 	}
 	if _, err := io.Copy(w, in); err != nil {
@@ -147,8 +147,7 @@ func (p *Progress) Add(n int64) {
 	}
 }
 
-// Human writes a size the way v2's messages do.
-func Human(n int64) string {
+func human(n int64) string {
 	switch {
 	case n >= 1<<30:
 		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))

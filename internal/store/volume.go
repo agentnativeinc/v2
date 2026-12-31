@@ -38,5 +38,5 @@ type NoRoomError struct {
 
 func (e NoRoomError) Error() string {
 	return fmt.Sprintf("it needs about %s free on %s, which has %s (%s short). Free up space there, then run it again",
-		Human(e.Need), e.Name, Human(e.Free), Human(e.Need-e.Free))
+		human(e.Need), e.Name, human(e.Free), human(e.Need-e.Free))
 }
