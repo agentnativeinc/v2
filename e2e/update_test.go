@@ -23,6 +23,7 @@ var (
 	releaseKey ed25519.PrivateKey
 	oldBin     string // v0.9.0, trusting releaseKey instead of v2.video's key
 	newBin     string // v0.9.1
+	oldFlags   string // what oldBin is built with
 	otherBin   string // what the other platforms' files hold, so fetching the wrong one fails
 )
 
@@ -36,8 +37,9 @@ func buildReleases(t *testing.T) {
 			panic(err)
 		}
 		oldBin, newBin, otherBin = filepath.Join(dir, "old"+exe), filepath.Join(dir, "new"+exe), filepath.Join(dir, "other"+exe)
+		oldFlags = "-X main.version=v0.9.0 -X main.macOSCodexCLI= -X main.signingKey=" + base64.StdEncoding.EncodeToString(pub)
 		for path, flags := range map[string]string{
-			oldBin:   "-X main.version=v0.9.0 -X main.macOSCodexCLI= -X main.signingKey=" + base64.StdEncoding.EncodeToString(pub),
+			oldBin:   oldFlags,
 			newBin:   "-X main.version=v0.9.1 -X main.macOSCodexCLI=",
 			otherBin: "-X main.version=other-platform -X main.macOSCodexCLI=",
 		} {
@@ -134,6 +136,24 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 	// so the next v2 to run removes it.
 	if entries, _ := os.ReadDir(filepath.Dir(installedBin)); len(entries) != 1 {
 		t.Fatalf("left files next to v2: %v", entries)
+	}
+}
+
+func TestBetaUpdatesToANewerRelease(t *testing.T) {
+	site, env, installedBin, _ := installed(t)
+	goBuild(installedBin, oldFlags+" -X main.version=v0.9.0-windows-beta.1a2b3c4")
+	b, _ := os.ReadFile(newBin)
+
+	publish(t, site, "v0.9.0", b, releaseKey)
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "up to date") {
+		t.Fatalf("update to the release the beta was made from: exit %d: %s", code, out)
+	}
+	publish(t, site, "v0.9.1", b, releaseKey)
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "v0.9.0-windows-beta.1a2b3c4 -> v0.9.1") {
+		t.Fatalf("update: exit %d: %s", code, out)
+	}
+	if out, _ := runBin(t, installedBin, t.TempDir(), env, "--version"); out != "v2 version v0.9.1\n" {
+		t.Fatalf("after update: %q", out)
 	}
 }
 

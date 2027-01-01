@@ -13,10 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: 875859a7bde9c99252d4390a4aed1d4e8f892eb5
-      WANT: 05bb8efbd917cc384231460cc5dd065227a842442f889a2319e2643aa184e44e
+      SRC: 56aa6cb509ec7c80491477db2a6131ddc1149c93
+      WANT: 0d523a2f5daa83f8dc6de9239b96b6d17e62699e0b6f75135fd6470602c75c40
       CGO_ENABLED: "0"
-      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone)$
+      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdateReplaces.*)$
       GOOS: windows
       GOARCH: amd64
     defaults:
@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 875859a7bde9c99252d4390a4aed1d4e8f892eb5
+          ref: 56aa6cb509ec7c80491477db2a6131ddc1149c93
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -39,7 +39,7 @@ jobs:
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.875859a" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.56aa6cb" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
@@ -123,6 +123,26 @@ jobs:
           V2 0 "undid the sync" sync --undo; Before
           Write-Host "--- normal undo"
           V2 1 "changed both" sync; V2 0 "brought in" @theirs; V2 0 "undid the sync" sync --undo; Before
+          exit 0
+      - name: What the exe tells the site
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $v2 = (Resolve-Path v2.exe).Path
+          @'
+          const fs = require("fs");
+          const say = { "cli:startLogin": { code: "ABCD-2345", url: "/cli/ABCD-2345" }, "cli:whoami": { Name: "Alice", Email: "a@example.com" }, "cli:latest": { latest: "v0.12.9", min: "v0.8.0" } };
+          require("http").createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)); q.on("end", () => {
+            const { path, args } = JSON.parse(b); delete args.token; delete args.tokenHash;
+            fs.appendFileSync("calls.txt", `${path} ${JSON.stringify(args)} ${q.headers["user-agent"]}\n`);
+            r.end(JSON.stringify({ status: "success", value: say[path] ?? null })); }); }).listen(3999, "127.0.0.1");
+          '@ | Set-Content site.cjs
+          $site = Start-Process node site.cjs -NoNewWindow -PassThru; Start-Sleep 2
+          $env:V2_SERVER = "http://127.0.0.1:3999"; $env:V2_SITE = "http://127.0.0.1:3999"
+          & $v2 login; & $v2 update
+          Stop-Process $site
+          Get-Content calls.txt
+          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.56aa6cb"} v2/v0.12.9-windows-beta.56aa6cb (windows)' calls.txt)) { throw "the login didn't say windows" }
+          if (Select-String -Quiet -NotMatch '\(windows\)$' calls.txt) { throw "a call didn't say windows" }
           exit 0
       - name: The recovery tests
         working-directory: src
