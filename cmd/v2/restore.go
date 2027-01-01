@@ -350,6 +350,9 @@ func moveTo(dir, rev, what, again string) error {
 	if err != nil {
 		return err
 	}
+	if err := keepIgnored(dir, ignoredNow); err != nil {
+		return err
+	}
 	// .v2ignore only grows: another version's copy must not stop ignoring what's ignored now.
 	v2ignore, err := os.ReadFile(filepath.Join(dir, ".v2ignore"))
 	hadV2ignore := err == nil
@@ -361,22 +364,15 @@ func moveTo(dir, rev, what, again string) error {
 	if err := startMove(dir, again, rev); err != nil {
 		return err
 	}
-	if err := removeMedia(dir, onDisk, target); err != nil {
-		return err
+	stoppedAt := func(path string, err error) error {
+		return fmt.Errorf("%s stopped halfway at %s; run the same command again to finish it: %w", what, path, err)
+	}
+	if path, err := removeMedia(dir, onDisk, target); err != nil {
+		return stoppedAt(path, err)
 	}
 	// --no-overlay is restore's default: text files that rev doesn't have are removed too. The Mac's ._
 	// files an old version tracks are left as they are, like clone leaves them.
 	if _, err := gitx.Run(dir, "restore", "--source="+rev, "--staged", "--worktree", "--", ".", ":(exclude,glob)**/._*", ":(exclude,glob)**/._*/**"); err != nil {
-		return err
-	}
-	restored := map[string]string{}
-	for path, tmp := range fetched {
-		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("%s stopped halfway at %s; run the same command again to finish it: %w", what, path, err)
-		}
-		restored[path] = target[path].Sha256
-	}
-	if err := walk.Remember(dir, restored); err != nil {
 		return err
 	}
 	if hadV2ignore {
@@ -384,7 +380,14 @@ func moveTo(dir, rev, what, again string) error {
 			return err
 		}
 	}
-	if err := keepIgnored(dir, ignoredNow); err != nil {
+	restored := map[string]string{}
+	for path, tmp := range fetched {
+		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
+			return stoppedAt(path, err)
+		}
+		restored[path] = target[path].Sha256
+	}
+	if err := walk.Remember(dir, restored); err != nil {
 		return err
 	}
 	if gone {
@@ -436,16 +439,16 @@ func fetchMedia(dir, what string, current, target map[string]asset) (map[string]
 	return fetched, nil
 }
 
-func removeMedia(dir string, current, target map[string]asset) error {
+func removeMedia(dir string, current, target map[string]asset) (string, error) {
 	for path := range current {
 		if _, kept := target[path]; kept {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, path)); err != nil && !os.IsNotExist(err) {
-			return err
+			return path, err
 		}
 	}
-	return nil
+	return "", nil
 }
 
 func removeTemps(tmps map[string]string) {

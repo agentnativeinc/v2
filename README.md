@@ -49,12 +49,10 @@ You don't need this to use v2. Building it also needs Go and Node: run `winget i
 git clone https://github.com/agentnativeinc/v2 v2-src
 cd v2-src\web; npm ci; npm run build; cd ..
 go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
-$bin = "$HOME\.local\bin"; $p = [Environment]::GetEnvironmentVariable("Path", "User")
-if (($p -split ";") -notcontains $bin) { [Environment]::SetEnvironmentVariable("Path", (@($p, $bin) | Where-Object { $_ }) -join ";", "User") }
-& "$bin\v2.exe" setup --refresh
+& "$HOME\.local\bin\v2.exe" setup --refresh
 ```
 
-The last two lines put v2 on your PATH and set up your coding agents, as the installer does.
+The last line puts v2 on your PATH and sets up your coding agents, as the installer does.
 
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 

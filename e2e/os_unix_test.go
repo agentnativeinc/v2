@@ -45,3 +45,12 @@ func makeUnreadable(t *testing.T, path string) func() {
 	must(t, os.Chmod(path, 0))
 	return func() { must(t, os.Chmod(path, 0o644)) }
 }
+
+func makeUndeletable(t *testing.T, path string) func() {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores a folder's mode")
+	}
+	must(t, os.Chmod(filepath.Dir(path), 0o555))
+	return func() { must(t, os.Chmod(filepath.Dir(path), 0o755)) }
+}

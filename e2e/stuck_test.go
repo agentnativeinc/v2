@@ -75,11 +75,30 @@ func TestRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	}
 }
 
+func TestRerunKeepsIgnoredFilesOutOfTheSave(t *testing.T) {
+	dir := twoCuts(t)
+	appendTo(t, filepath.Join(dir, ".gitignore"), "secret.env\n")
+	appendTo(t, filepath.Join(dir, ".v2ignore"), "scratch/\n")
+	put(t, dir, "secret.env", "KEY=1")
+	writeRandom(t, filepath.Join(dir, "scratch/take.mp4"), 1<<16)
+	writeRandom(t, filepath.Join(dir, cut), 1<<16)
+	save(t, dir, "-m", "three", "--change", "three")
+
+	stuck(t, dir, gitIdentity, cut, "restore", "v1")
+	mustRun(t, dir, gitIdentity, "restore", "v1")
+	clean(t, dir)
+	put(t, dir, "src/edit.txt", "four")
+	save(t, dir, "-m", "four", "--change", "four")
+	if tracked := git(t, dir, "ls-files", "secret.env", "scratch"); tracked != "" {
+		t.Fatalf("ignored files were saved: %s", tracked)
+	}
+	if strings.Contains(read(t, filepath.Join(dir, ".v2/assets.json")), "scratch/") {
+		t.Fatal("scratch/ was stored by the save")
+	}
+}
+
 func TestSyncRerunReplacesTheVideoThatWasStuck(t *testing.T) {
-	_, alice := cloneSite(t)
-	owner, _, _ := pushedProject(t, alice)
-	laptop := filepath.Join(t.TempDir(), "laptop")
-	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	owner, laptop, alice := ownerAndLaptop(t)
 	put(t, owner, "src/edit.txt", "a new edit")
 	ffmpegRender(t, filepath.Join(owner, cut), "color=c=blue:size=320x240")
 	save(t, owner, "-m", "new edit", "--prompt", "new edit", "--change", "edit")
@@ -119,6 +138,97 @@ func TestRerunKeepsTextWrittenOverABinary(t *testing.T) {
 	must(t, os.Remove(filepath.Join(dir, blob)))
 	mustRun(t, dir, gitIdentity, "restore", "v1")
 	mediaIs(t, dir, "v1")
+}
+
+const song = "assets/imported/song/take.mp3"
+
+func stuckRemoving(t *testing.T, dir string, env []string, p, again string, args ...string) {
+	t.Helper()
+	defer makeUndeletable(t, filepath.Join(dir, p))()
+	out, code := v2(t, dir, env, args...)
+	if code != 1 || !strings.Contains(out, "stopped halfway at "+p) || !strings.Contains(out, again) {
+		t.Fatalf("%v with %s stuck: exit %d: %s", args, p, code, out)
+	}
+}
+
+func TestRestoreRerunRemovesTheSongThatWasStuck(t *testing.T) {
+	dir := twoCuts(t)
+	put(t, dir, song, "\x00song")
+	save(t, dir, "-m", "three", "--change", "three")
+	stuckRemoving(t, dir, gitIdentity, song, "run the same command again", "restore", "v2")
+	mustRun(t, dir, gitIdentity, "restore", "v2")
+	mediaIs(t, dir, "v4")
+	clean(t, dir)
+}
+
+func ownerAndLaptop(t *testing.T) (string, string, []string) {
+	t.Helper()
+	_, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	laptop := filepath.Join(t.TempDir(), "laptop")
+	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	return owner, laptop, alice
+}
+
+func saveText(t *testing.T, dir, name string) {
+	t.Helper()
+	put(t, dir, "src/"+name+".txt", name)
+	save(t, dir, "-m", name, "--prompt", name, "--change", name)
+}
+
+func TestCombiningSyncRerunRemovesTheSongThatWasStuck(t *testing.T) {
+	owner, laptop, env := ownerAndLaptop(t)
+	put(t, owner, song, "\x00song")
+	saveText(t, owner, "with-song")
+	mustRun(t, owner, env, "push")
+	mustRun(t, laptop, env, "sync")
+	saveText(t, laptop, "mine")
+	must(t, os.Remove(filepath.Join(owner, song)))
+	saveText(t, owner, "without-song")
+	mustRun(t, owner, env, "push")
+
+	stuckRemoving(t, laptop, env, song, "run `v2 sync` again", "sync")
+	mustRun(t, laptop, env, "sync")
+	if exists(filepath.Join(laptop, song)) {
+		t.Fatal("the finished sync left the song they removed")
+	}
+}
+
+func TestSyncUndoRerunRemovesTheSongThatWasStuck(t *testing.T) {
+	owner, laptop, env := ownerAndLaptop(t)
+	put(t, owner, song, "\x00song")
+	saveText(t, owner, "with-song")
+	mustRun(t, owner, env, "push")
+	saveText(t, laptop, "mine")
+	before := snapshot(t, laptop)
+	mustRun(t, laptop, env, "sync")
+
+	stuckRemoving(t, laptop, env, song, "run `v2 sync --undo` again", "sync", "--undo")
+	mustRun(t, laptop, env, "sync", "--undo")
+	sameFiles(t, "the folder after the undo", snapshot(t, laptop), before)
+	clean(t, laptop)
+}
+
+func TestCombiningSyncRerunKeepsTextWrittenOverABinary(t *testing.T) {
+	owner, laptop, env := ownerAndLaptop(t)
+	const blob = "assets/blob.dat"
+	put(t, owner, blob, "\x00theirs")
+	put(t, owner, cut, "\x00their render")
+	saveText(t, owner, "theirs")
+	mustRun(t, owner, env, "push")
+	saveText(t, laptop, "mine")
+
+	stuck(t, laptop, env, cut, "sync")
+	put(t, laptop, blob, "a note")
+	refusedAs(t, laptop, env, []string{"sync"}, "1 change(s) made since it stopped would be lost:\n  M "+blob)
+	if read(t, filepath.Join(laptop, blob)) != "a note" {
+		t.Fatal("the refused rerun replaced the note")
+	}
+	must(t, os.Remove(filepath.Join(laptop, blob)))
+	mustRun(t, laptop, env, "sync")
+	if read(t, filepath.Join(laptop, blob)) != "\x00theirs" {
+		t.Fatal("the finished sync doesn't have their blob")
+	}
 }
 
 func TestStoppedSyncOfNewerVersionsKeepsRenders(t *testing.T) {
@@ -163,10 +273,7 @@ const music = "assets/generated/music.mp3"
 
 func bothMusics(t *testing.T) (string, []string, string, string) {
 	t.Helper()
-	_, alice := cloneSite(t)
-	owner, _, _ := pushedProject(t, alice)
-	laptop := filepath.Join(t.TempDir(), "laptop")
-	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	owner, laptop, alice := ownerAndLaptop(t)
 	edit := func(dir, text string) string {
 		b := writeRandom(t, filepath.Join(dir, music), 1<<16)
 		put(t, dir, "src/"+text+".txt", text)

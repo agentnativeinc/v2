@@ -238,6 +238,14 @@ func TestWindowsUpdateReplacesRunningExeFromZip(t *testing.T) {
 	must(t, os.WriteFile(installedBin, older, 0o755))
 
 	env := setupEnv(home, "V2_SERVER="+site.url)
+	must(t, os.WriteFile(installedBin+".old", older, 0o755))
+	stillRunning, err := os.Open(installedBin + ".old")
+	must(t, err)
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 1 || !strings.Contains(out, "is still running; close it") {
+		t.Fatalf("update over a running older v2: exit %d:\n%s", code, out)
+	}
+	assertBytesEqual(t, installedBin, older)
+	must(t, stillRunning.Close())
 	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "v0.9.0 -> v0.9.1") {
 		t.Fatalf("update: exit %d:\n%s", code, out)
 	}

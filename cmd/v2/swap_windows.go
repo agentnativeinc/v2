@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -13,7 +14,9 @@ const oldSuffix = ".old"
 // until removeOldExecutable finds it.
 func swapExecutable(next, exe string) error {
 	old := exe + oldSuffix
-	_ = os.Remove(old)
+	if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("the v2 from before the last update is still running; close it (often a `v2 diff`) and run `v2 update` again: %w", err)
+	}
 	if err := os.Rename(exe, old); err != nil {
 		return err
 	}
