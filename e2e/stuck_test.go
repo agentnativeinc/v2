@@ -50,7 +50,6 @@ func TestRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 			if c.before != nil {
 				mustRun(t, dir, gitIdentity, c.before...)
 			}
-			old := read(t, filepath.Join(dir, cut))
 			stuck(t, dir, gitIdentity, cut, c.move...)
 			stuck(t, dir, gitIdentity, cut, c.move...)
 			if tags := git(t, dir, "tag", "--list"); tags != "v1\nv2\n" {
@@ -62,7 +61,7 @@ func TestRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 			if read(t, filepath.Join(dir, cut)) != "\x00a render made since" {
 				t.Fatal("the refused rerun replaced the render made since")
 			}
-			put(t, dir, cut, old)
+			must(t, os.Remove(filepath.Join(dir, cut)))
 
 			mustRun(t, dir, gitIdentity, c.move...)
 			mediaIs(t, dir, c.to)
@@ -101,6 +100,45 @@ func TestSyncRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	mustRun(t, laptop, alice, "push")
 	mustRun(t, owner, alice, "sync")
 	mediaIs(t, owner, "v4")
+}
+
+// A sync stopped at the video is finished or undone even with a render made before or after the stop.
+func TestStoppedSyncOfNewerVersionsKeepsRenders(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		unsaved, since bool
+	}{
+		{"saved render", false, false},
+		{"unsaved render", true, false},
+		{"render made since", false, true},
+		{"unsaved render, another since", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, env, dir, added, _, _ := mergedVideo(t)
+			if c.unsaved {
+				put(t, dir, cut, "\x00an unsaved render")
+			}
+			before := folderState(t, dir)
+			for _, end := range [][]string{{"sync", "--undo"}, {"sync"}} {
+				stuck(t, dir, env, cut, "sync")
+				stuck(t, dir, env, cut, "sync")
+				if c.since {
+					put(t, dir, cut, "\x00a render made since")
+					refusedAs(t, dir, env, end, "1 change(s) made since it stopped would be lost:\n  M "+cut, "run `v2 "+strings.Join(end, " ")+"` again")
+					if read(t, filepath.Join(dir, cut)) != "\x00a render made since" {
+						t.Fatal("the refusal replaced the render made since")
+					}
+					must(t, os.Remove(filepath.Join(dir, cut)))
+				}
+				mustRun(t, dir, env, end...)
+				if len(end) == 2 && folderState(t, dir) != before {
+					t.Fatalf("the undo left the folder as\n%s\nwant\n%s", folderState(t, dir), before)
+				}
+			}
+			sameFiles(t, "the folder after the sync", snapshot(t, dir), snapshot(t, added))
+			clean(t, dir)
+		})
+	}
 }
 
 const music = "assets/generated/music.mp3"
@@ -244,7 +282,10 @@ func TestSyncUndoKeepsARenderItCantRead(t *testing.T) {
 	render := filepath.Join(dir, cut)
 	put(t, dir, cut, "\x00a new render")
 	must(t, os.Chmod(render, 0))
-	refusedAs(t, dir, env, []string{"sync", "--undo"}, "final.mp4")
+	if _, err := os.ReadFile(render); err == nil {
+		t.Skip("this user can read every file")
+	}
+	refusedAs(t, dir, env, []string{"sync", "--undo"}, "nothing undone: open ")
 	must(t, os.Chmod(render, 0o644))
 	if read(t, render) != "\x00a new render" {
 		t.Fatal("the undo replaced a render it couldn't read")
