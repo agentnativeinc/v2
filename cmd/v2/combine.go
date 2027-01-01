@@ -316,10 +316,10 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if err != nil {
 		return err
 	}
-	current := sides[1]
+	onDisk := sides[1]
 	if fetched == nil {
 		dropTemps(dir, sides[0], sides[1], sides[2], settled)
-		current, fetched, err = fetchRest(dir, sides, settled)
+		onDisk, fetched, err = fetchRest(dir, sides, settled)
 		defer removeTemps(fetched)
 		if err != nil {
 			return err
@@ -348,7 +348,7 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if _, err := gitx.Run(dir, "add", "--", commitFile, assetsFile); err != nil {
 		return err
 	}
-	if err := removeMedia(dir, current, settled); err != nil {
+	if err := removeMedia(dir, onDisk, settled); err != nil {
 		return err
 	}
 	placed := map[string]string{}
@@ -408,22 +408,24 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	return nil
 }
 
-// fetchRest fetches the media a stopped sync has yet to place, and returns it with the media in the
-// folder now. It refuses over a file that neither side has as it is now: it was made since.
+func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset) error {
+	var dirty []string
+	for _, p := range slices.Sorted(maps.Keys(onDisk)) {
+		dirty = appendUnmoved(dirty, p, onDisk[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
+	}
+	return refuseLosing(dirty, "finish the sync", "sync")
+}
+
 func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) (map[string]asset, map[string]string, error) {
-	current, err := diskMedia(dir)
+	onDisk, err := diskMedia(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	var dirty []string
-	for _, p := range slices.Sorted(maps.Keys(current)) {
-		dirty = appendUnmoved(dirty, p, current[p].Sha256, sides[1:], func(m map[string]asset) string { return m[p].Sha256 })
-	}
-	if err := refuseLosing(dirty, "finish the sync", "sync"); err != nil {
+	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2]); err != nil {
 		return nil, nil, err
 	}
-	fetched, err := fetchMedia(dir, "finish the sync", current, settled)
-	return current, fetched, err
+	fetched, err := fetchMedia(dir, "finish the sync", onDisk, settled)
+	return onDisk, fetched, err
 }
 
 // settleMedia combines two sides' media with the version they both came from, path by path: what one
@@ -628,7 +630,6 @@ func undoSync(dir string) error {
 	if err != nil {
 		return err
 	}
-	// Media goes back before git stops merging, so an undo stopped at a file is still there to run again.
 	if err := removeMedia(dir, current, ours); err != nil {
 		return err
 	}

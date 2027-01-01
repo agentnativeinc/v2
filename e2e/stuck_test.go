@@ -12,7 +12,7 @@ import (
 const cut = "out/final.mp4"
 
 // held is env with a git first on PATH that removes the copy v2 is about to put at path, so v2 fails
-// there the way it does over a locked file, which no ordinary user can set up alike on every system.
+// there as it does over a locked file: no one way to lock a file works on both macOS and Linux without root.
 func held(t *testing.T, env []string, path string) []string {
 	t.Helper()
 	gitBin, err := exec.LookPath("git")
@@ -23,7 +23,6 @@ func held(t *testing.T, env []string, path string) []string {
 	return append(slices.Clone(env), "PATH="+shim+":"+os.Getenv("PATH"))
 }
 
-// stuck runs v2 while the media file p can't be replaced, and checks that it stops there.
 func stuck(t *testing.T, dir string, env []string, p string, args ...string) {
 	t.Helper()
 	if out, code := v2(t, dir, held(t, env, filepath.Join(dir, p)), args...); code != 1 || !strings.Contains(out, "stopped halfway at "+p) {
@@ -31,7 +30,6 @@ func stuck(t *testing.T, dir string, env []string, p string, args ...string) {
 	}
 }
 
-// twoCuts is a project on main's v2, whose v1 has other text and another render.
 func twoCuts(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -44,9 +42,6 @@ func twoCuts(t *testing.T) string {
 	return dir
 }
 
-// A video that can't be replaced, like one locked in the Finder, stops a move after git changed
-// the text and the list of media. However often the command runs again, it fails until the video is the
-// version's, and it never replaces a video made since.
 func TestRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	for _, c := range []struct {
 		name, to     string
@@ -88,8 +83,6 @@ func TestRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	}
 }
 
-// The same for a sync: the folder ends on the newest version's own video, so the next version and its
-// push don't send the old one back.
 func TestSyncRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	_, alice := cloneSite(t)
 	owner, _, _ := pushedProject(t, alice)
@@ -118,8 +111,6 @@ func TestSyncRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 
 const music = "assets/generated/music.mp3"
 
-// bothMusics is a folder whose sync stopped over the music, which both sides changed along with text
-// of their own. It returns the folder, its env, and its own and their music.
 func bothMusics(t *testing.T) (string, []string, string, string) {
 	t.Helper()
 	_, alice := cloneSite(t)
@@ -138,8 +129,6 @@ func bothMusics(t *testing.T) (string, []string, string, string) {
 	return laptop, alice, mine, theirs
 }
 
-// A sync told to keep their music, stopped because this folder's couldn't be replaced, still takes
-// theirs when it runs again, with the choice repeated or not.
 func TestSyncRerunKeepsTheSideThatWasPicked(t *testing.T) {
 	keepTheirs := []string{"sync", "--keep", "theirs", music}
 	for name, again := range map[string][]string{"sync": {"sync"}, "the same command": keepTheirs} {
@@ -169,7 +158,6 @@ func TestSyncRerunKeepsTheSideThatWasPicked(t *testing.T) {
 	}
 }
 
-// The other answer given before the rerun wins, even over their music already in the folder.
 func TestSyncRerunTakesTheOtherSideWhenAsked(t *testing.T) {
 	dir, env, mine, theirs := bothMusics(t)
 	stuck(t, dir, env, music, "sync", "--keep", "theirs", music)
@@ -180,18 +168,11 @@ func TestSyncRerunTakesTheOtherSideWhenAsked(t *testing.T) {
 	}
 }
 
-// Undoing that sync puts this folder's music back, however many runs it takes.
-func TestSyncUndoPutsBackTheMusicThatWasStuck(t *testing.T) {
+func TestSyncUndoPutsMediaBackBeforeGitStopsMerging(t *testing.T) {
 	dir, env, _, _ := bothMusics(t)
 	before := snapshot(t, dir)
 	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
-	out, code := v2(t, dir, held(t, env, filepath.Join(dir, music)), "sync", "--undo")
-	if code != 0 {
-		out = mustRun(t, dir, env, "sync", "--undo")
-	}
-	if !strings.Contains(out, "undid the sync") {
-		t.Fatalf("undo: %s", out)
-	}
+	mustRun(t, dir, held(t, env, filepath.Join(dir, music)), "sync", "--undo")
 	sameFiles(t, "the folder after the undo", snapshot(t, dir), before)
 	clean(t, dir)
 }

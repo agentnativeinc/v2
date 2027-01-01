@@ -143,7 +143,6 @@ func refuseUnmoved(dir, what, again string) error {
 	return refuseLosing(dirty, what, again)
 }
 
-// refuseLosing is refuseUnmoved's refusal for the changes dirty, if there are any.
 func refuseLosing(dirty []string, what, again string) error {
 	if len(dirty) == 0 {
 		return nil
@@ -310,8 +309,7 @@ func moveTo(dir, rev, what, again string) error {
 	if why != "" {
 		return fmt.Errorf("can't %s: %s", what, why)
 	}
-	// Not assets.json: a move stopped after git changed it lists media that isn't in the folder yet.
-	current, err := diskMedia(dir)
+	onDisk, err := diskMedia(dir)
 	if err != nil {
 		return err
 	}
@@ -333,7 +331,7 @@ func moveTo(dir, rev, what, again string) error {
 		delete(target, info.Render)
 	}
 	// Media is fetched first, so nothing in the folder changes if an object is missing or corrupt.
-	fetched, err := fetchMedia(dir, what, current, target)
+	fetched, err := fetchMedia(dir, what, onDisk, target)
 	defer removeTemps(fetched)
 	if err != nil {
 		return err
@@ -356,7 +354,7 @@ func moveTo(dir, rev, what, again string) error {
 	if err := startMove(dir, again, rev); err != nil {
 		return err
 	}
-	if err := removeMedia(dir, current, target); err != nil {
+	if err := removeMedia(dir, onDisk, target); err != nil {
 		return err
 	}
 	// --no-overlay is restore's default: text files that rev doesn't have are removed too. The Mac's ._
