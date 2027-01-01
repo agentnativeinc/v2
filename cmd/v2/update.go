@@ -38,7 +38,8 @@ func latestRelease(ctx context.Context) (release, error) {
 	return r, l.callCtx(ctx, "query", "cli:latest", map[string]any{}, &r)
 }
 
-// semver turns "v1.2.3", or a beta of it like "v1.2.3-beta.1", into numbers; ok is false for anything else, like a "dev" build.
+// semver turns "v1.2.3" into numbers, and "v1.2.3-beta.1", a beta made after v1.2.3, into the same ones, so that only the next
+// release replaces it. ok is false for anything else, like a "dev" build.
 func semver(v string) ([3]int, bool) {
 	var n [3]int
 	v, _, _ = strings.Cut(v, "-")
