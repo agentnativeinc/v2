@@ -1,0 +1,88 @@
+name: win-install-line
+on:
+  push:
+    branches: [tmp/win-media-retry]
+permissions:
+  contents: read
+jobs:
+  line:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Serve this build as v2.video on this machine
+        shell: pwsh
+        run: |
+          Push-Location web; npm ci; npm run build; Pop-Location
+          $site = Join-Path $env:RUNNER_TEMP site; $latest = Join-Path $site releases/latest
+          New-Item -ItemType Directory -Force $latest | Out-Null
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags="-s -w -X main.version=v0.0.1-line" -o v2.exe ./cmd/v2
+          Compress-Archive v2.exe "$latest/v2-windows-amd64.zip"
+          $hash = (Get-FileHash "$latest/v2-windows-amd64.zip").Hash.ToLower()
+          [IO.File]::WriteAllText("$latest/checksums.txt", "$hash  v2-windows-amd64.zip`n")
+          Copy-Item line/install.ps1, line/install.sh $site
+          $cert = New-SelfSignedCertificate -DnsName v2.video -CertStoreLocation Cert:\LocalMachine\My
+          $pass = [guid]::NewGuid().ToString()
+          $pfx = Join-Path $env:RUNNER_TEMP site.pfx
+          Export-PfxCertificate $cert -FilePath $pfx -Password (ConvertTo-SecureString $pass -AsPlainText -Force) | Out-Null
+          $crt = Join-Path $env:RUNNER_TEMP site.crt
+          Export-Certificate $cert -FilePath $crt | Out-Null
+          Import-Certificate $crt -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP site.pem), $cert.ExportCertificatePem())
+          Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 v2.video"
+          Start-Process node "line/serve.cjs", $site, $pfx, $pass -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP requests.txt) -WindowStyle Hidden
+          Start-Sleep 3
+          $check = @'
+          $exe = "$HOME\.local\bin\v2.exe"
+          $got = & $exe --version
+          if ($got -ne "v2 version v0.0.1-line") { throw "got '$got'" }
+          "INSTALLED: $got; on the saved PATH: $([Environment]::GetEnvironmentVariable('Path', 'User') -like '*\.local\bin*')"
+          Remove-Item "$exe*"
+          '@
+          Set-Content (Join-Path $env:RUNNER_TEMP check.ps1) $check
+      - name: Windows PowerShell 5.1
+        shell: powershell -NoProfile -Command ". '{0}'"
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion)"; Get-Alias irm, iex | Format-Table Name, Definition -HideTableHeaders
+          irm https://v2.video/install.ps1 | iex
+          & "$env:RUNNER_TEMP\check.ps1"
+      - name: PowerShell 7
+        shell: pwsh -NoProfile -Command ". '{0}'"
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion)"; Get-Alias irm, iex | Format-Table Name, Definition -HideTableHeaders
+          irm https://v2.video/install.ps1 | iex
+          & "$env:RUNNER_TEMP\check.ps1"
+      - name: cmd.exe
+        shell: cmd
+        run: |
+          powershell -NoProfile -Command "irm https://v2.video/install.ps1 | iex"
+          if errorlevel 1 exit /b 1
+          powershell -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\check.ps1"
+      - name: cmd.exe, typing powershell first as the README says
+        shell: cmd
+        run: |
+          echo irm https://v2.video/install.ps1 ^| iex| powershell -NoProfile
+          powershell -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\check.ps1"
+      - name: Git Bash
+        shell: bash
+        run: |
+          export CURL_CA_BUNDLE="$(cygpath -u "$RUNNER_TEMP")/site.pem"
+          curl -fsSL https://v2.video/install.sh | sh
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP/check.ps1"
+      - name: A full stop after the command breaks it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & powershell -NoProfile -Command "irm https://v2.video/install.ps1 | iex." 2>&1 | Select-Object -First 1 | Out-String
+          "installed: $(Test-Path "$HOME\.local\bin\v2.exe")"
+          exit 0
+      - if: always()
+        shell: pwsh
+        run: Get-Content (Join-Path $env:RUNNER_TEMP requests.txt)
