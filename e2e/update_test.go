@@ -233,7 +233,7 @@ func TestUpdateInstallsAndRefreshesSkills(t *testing.T) {
 	if got := read(t, filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
 		t.Fatalf("Cursor skill not refreshed to embedded SKILL.md")
 	}
-	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
+	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
 		t.Fatalf("Codex skill not installed by update")
 	}
 	if got := read(t, filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")); got != "MY OWN SKILL\n" {
@@ -435,12 +435,15 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 	}
 	out, code := runBin(t, link, t.TempDir(), runEnv("install", "install"), "update")
 	if code != 0 ||
-		!strings.Contains(out, "Codex: installed plugin (v2@agentnativeinc), removed old skill") ||
+		!strings.Contains(out, "Codex: installed plugin (v2@agentnativeinc)\nCodex: updated") ||
 		!strings.Contains(out, "Antigravity: installed plugin (v2), removed old skill") {
 		t.Fatalf("update install plugins: exit %d:\n%s", code, out)
 	}
-	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
-		t.Fatalf("expected stale standalone skills to be removed")
+	if read(t, filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) != wantCodexSkill(t) {
+		t.Fatalf("expected the listed Codex skill next to the plugin")
+	}
+	if exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected the stale Antigravity skill to be removed")
 	}
 
 	// 2. Subsequent v2 update (already on latest) updates plugins when changed.
@@ -499,7 +502,7 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 		t.Fatalf("offline fallback during update failed: exit %d:\n%s", codeOff, outOff)
 	}
 	want := wantSetupSkill(t)
-	if read(t, filepath.Join(homeOff, ".codex", "skills", "v2", "SKILL.md")) != want ||
+	if read(t, filepath.Join(homeOff, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) ||
 		read(t, filepath.Join(homeOff, ".gemini", "config", "skills", "v2", "SKILL.md")) != want {
 		t.Fatalf("offline fallback SKILL.md mismatch")
 	}
