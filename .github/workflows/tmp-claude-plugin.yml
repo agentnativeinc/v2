@@ -1,0 +1,46 @@
+name: tmp-claude-plugin
+on:
+  push:
+    branches: [tmp/win-plugin-005]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+      - name: Build the beta and the fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd web && npm ci --silent && npm run build --silent)
+          mkdir -p "$RUNNER_TEMP/b"
+          go build -o "$RUNNER_TEMP/b/v2-new.exe" ./cmd/v2
+          git worktree add -q "$RUNNER_TEMP/old" c0c52e24ef03843b492c98c899865d052c37410b
+          cp -r cmd/v2/dist "$RUNNER_TEMP/old/cmd/v2/"
+          (cd "$RUNNER_TEMP/old" && go build -o "$RUNNER_TEMP/b/v2-old.exe" ./cmd/v2)
+      - name: The claude.exe Claude Desktop 20.10192.1 downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/b"
+          curl -fsSLO https://downloads.claude.ai/claude-code-releases/2.1.358/win32-x64/claude.exe.zst
+          echo "30b9c0b19dc4a4854024b87e50fe206ac40378034c7a3ad314ca9ecabd76183b *claude.exe.zst" | sha256sum -c
+          zstd -q -d claude.exe.zst
+      - name: Real Claude Code, claude off PATH
+        shell: bash
+        run: node verify-claude.mjs "$(cygpath -w "$RUNNER_TEMP/b/claude.exe")" "$(cygpath -w "$RUNNER_TEMP/b/v2-old.exe")" "$(cygpath -w "$RUNNER_TEMP/b/v2-new.exe")" "$(cygpath -w "$PWD")" ae64113 bb1170956bc29691fb9b16bcc47024c231972849
+      - name: Windows setup and hook e2e
+        if: always()
+        shell: bash
+        run: go test -count=1 -v -run '^TestWindowsSetup|^TestWindowsSessionStart' ./e2e/
