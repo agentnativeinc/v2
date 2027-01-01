@@ -38,7 +38,7 @@ jobs:
           "exe $((Get-FileHash (Get-Command v2).Source).Hash.ToLower())"
           $pl = & claude plugin list 2>&1 | Out-String; $pl; if (-not $pl.Contains("0.0.5")) { throw "no plugin 0.0.5" }
           git config --global user.name t; git config --global user.email t@example.com
-          $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "my first video"); Set-Location $p
+          $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "my video $env:GITHUB_RUN_ID"); Set-Location $p
           & v2 init; New-Item -ItemType Directory -Force out | Out-Null
           & v2 login *> ../login.txt; if ($LASTEXITCODE) { throw "login exit $LASTEXITCODE" }; "logged in"
           function Save($n, $rate) { ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc=s=128x72:d=1:r=$rate" out/final.mp4; & v2 save -m $n --prompt $n --change $n; if ($LASTEXITCODE) { throw "save $n" }; (Get-FileHash out/final.mp4).Hash }
