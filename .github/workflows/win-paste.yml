@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sh: [powershell, pwsh, bash, cmd]
+        sh: [powershell, pwsh, bash, cmd, cmd-by-hand]
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -49,6 +49,7 @@ jobs:
           function Pick($text, $re) { $m = [regex]::Match($text, $re); if (-not $m.Success) { throw "no $re" }; $m.Groups[1].Value }
           $install = switch ($env:SH) {
             "bash" { Pick $prompt 'run (curl .*? \| sh) \(' }
+            "cmd-by-hand" { "" }
             "cmd" { Pick $llms 'In cmd\.exe: `(.*?)`' }
             default { Pick $prompt 'PowerShell: (Invoke-RestMethod .*? \| Invoke-Expression)\.' } }
           $winget = Pick $prompt 'Windows: (winget install [^)]+)\)'
@@ -58,16 +59,22 @@ jobs:
               "powershell" { & powershell.exe -NoProfile -Command $line 2>&1 }
               "pwsh" { & "$PSHOME\pwsh.exe" -NoProfile -Command $line 2>&1 }
               "bash" { & "C:\Program Files\Git\bin\bash.exe" -c $line 2>&1 }
-              "cmd" { Set-Content "$t\line.cmd" "@$line"; & cmd.exe /d /c "$t\line.cmd" 2>&1 } }
+              { $_ -in "cmd", "cmd-by-hand" } { Set-Content "$t\line.cmd" "@$line"; & cmd.exe /d /c "$t\line.cmd" 2>&1 } }
           }
           function Say($o) { ($o | Out-String) -replace "[A-Z]{4}-[0-9]{4}", "XXXX-0000" | Write-Host }
           function Ok($what) { if ($LASTEXITCODE) { throw "$what exit $LASTEXITCODE" } }
 
-          Write-Host "=== install"; Say (Sh $install); Ok install
+          Write-Host "=== git and ffmpeg first"; Say (Sh $winget); Write-Host "winget exit $LASTEXITCODE"
+          Write-Host "=== install, in a shell with the PATH from before winget"
+          if ($env:SH -eq "cmd-by-hand") {
+            $readme = Invoke-RestMethod "https://raw.githubusercontent.com/agentnativeinc/v2/bb11709/README.md"
+            Pick $readme '(?s)```bat\r?\n(.*?)```' | Set-Content "$t\typed.txt"
+            Write-Host "[typed into cmd.exe] the README's three lines"
+            Say (Get-Content "$t\typed.txt" | & cmd.exe /d 2>&1); Ok install
+          } else { Say (Sh $install); Ok install }
           Write-Host "=== before a new terminal"
-          $call = if ($env:SH -eq "cmd") { '"%USERPROFILE%\.local\bin\v2.exe"' } else { "~/.local/bin/v2" }
+          $call = if ($env:SH -like "cmd*") { '"%USERPROFILE%\.local\bin\v2.exe"' } else { "~/.local/bin/v2" }
           $o = Sh "$call --version"; Say $o; Ok "call it by its path"
-          Write-Host "=== git and ffmpeg"; $null | Say (Sh "$winget --disable-interactivity"); Write-Host "winget exit $LASTEXITCODE"
 
           Write-Host "=== a new terminal"
           $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
