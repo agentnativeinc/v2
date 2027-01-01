@@ -628,7 +628,7 @@ func undoMerge(dir, theirs string) error {
 	ours := sides[1]
 	// What is on disk may be either side's, or a render made since: hash it, rather than trust a record.
 	current := map[string]asset{}
-	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours))) {
+	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours)), slices.Collect(maps.Keys(sides[2]))) {
 		if sum, err := store.Hash(filepath.Join(dir, p)); err == nil {
 			current[p] = asset{Sha256: sum}
 		}

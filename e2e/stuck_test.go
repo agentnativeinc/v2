@@ -207,3 +207,25 @@ func TestSyncUndoForgetsTheSideThatWasPicked(t *testing.T) {
 		t.Fatal("the sync after the undo replaced this folder's music")
 	}
 }
+
+func TestSyncUndoRemovesTheirMusicWhereThisFolderHadNone(t *testing.T) {
+	_, alice := cloneSite(t)
+	owner, _, _ := pushedProject(t, alice)
+	writeRandom(t, filepath.Join(owner, music), 1<<16)
+	save(t, owner, "-m", "music", "--prompt", "music", "--change", "music")
+	mustRun(t, owner, alice, "push")
+	laptop := filepath.Join(t.TempDir(), "laptop")
+	mustRun(t, filepath.Dir(laptop), alice, "clone", "alice/demo", laptop)
+	writeRandom(t, filepath.Join(owner, music), 1<<16)
+	save(t, owner, "-m", "louder", "--prompt", "louder", "--change", "louder")
+	mustRun(t, owner, alice, "push")
+	must(t, os.Remove(filepath.Join(laptop, music)))
+	put(t, laptop, "src/mine.txt", "mine")
+	save(t, laptop, "-m", "no music", "--prompt", "no music", "--change", "no music")
+	before := snapshot(t, laptop)
+
+	refusedAs(t, laptop, alice, []string{"sync"}, music+" changed both")
+	mustRun(t, laptop, alice, "sync", "--keep", "theirs", music)
+	mustRun(t, laptop, alice, "sync", "--undo")
+	sameFiles(t, "the folder after the undo", snapshot(t, laptop), before)
+}
