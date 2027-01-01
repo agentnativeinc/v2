@@ -25,7 +25,7 @@ jobs:
         run: |
           "PowerShell $($PSVersionTable.PSVersion)"
           "" | cmd /c "winget install -s winget Git.Git Gyan.FFmpeg" 2>&1 | Select-String "Found|Successfully"
-          Invoke-RestMethod https://v2.video/install.ps1 | Invoke-Expression
+          irm https://v2.video/install.ps1 | iex
       - name: A new terminal
         env:
           V2_SERVER: https://rightful-mouse-283.convex.cloud # public-ok: an empty test server that deletes itself in a day
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [git-bash, cmd, beta]
+        how: [git-bash, cmd, cmd-line, powershell-7, beta]
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -62,6 +62,13 @@ jobs:
       - if: matrix.how == 'git-bash'
         shell: bash
         run: curl -fsSL https://v2.video/install.sh | sh
+      - if: matrix.how == 'cmd-line'
+        shell: cmd
+        run: powershell -NoProfile -Command "irm https://v2.video/install.ps1 | iex"
+      - if: matrix.how == 'powershell-7'
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion)"
+          irm https://v2.video/install.ps1 | iex
       - if: matrix.how == 'cmd'
         run: |
           $r = (Invoke-RestMethod https://raw.githubusercontent.com/agentnativeinc/v2/main/README.md) -replace "`r", ""
