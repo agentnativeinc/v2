@@ -13,8 +13,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: 56aa6cb509ec7c80491477db2a6131ddc1149c93
-      WANT: 0d523a2f5daa83f8dc6de9239b96b6d17e62699e0b6f75135fd6470602c75c40
+      SRC: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
+      WANT: ca4d6d217c92d7c9045f808e0019d29356e910c4be342546da030c6dd67e2f15
       CGO_ENABLED: "0"
       STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdateReplaces.*)$
       GOOS: windows
@@ -28,23 +28,47 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 56aa6cb509ec7c80491477db2a6131ddc1149c93
+          ref: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: false
-      - run: choco install ffmpeg -y --no-progress
       - name: Build the same exe
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.56aa6cb" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.63df5ac" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
           "exe $got want $env:WANT"
           if ($got -ne $env:WANT) { Write-Error "not the local beta"; exit 1 }
+      - name: Do what the exe says when git and ffmpeg are missing
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $v2 = (Resolve-Path v2.exe).Path; $fails = @()
+          function NewTerminal { $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") }
+          Start-Process "C:\Program Files\Git\unins000.exe" "/VERYSILENT /NORESTART" -Wait; Start-Sleep 5
+          $env:Path = ($env:Path -split ";" | Where-Object { $_ -and -not (Test-Path "$_\git.exe") -and -not (Test-Path "$_\ffmpeg.exe") }) -join ";"
+          "winget: $((Get-Command winget -ErrorAction SilentlyContinue).Source)"
+          Set-Location (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "a new folder"))
+          "--help: $(& $v2 --help | Select-String winget)"
+          foreach ($p in @("git", "Git.Git"), @("ffmpeg", "Gyan.FFmpeg")) {
+            $name, $id = $p
+            $out = & $v2 init 2>&1 | Out-String; "v2 init without $name -> exit $LASTEXITCODE | $out"
+            if ($LASTEXITCODE -ne 1 -or -not $out.Contains("Install $name with ``winget install -s winget $id``, then open a new terminal")) { throw "wrong words for $name" }
+            $line = [regex]::Match($out, "``(winget [^``]+)``").Groups[1].Value
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+              "> $line"; "" | cmd /c $line 2>&1 | Select-String "Found|Successfully|agree|error|fail"; "exit $LASTEXITCODE"
+            } else { "NO WINGET HERE, used choco"; choco install $name -y --no-progress | Select-Object -Last 2 }
+            & $v2 init 2>&1 | Out-String | ForEach-Object { "same terminal -> exit $LASTEXITCODE | $_" }
+            NewTerminal; "new terminal: $name is $((Get-Command $name -ErrorAction SilentlyContinue).Source)"
+            if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { throw "$name not found in a new terminal" }
+          }
+          & $v2 init; if ($LASTEXITCODE) { throw "init" }
+          Split-Path (Get-Command ffmpeg).Source >> $env:GITHUB_PATH; Split-Path (Get-Command git).Source >> $env:GITHUB_PATH
+          exit 0
       - name: Smoke the exe
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -141,7 +165,7 @@ jobs:
           & $v2 login; & $v2 update
           Stop-Process $site
           Get-Content calls.txt
-          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.56aa6cb"} v2/v0.12.9-windows-beta.56aa6cb (windows)' calls.txt)) { throw "the login didn't say windows" }
+          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.63df5ac"} v2/v0.12.9-windows-beta.63df5ac (windows)' calls.txt)) { throw "the login didn't say windows" }
           if (Select-String -Quiet -NotMatch '\(windows\)$' calls.txt) { throw "a call didn't say windows" }
           exit 0
       - name: The recovery tests
