@@ -728,6 +728,9 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 		return err
 	}
 	fail := func(err error) error {
+		if stoppedMove(dir) != "" {
+			return err // the files are partly moved, so settleOwn undoes the rest with them
+		}
 		if e := st.undo(dir); e != nil {
 			return e
 		}
@@ -965,8 +968,8 @@ func undoOwn(dir string) error {
 
 // settleOwn readies a folder whose sync over its own work was stopped: one git is merging gets the
 // site's versions, as the sync would have given them; one done is forgotten; and one
-// stopped before git began, with no note of its own, goes back to before it. A note of its own means
-// resume undoes it.
+// stopped before git began, with no note of its own, goes back to before it, files partly moved
+// included. A note of its own means resume undoes it.
 func settleOwn(dir string) error {
 	// Another command's move stopped halfway is finished by that command, not by a sync.
 	if again := stoppedMove(dir); again != "" && again != "sync" {
@@ -984,6 +987,11 @@ func settleOwn(dir string) error {
 		return nil
 	case holds(dir, "HEAD", st.Tip):
 		return st.done(dir)
+	case stoppedMove(dir) != "":
+		if err := refuseUnmoved(dir, "finish `v2 sync`", "sync"); err != nil {
+			return err
+		}
+		return moveBack(dir)
 	}
 	return st.undo(dir)
 }
