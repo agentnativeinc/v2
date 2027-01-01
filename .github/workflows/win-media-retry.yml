@@ -13,8 +13,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: 2d3aa9d10c0d63fdbf510be009a5a427c7486a72
-      WANT: 41ac6f503cbb5aa7ae8f92470852eb78b99364d4e7eb4f949ac540b33d432700
+      SRC: 875859a7bde9c99252d4390a4aed1d4e8f892eb5
+      WANT: 05bb8efbd917cc384231460cc5dd065227a842442f889a2319e2643aa184e44e
       CGO_ENABLED: "0"
       STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone)$
       GOOS: windows
@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 2d3aa9d10c0d63fdbf510be009a5a427c7486a72
+          ref: 875859a7bde9c99252d4390a4aed1d4e8f892eb5
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -39,7 +39,7 @@ jobs:
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.2d3aa9d" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.875859a" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
