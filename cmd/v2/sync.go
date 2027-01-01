@@ -107,8 +107,9 @@ func runSync(dir string) error {
 
 func runSyncLocked(dir string) error {
 	err := syncFolder(dir)
-	// The sides kept for media both sides changed hold until a sync has placed it.
-	if _, said := stopped(dir); err == nil || (merging(dir) && said == "") {
+	_, unfinished := stopped(dir)
+	mediaPlaced := merging(dir) && unfinished == ""
+	if err == nil || mediaPlaced {
 		dropKept(dir)
 	}
 	return err
