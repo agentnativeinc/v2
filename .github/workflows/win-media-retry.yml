@@ -81,7 +81,7 @@ jobs:
           $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "an undo"); Set-Location $p
           New-Item -ItemType Directory -Force src, out, assets | Out-Null
           $video = Join-Path $p "out\final.mp4"; $music = Join-Path $p "assets\music.mp3"
-          function Hash($f) { if (Test-Path $f) { (Get-FileHash $f).Hash.Substring(0, 12).ToLower() } else { "none" } }
+          function Hash($f) { if (-not (Test-Path $f)) { return "none" }; try { (Get-FileHash $f -ErrorAction Stop).Hash.Substring(0, 12).ToLower() } catch { "locked" } }
           function Media($f) { $b = [byte[]]::new(50000); [Random]::new().NextBytes($b); $b[0] = 0; [IO.File]::WriteAllBytes($f, $b) }
           function V2($code, $want) {
             $out = (& $v2 @args 2>&1 | Out-String) -replace "\s+", " "
