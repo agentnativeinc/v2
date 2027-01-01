@@ -13,10 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: b313ac17fe9b0794b05217ffbf84531d81d8c39e
-      WANT: ff17b297b4e699cb134a3dacf718e3d30b7a8104ffba15440c1b960a24229570
+      SRC: d3ec6a0d05d9aee36af75fff6e6bb04871b78312
+      WANT: 46624a491feb5500fa0b238b313e4767757f8590b080a58c01cd8d405cf8a9c6
       CGO_ENABLED: "0"
-      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdate.*|TestAgentInstalled.*|TestWindowsSetupPutsV2OnTheUserPath)$
+      STUCK_TESTS: ^(TestRerun.*|TestRestoreRerun.*|TestCombiningSync.*|TestWindowsUpdate.*|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdate.*|TestAgentInstalled.*|TestWindowsSetupPutsV2OnTheUserPath)$
       GOOS: windows
       GOARCH: amd64
     defaults:
@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: b313ac17fe9b0794b05217ffbf84531d81d8c39e
+          ref: d3ec6a0d05d9aee36af75fff6e6bb04871b78312
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -49,7 +49,7 @@ jobs:
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.b313ac1" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.d3ec6a0" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
@@ -176,7 +176,7 @@ jobs:
           & $v2 login; & $v2 update
           Stop-Process $site
           Get-Content calls.txt
-          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.b313ac1"} v2/v0.12.9-windows-beta.b313ac1 (windows)' calls.txt)) { throw "the login didn't say windows" }
+          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.d3ec6a0"} v2/v0.12.9-windows-beta.d3ec6a0 (windows)' calls.txt)) { throw "the login didn't say windows" }
           if (Select-String -Quiet -NotMatch '\(windows\)$' calls.txt) { throw "a call didn't say windows" }
           exit 0
       - name: The recovery tests
