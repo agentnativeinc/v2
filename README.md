@@ -29,6 +29,8 @@ v2 push                 # upload to v2.video and print a private link
 v2 push --org acme      # the same for a new video that belongs to your organization
 ```
 
+In `v2 diff`, press **J** to go back five seconds, **K** to play or pause, and **L** to go forward five seconds. **C** pauses and focuses a timed comment without sending it. When comparing, C opens the newer version at the same moment.
+
 Run `v2 --help` for every command.
 
 ## Build from source

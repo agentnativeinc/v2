@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { History, mmss, mmssd, secs, type Version } from "./lib";
-import { usePlayer } from "./hooks";
+import { usePlayer, type OpenComment } from "./hooks";
 import { PlayButton, Scrub, type Mark } from "./Player";
 import { Box, Top } from "./Chrome";
 
 // ver beside an earlier version, played in step: the earlier one follows across every cut in between.
-export function Compare({ project, h, A, B }: { project: string; h: History; A: Version; B: Version }) {
+export function Compare({
+  project,
+  h,
+  A,
+  B,
+  openComment,
+}: {
+  project: string;
+  h: History;
+  A: Version;
+  B: Version;
+  openComment: OpenComment;
+}) {
   const ver = A.id;
   const base = B.id;
   const a = useRef<HTMLVideoElement>(null);
   const b = useRef<HTMLVideoElement>(null);
   const [D, setD] = useState(A.dur);
-  const { t, paused, seek, toggle } = usePlayer(a, D);
+  const { t, paused, seek, toggle } = usePlayer(a, D, (v) => openComment(ver, v.currentTime));
   const items = useMemo(() => h.changesSince(ver, base), [h, ver, base]);
   const cuts = items.filter((x) => x.cut && !x.gone);
   const cutTotal = cuts.reduce((s, c) => s + (c.removed || 0), 0);

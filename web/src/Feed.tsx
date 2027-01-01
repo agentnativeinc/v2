@@ -1,10 +1,38 @@
 import { useRef } from "react";
 import { History, mmss, restoredFrom, type Comment, type Version } from "./lib";
+import { useKeys, type OpenComment } from "./hooks";
 import { Top } from "./Chrome";
 import { Timeline } from "./Timeline";
 
 // Every version, newest first, with what changed between each one and the one before it.
-export function Feed({ project, h, comments }: { project: string; h: History; comments: Comment[] }) {
+export function Feed({
+  project,
+  h,
+  comments,
+  openComment,
+}: {
+  project: string;
+  h: History;
+  comments: Comment[];
+  openComment: OpenComment;
+}) {
+  const feed = useRef<HTMLElement>(null);
+  const active = useRef<HTMLVideoElement>(null);
+  useKeys(
+    () => {
+      if (document.activeElement instanceof HTMLVideoElement) return document.activeElement;
+      const visible = (video: HTMLVideoElement) => {
+        const { top, bottom } = video.getBoundingClientRect();
+        return bottom > 0 && top < innerHeight;
+      };
+      const last = active.current;
+      if (last && (!last.paused || visible(last))) return last;
+      return Array.from(feed.current?.querySelectorAll("video") ?? []).find((video) => visible(video)) ?? null;
+    },
+    (video) => {
+      if (video.dataset.version) openComment(video.dataset.version, video.currentTime);
+    },
+  );
   const latest = h.versions.at(-1);
   if (!latest) return null;
   return (
@@ -15,7 +43,13 @@ export function Feed({ project, h, comments }: { project: string; h: History; co
           {latest.dur ? ` · ${mmss(latest.dur)}` : ""}
         </span>
       </Top>
-      <main className="wrap feed">
+      <main
+        className="wrap feed"
+        ref={feed}
+        onPlayCapture={(event) => {
+          if (event.target instanceof HTMLVideoElement) active.current = event.target;
+        }}
+      >
         {h.versions.toReversed().map((v) => (
           <Entry
             key={v.id}
@@ -49,7 +83,15 @@ function Entry({ v, h, latest, open }: { v: Version; h: History; latest: boolean
         <div className="vid" style={{ aspectRatio: v.ar, width: `min(100%, calc(52dvh * ${v.ar}))` }}>
           {v.video ? (
             // oxlint-disable-next-line jsx-a11y/media-has-caption -- user renders have no caption track
-            <video ref={video} src={`/video/${v.id}`} poster={`/poster/${v.id}`} controls playsInline preload="none" />
+            <video
+              data-version={v.id}
+              ref={video}
+              src={`/video/${v.id}`}
+              poster={`/poster/${v.id}`}
+              controls
+              playsInline
+              preload="none"
+            />
           ) : (
             <span className="novid">No render saved</span>
           )}
