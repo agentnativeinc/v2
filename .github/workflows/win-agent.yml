@@ -8,13 +8,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        git: [missing, installed]
-        model: [big-pickle, deepseek-v4.1-flash-free]
+        git: [missing]
+        try: [1, 2]
+        model: [deepseek-v4.1-flash-free]
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       GIT: ${{ matrix.git }}
-      RUN: ${{ github.run_number }}
+      RUN: ${{ github.run_number }}-${{ matrix.try }}
       MODEL: opencode/${{ matrix.model }}
       AT: https://rightful-mouse-283.convex.site/t # public-ok: an empty test server that deletes itself in a day
       V2_SERVER: https://rightful-mouse-283.convex.cloud # public-ok: the same test server
@@ -41,6 +42,7 @@ jobs:
           if ($env:GIT -eq "missing") { Start-Process "C:\Program Files\Git\unins000.exe" "/VERYSILENT /NORESTART" -Wait; Start-Sleep 5 }
           foreach ($c in "git", "ffmpeg", "v2") { "$c -> $((Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1).Source)" }
       - name: Paste the copied prompt into the agent
+        timeout-minutes: 9
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $t = $env:RUNNER_TEMP; $w = New-Item -ItemType Directory "$t\work"; Set-Location $w
@@ -49,12 +51,15 @@ jobs:
             $text | & opencode run --auto -m $env:MODEL @more 2>&1 | ForEach-Object { "$(Get-Date -Format HH:mm:ss) " + ("$_" -replace "[A-Z]{4}-[0-9]{4}", "XXXX-0000") -replace "`e\[[0-9;]*m", "" } | Tee-Object -Append "$t\talk.txt" | Out-Host
             Write-Host "##### agent exit $LASTEXITCODE`n"
           }
+          Start-Process pwsh '-NoProfile -Command "1..40 | % { Start-Sleep 20; Get-Date -Format HH:mm:ss; Get-CimInstance Win32_Process | ? { $_.Name -match ''winget|opencode|git|v2.exe|powershell|pwsh|cmd.exe|AppInstaller|explorer|msedge'' } | % { ''  {0} {1} {2}'' -f $_.ProcessId, $_.ParentProcessId, ($_.CommandLine + ).Substring(0, [Math]::Min(260, ($_.CommandLine + ).Length)) } } | Set-Content C:\procs.txt"' -WindowStyle Hidden
           Turn "the copied prompt" (Get-Content "$t\prompt.txt" -Raw) @()
           Turn "answering it" "A 2 second color test pattern, nothing else. Call the video: Agent test $env:GIT $($env:MODEL.Substring(9,4)) $env:RUN" @("--continue")
           if (-not (Select-String -Quiet "pushed v1" "$t\talk.txt")) { Turn "after approving" "I approved the sign-in. Go on." @("--continue") }
       - name: What it left behind, seen from a new terminal
         if: always()
         run: |
+          Get-Content C:\procs.txt -Tail 14
+          Get-ChildItem "$HOME\.local\share\opencode\log" -ErrorAction SilentlyContinue | Select-Object -Last 1 | Get-Content -Tail 25 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) }
           $PSNativeCommandUseErrorActionPreference = $false
           $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
           foreach ($c in "v2", "git", "ffmpeg") { "$c -> $((Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1).Source)" }
