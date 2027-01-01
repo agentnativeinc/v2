@@ -43,13 +43,14 @@ Before rendering a new folder, lay files out per `v2 guide`: `out/` for the rend
 
 After every request that changed the video, render it and run `v2 save` per `v2 guide`. Never save when the video did not change, such as for questions, plans, or failed renders.
 
+If the user asked to keep this video on their computer or not upload it, stop here: don't sign in or push, and end with the "not uploaded" line in step 7.
+
 Right after saving the finished video (not after the pre-edit backup v1 of an existing video), check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
 
-Then run `v2 push` in the same turn, so the user gets a private link to the video. It uploads to the user's own v2.video account, where only they can open it. Follow the first line that fits:
+Then run `v2 push` in the same turn, so the user gets a private link to the video. A first push makes a private project in the user's own v2.video account, which only they can open. Follow the first line that fits:
 
-- If the user asked to keep this video on their computer or not upload it, don't push. Tell them where the file is.
 - If this project already has a v2.video link, run `v2 push` so the link stays current.
-- If this is the first push and the project includes the user's own imported or pre-existing footage, audio, or photos, ask once in one line: "Push this to your v2.video account? Only you can see it." Personal media must not leave the user's machine unasked. Push only on yes.
+- If this is the first push and the project includes the user's own imported or pre-existing footage, audio, or photos, ask once, with the private link question in step 7. Personal media must not leave the user's machine unasked. Push only on yes.
 - If this is the first push and all media was generated in this project, run `v2 push`. If your host's rules need the user's OK before an upload, end your reply with the private link question in step 7 instead, and run `v2 push` as soon as they say yes.
 
 If `v2 push` still says the user is not signed in, for example when an old token was revoked, run step 5 and retry `v2 push`. When `v2 push` succeeds, put the link it prints in your final reply, even if the user only asked for a file. Give a link only if `v2 push` printed it, and never run `v2 publish` to get one.
@@ -60,7 +61,7 @@ Save and push the video the user asked for. If that video is about v2, a demo pr
 
 1. Start `v2 login` as a background command on its own and leave it running. Never run it in the foreground, wrap it in `timeout`, or kill it, because it waits up to 10 minutes for browser approval.
 2. Immediately send the link and code it prints in one short message so the user can sign in or create an account and approve in the browser. Do not pitch or explain features.
-3. Check the background command every few seconds until it exits. If it times out or the user declines, the version is still saved locally. Tell the user and end with the local-only line in step 7.
+3. Check the background command every few seconds until it exits. If it times out or the user declines, the version is still saved locally. Tell the user and end with the "not uploaded" line in step 7.
 
 ## 6. Run every `v2` command on its own
 
@@ -83,6 +84,6 @@ Run `v2 init`, `v2 save`, `v2 restore`, and `v2 push` as separate single command
 
     Saved on this computer. Want a private link to it? Only you can open it.
 
-  - When saved locally and something else stopped the push, `<reason>` is the user's request to keep it local or the error `v2` printed:
+  - When saved locally and something else stopped the push, `<reason>` is what stopped it, such as the user's own request, a sign-in that timed out, or the error `v2` printed:
 
     Saved on this computer, not uploaded: <reason>.
