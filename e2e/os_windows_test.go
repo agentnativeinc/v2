@@ -45,3 +45,10 @@ func makeUnreadable(t *testing.T, path string) func() {
 	must(t, err)
 	return func() { must(t, windows.CloseHandle(h)) }
 }
+
+func makeUndeletable(t *testing.T, path string) func() {
+	t.Helper()
+	f, err := os.Open(path)
+	must(t, err)
+	return func() { must(t, f.Close()) }
+}

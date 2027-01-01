@@ -351,13 +351,16 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if _, err := gitx.Run(dir, "add", "--", commitFile, assetsFile); err != nil {
 		return err
 	}
-	if err := removeMedia(dir, current, settled); err != nil {
-		return err
+	stoppedAt := func(path string, err error) error {
+		return fmt.Errorf("sync stopped halfway at %s: %w; run `v2 sync` again to finish it", path, err)
+	}
+	if path, err := removeMedia(dir, current, settled); err != nil {
+		return stoppedAt(path, err)
 	}
 	placed := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("sync stopped halfway at %s: %w; run `v2 sync` again to finish it", path, err)
+			return stoppedAt(path, err)
 		}
 		placed[path] = settled[path].Sha256
 	}
@@ -411,27 +414,49 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	return nil
 }
 
-func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset) error {
+func refuseMediaMadeSince(media, ours, theirs map[string]asset) error {
 	var dirty []string
-	for _, p := range slices.Sorted(maps.Keys(onDisk)) {
-		dirty = appendUnmoved(dirty, p, onDisk[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
+	for _, p := range slices.Sorted(maps.Keys(media)) {
+		dirty = appendUnmoved(dirty, p, media[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
 	}
 	return refuseLosing(dirty, "finish the sync", "sync")
 }
 
+// addOnDisk adds to media what the folder has now, media or text, at each path of named that media lacks.
+func addOnDisk(dir string, media, named map[string]asset) error {
+	for p := range named {
+		if _, ok := media[p]; ok {
+			continue
+		}
+		sum, err := store.Hash(filepath.Join(dir, p))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		media[p] = asset{Sha256: sum}
+	}
+	return nil
+}
+
 func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) (map[string]asset, map[string]string, error) {
-	onDisk, err := diskMedia(dir)
+	media, err := diskMedia(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2]); err != nil {
+	// Text written over a video since isn't media on disk, and would be replaced all the same.
+	if err := addOnDisk(dir, media, settled); err != nil {
 		return nil, nil, err
 	}
-	if err := roomToMove(dir, "finish the sync", onDisk, settled); err != nil {
+	if err := refuseMediaMadeSince(media, sides[1], sides[2]); err != nil {
 		return nil, nil, err
 	}
-	fetched, err := fetchMedia(dir, "finish the sync", onDisk, settled)
-	return onDisk, fetched, err
+	if err := roomToMove(dir, "finish the sync", media, settled); err != nil {
+		return nil, nil, err
+	}
+	fetched, err := fetchMedia(dir, "finish the sync", media, settled)
+	return media, fetched, err
 }
 
 // settleMedia combines two sides' media with the version they both came from, path by path: what one
@@ -636,15 +661,8 @@ func undoMerge(dir, theirs string) error {
 	current := map[string]asset{}
 	either := maps.Clone(ours)
 	maps.Copy(either, sides[2])
-	for p := range either {
-		sum, err := store.Hash(filepath.Join(dir, p))
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("nothing undone: %w", err)
-		}
-		current[p] = asset{Sha256: sum}
+	if err := addOnDisk(dir, current, either); err != nil {
+		return fmt.Errorf("nothing undone: %w", err)
 	}
 	if err := refuseUndoOver(current, ours, sides[2]); err != nil {
 		return err
@@ -666,13 +684,16 @@ func undoMerge(dir, theirs string) error {
 			return errors.Join(err, endMove(dir))
 		}
 	}
-	if err := removeMedia(dir, current, ours); err != nil {
-		return err
+	stoppedAt := func(path string, err error) error {
+		return fmt.Errorf("undoing the sync stopped halfway at %s; run `v2 %s` again to finish it: %w", path, undoAgain, err)
+	}
+	if path, err := removeMedia(dir, current, ours); err != nil {
+		return stoppedAt(path, err)
 	}
 	placed := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("undoing the sync stopped halfway at %s; run `v2 %s` again to finish it: %w", path, undoAgain, err)
+			return stoppedAt(path, err)
 		}
 		placed[path] = ours[path].Sha256
 	}
