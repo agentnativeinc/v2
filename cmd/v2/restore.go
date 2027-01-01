@@ -137,8 +137,16 @@ func moveTargets(dir string) []string {
 // were changed since in a way the move didn't change them. again is the command to run afterwards.
 func refuseUnmoved(dir, what, again string) error {
 	dirty, err := unmoved(dir, moveTargets(dir))
-	if err != nil || len(dirty) == 0 {
+	if err != nil {
 		return err
+	}
+	return refuseLosing(dirty, what, again)
+}
+
+// refuseLosing is refuseUnmoved's refusal for the changes dirty, if there are any.
+func refuseLosing(dirty []string, what, again string) error {
+	if len(dirty) == 0 {
+		return nil
 	}
 	return fmt.Errorf("can't %s: %d change(s) made since it stopped would be lost:\n  %s\nCopy them out of the folder and undo them here, then run `v2 %s` again", what, len(dirty), strings.Join(firstTen(dirty), "\n  "), again)
 }
@@ -302,7 +310,8 @@ func moveTo(dir, rev, what, again string) error {
 	if why != "" {
 		return fmt.Errorf("can't %s: %s", what, why)
 	}
-	current, err := readAssets(dir)
+	// Not assets.json: a move stopped after git changed it lists media that isn't in the folder yet.
+	current, err := diskMedia(dir)
 	if err != nil {
 		return err
 	}
