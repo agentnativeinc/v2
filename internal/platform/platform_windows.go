@@ -12,7 +12,7 @@ const (
 	Opener = "explorer"
 )
 
-var installs = map[string]string{"git": "winget install Git.Git", "ffmpeg": "winget install Gyan.FFmpeg"}
+var installs = map[string]string{"git": "winget install -s winget Git.Git", "ffmpeg": "winget install -s winget Gyan.FFmpeg"}
 
 // InstallHint tells the user how to install pkg, as a sentence.
 func InstallHint(pkg string) string {

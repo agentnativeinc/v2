@@ -163,7 +163,7 @@ func installHint(pkg string) string {
 		return map[string]string{"git": "`xcode-select --install`", "ffmpeg": "`brew install ffmpeg`"}[pkg]
 	}
 	if runtime.GOOS == "windows" {
-		return map[string]string{"git": "`winget install Git.Git`", "ffmpeg": "`winget install Gyan.FFmpeg`"}[pkg]
+		return map[string]string{"git": "`winget install -s winget Git.Git`", "ffmpeg": "`winget install -s winget Gyan.FFmpeg`"}[pkg]
 	}
 	if os.Geteuid() == 0 {
 		return "`apt install " + pkg + "`"
