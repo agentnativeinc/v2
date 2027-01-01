@@ -55,21 +55,21 @@ jobs:
           & $v2 init | Out-Null
           New-Item -ItemType Directory -Force src, out | Out-Null
           $f = Join-Path $p "out\final.mp4"
-          function H { (Get-FileHash $f).Hash.ToLower() }
+          function DiskHash { (Get-FileHash $f).Hash.ToLower() }
           function Save($n) {
             $b = [byte[]]::new(50000); [Random]::new().NextBytes($b); $b[0] = 0; [IO.File]::WriteAllBytes($f, $b)
             Set-Content src/edit.txt $n
             & $v2 save -m $n --prompt $n --change $n; if ($LASTEXITCODE) { throw "save $n" }
-            H
+            DiskHash
           }
           $a = (Save one)[-1]; $b = (Save two)[-1]; "v1 $a`nv2 $b"
-          function Try($to, $code, $want) {
+          function Restore-To($to, $code, $want) {
             $out = & $v2 restore $to 2>&1 | Select-Object -Last 1
-            "restore $to -> exit $LASTEXITCODE, disk $(H) | $out"
-            if ($LASTEXITCODE -ne $code -or (H) -ne $want) { throw "restore ${to}: want exit $code and $want" }
+            "restore $to -> exit $LASTEXITCODE, disk $(DiskHash) | $out"
+            if ($LASTEXITCODE -ne $code -or (DiskHash) -ne $want) { throw "restore ${to}: want exit $code and $want" }
           }
-          $h = [IO.File]::Open($f, "Open", "Read", "Read")
-          Try v1 1 $b; Try v1 1 $b; $h.Close(); Try v1 0 $a
+          $lock = [IO.File]::Open($f, "Open", "Read", "Read")
+          Restore-To v1 1 $b; Restore-To v1 1 $b; $lock.Close(); Restore-To v1 0 $a
           Set-ItemProperty $f IsReadOnly $true
-          Try v2 1 $a; Try v2 1 $a; Set-ItemProperty $f IsReadOnly $false; Try v2 0 $b
+          Restore-To v2 1 $a; Restore-To v2 1 $a; Set-ItemProperty $f IsReadOnly $false; Restore-To v2 0 $b
           exit 0
