@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, mmssd, type Comment, type Version } from "./lib";
 import { usePlayer } from "./hooks";
 import { PlayButton, Scrub, type Mark } from "./Player";
@@ -12,16 +12,25 @@ export function CommentMode({
   V,
   comments,
   refresh,
+  commentAt,
 }: {
   project: string;
   V: Version;
   comments: Comment[];
   refresh: () => Promise<void>;
+  commentAt: number | undefined;
 }) {
   const ver = V.id;
   const video = useRef<HTMLVideoElement>(null);
   const [dur, setDur] = useState(V.dur);
-  const { t, paused, seek, toggle } = usePlayer(video, dur);
+  const input = useRef<HTMLInputElement>(null);
+  const { t, paused, seek, toggle } = usePlayer(video, dur, () => input.current?.focus());
+
+  useEffect(() => {
+    if (commentAt === undefined || !video.current) return;
+    video.current.currentTime = commentAt;
+    input.current?.focus();
+  }, [commentAt]);
 
   const [text, setText] = useState("");
   const [drawing, setDrawing] = useState(false);
@@ -123,6 +132,8 @@ export function CommentMode({
               </svg>
             </button>
             <input
+              ref={input}
+              aria-keyshortcuts="C"
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={`Comment at ${mmssd(t)}`}
