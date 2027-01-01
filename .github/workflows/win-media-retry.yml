@@ -5,16 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  beta:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm]
-        sha: [c0c52e24ef03843b492c98c899865d052c37410b, 6a3b5d4b8b482a1b331f89b8510387bcabe206e9, 78b68b9bce151451cca15d1eea44b3a4ee5667d2]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
-      GOFLAGS: -buildvcs=false
+      SRC: 78b68b9bce151451cca15d1eea44b3a4ee5667d2
+      WANT: f87723d3a88021f36000f8612e1765e0477f5cdcaee3f705a42762a11bd64723
+      GOTOOLCHAIN: go1.27.5
+      CGO_ENABLED: "0"
+      GOOS: windows
       GOARCH: amd64
     defaults:
       run:
@@ -24,46 +27,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          path: tests
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          ref: 78b68b9bce151451cca15d1eea44b3a4ee5667d2
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go.mod
           cache: false
       - run: choco install ffmpeg -y --no-progress
-      - name: Put this branch's tests on the commit under test
-        run: |
-          Remove-Item -Recurse -Force src/e2e
-          Copy-Item -Recurse tests/e2e src/e2e
-          New-Item -ItemType Directory -Force src/cmd/v2/dist | Out-Null
-          Set-Content src/cmd/v2/dist/index.html ""
-      - name: Versions
+      - name: Build the same exe
         working-directory: src
         run: |
-          Get-ComputerInfo -Property OsName, OsVersion, OsBuildNumber, OsArchitecture, WindowsProductName | Format-List
-          git log -1 --format="commit under test %H"
-          git diff --stat HEAD -- cmd internal
-          go version
-          go env GOARCH
-          go build -trimpath -o ../v2.exe ./cmd/v2
-          Get-FileHash ../v2.exe -Algorithm SHA256 | Format-List
-      - name: Probe
-        working-directory: src
+          Push-Location web; npm ci; npm run build; Pop-Location
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.78b68b9" -o ../v2.exe ./cmd/v2
+          go version -m ../v2.exe | Select-String -NotMatch "dep"
+          (Get-FileHash cmd/v2/dist/index.html).Hash
+          $got = (Get-FileHash ../v2.exe).Hash.ToLower()
+          "exe $got want $env:WANT"
+          if ($got -ne $env:WANT) { Write-Error "not the local beta"; exit 1 }
+      - name: Smoke the exe
         run: |
-          go test -count=1 -timeout 30m -v -run '^TestProbe$' ./e2e/ | Tee-Object -FilePath ../probe.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $fixed = "${{ matrix.sha }}" -eq "78b68b9bce151451cca15d1eea44b3a4ee5667d2"
-          $none = (Get-Content -Raw ../probe.log) -match "PROBE wrong results: 0\b"
-          if ($fixed -ne $none) { Write-Error "unexpected probe result"; exit 1 }
-      - name: The fix's tests, which must fail before it
-        working-directory: src
-        run: |
-          go test -count=1 -timeout 30m -v -run '^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndoPutsBack.*)$' ./e2e/
-          $passed = $LASTEXITCODE -eq 0
-          $fixed = "${{ matrix.sha }}" -eq "78b68b9bce151451cca15d1eea44b3a4ee5667d2"
-          if ($fixed -ne $passed) { Write-Error "unexpected test result"; exit 1 }
+          $PSNativeCommandUseErrorActionPreference = $false
+          Get-ComputerInfo -Property OsName, OsVersion, OsArchitecture | Format-List
+          git config --global user.name t; git config --global user.email t@example.com
+          $v2 = (Resolve-Path v2.exe).Path
+          & $v2 --version
+          $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "a project"); Set-Location $p
+          & $v2 init | Out-Null
+          New-Item -ItemType Directory -Force src, out | Out-Null
+          $f = Join-Path $p "out\final.mp4"
+          function H { (Get-FileHash $f).Hash.ToLower() }
+          function Save($n) {
+            $b = [byte[]]::new(50000); [Random]::new().NextBytes($b); $b[0] = 0; [IO.File]::WriteAllBytes($f, $b)
+            Set-Content src/edit.txt $n
+            & $v2 save -m $n --prompt $n --change $n; if ($LASTEXITCODE) { throw "save $n" }
+            H
+          }
+          $a = (Save one)[-1]; $b = (Save two)[-1]; "v1 $a`nv2 $b"
+          function Try($to, $code, $want) {
+            $out = & $v2 restore $to 2>&1 | Select-Object -Last 1
+            "restore $to -> exit $LASTEXITCODE, disk $(H) | $out"
+            if ($LASTEXITCODE -ne $code -or (H) -ne $want) { throw "restore ${to}: want exit $code and $want" }
+          }
+          $h = [IO.File]::Open($f, "Open", "Read", "Read")
+          Try v1 1 $b; Try v1 1 $b; $h.Close(); Try v1 0 $a
+          Set-ItemProperty $f IsReadOnly $true
+          Try v2 1 $a; Try v2 1 $a; Set-ItemProperty $f IsReadOnly $false; Try v2 0 $b
           exit 0
