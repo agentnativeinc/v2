@@ -37,8 +37,8 @@ func VolumeOf(path string) (Volume, bool) {
 		return Volume{}, false
 	}
 	name := strings.Replace(windows.UTF16ToString(root), `\\?\UNC\`, `\\`, 1)
-	v := Volume{Name: strings.TrimPrefix(name, `\\?\`), Free: int64(free), Cluster: clusterSize(&root[0]), clones: flags&fileSupportsBlockRefcounting != 0}
-	v.ID = v.Name
+	v := Volume{MountedAt: strings.TrimPrefix(name, `\\?\`), FreeBytes: int64(free), ClusterBytes: clusterSize(&root[0]), clones: flags&fileSupportsBlockRefcounting != 0}
+	v.ID = v.MountedAt
 	guid := make([]uint16, windows.MAX_PATH)
 	if windows.GetVolumeNameForVolumeMountPoint(&root[0], &guid[0], windows.MAX_PATH) == nil {
 		v.ID = windows.UTF16ToString(guid)

@@ -38,9 +38,7 @@ func latestRelease(ctx context.Context) (release, error) {
 	return r, l.callCtx(ctx, "query", "cli:latest", map[string]any{}, &r)
 }
 
-// semver turns "v1.2.3" into numbers, and "v1.2.3-beta.1", a beta made after v1.2.3, into the same ones, so that only the next
-// release replaces it. ok is false for anything else, like a "dev" build.
-func semver(v string) ([3]int, bool) {
+func baseRelease(v string) ([3]int, bool) {
 	var n [3]int
 	v, _, _ = strings.Cut(v, "-")
 	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
@@ -58,8 +56,8 @@ func semver(v string) ([3]int, bool) {
 }
 
 func newer(latest, current string) bool {
-	a, okA := semver(latest)
-	b, okB := semver(current)
+	a, okA := baseRelease(latest)
+	b, okB := baseRelease(current)
 	return okA && okB && slices.Compare(a[:], b[:]) > 0
 }
 
@@ -144,9 +142,8 @@ func markSetUp(v string, agents []string) error {
 	return os.WriteFile(path, []byte(strings.Join(append([]string{v}, agents...), "\n")), 0o644)
 }
 
-// setUpNewVersion runs setup once for each version, since v2 update in v0.12.1 and older puts the new
-// binary in place without running its setup, and again once an agent installed later shows up. A build
-// from source does the second only after a setup of its own.
+// setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without
+// running its setup.
 func setUpNewVersion() {
 	path, err := setupVersionFile()
 	if err != nil {
@@ -154,7 +151,8 @@ func setUpNewVersion() {
 	}
 	last, _ := os.ReadFile(path)
 	lastVersion, known, _ := strings.Cut(string(last), "\n")
-	if version == "dev" && lastVersion != "dev" || lastVersion == version && !newAgent(strings.Split(known, "\n")) {
+	devNeverSetUp := version == "dev" && lastVersion != "dev"
+	if devNeverSetUp || lastVersion == version && !newAgent(strings.Split(known, "\n")) {
 		return
 	}
 	exe, err := os.Executable()

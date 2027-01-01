@@ -441,8 +441,7 @@ func findAgentCLI(name, home, extraPath string) string {
 		extraPath,
 	}
 	for _, candidate := range candidates {
-		// LookPath on a full path checks it runs: the execute bit, or on Windows an extension in PATHEXT.
-		if path, err := exec.LookPath(candidate); err == nil {
+		if path, runnable := exec.LookPath(candidate); runnable == nil {
 			return path
 		}
 	}

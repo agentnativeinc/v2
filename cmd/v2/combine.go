@@ -691,7 +691,6 @@ func undoMerge(dir, theirs string) error {
 	return undone(dir)
 }
 
-// refuseUndoOver refuses an undo that would replace media neither side has: the only copy may be in the folder.
 func refuseUndoOver(current, ours, theirs map[string]asset) error {
 	var made []string
 	for _, p := range slices.Sorted(maps.Keys(current)) {
@@ -705,7 +704,6 @@ func refuseUndoOver(current, ours, theirs map[string]asset) error {
 	return fmt.Errorf("nothing undone: undoing the sync would replace media made since that isn't saved:\n  %s\nTo keep a file, move it out of the folder; to drop it, delete it. Then run `v2 %s` again", strings.Join(firstTen(made), "\n  "), undoAgain)
 }
 
-// undoMove undoes a sync that was stopped while it moved the files.
 func undoMove(dir string) error {
 	if err := refuseUnmoved(dir, "undo the sync", undoAgain); err != nil {
 		return err
@@ -714,16 +712,14 @@ func undoMove(dir string) error {
 		return err
 	}
 	if stoppedMove(dir) != "" {
-		if err := moveBack(dir, "undo the sync"); err != nil {
+		if err := moveBackToUnsaved(dir, "undo the sync"); err != nil {
 			return err
 		}
 	}
 	return undone(dir)
 }
 
-// moveBack puts the files a stopped sync was moving back to HEAD's, and the folder's own unsaved work,
-// which the sync had committed there, back as unsaved. what names the command in its errors.
-func moveBack(dir, what string) error {
+func moveBackToUnsaved(dir, what string) error {
 	if err := moveTo(dir, "HEAD", what, "sync"); err != nil {
 		return err
 	}

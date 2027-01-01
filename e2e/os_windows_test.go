@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // Windows has no POSIX FIFO; a directory exercises the same non-regular-file refusal.
@@ -32,4 +34,14 @@ var holds = map[string]hold{
 		must(t, os.Chmod(path, 0o444))
 		return env, func() { must(t, os.Chmod(path, 0o644)) }
 	},
+}
+
+// makeUnreadable opens path without sharing it: Windows' chmod can't take reading away.
+func makeUnreadable(t *testing.T, path string) func() {
+	t.Helper()
+	p, err := windows.UTF16PtrFromString(path)
+	must(t, err)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	must(t, err)
+	return func() { must(t, windows.CloseHandle(h)) }
 }

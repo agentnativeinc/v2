@@ -134,18 +134,17 @@ func moveTargets(dir string) []string {
 }
 
 // refuseUnmoved refuses to do what, like "finish `v2 switch main`", over a stopped move whose files
-// were changed since in a way the move didn't change them. again is the command to run afterwards. A
-// file gone since ("- p") loses nothing: the move puts a saved one back.
+// were changed since in a way the move didn't change them. again is the command to run afterwards.
 func refuseUnmoved(dir, what, again string) error {
 	dirty, err := unmoved(dir, moveTargets(dir))
 	if err != nil {
 		return err
 	}
-	dirty = slices.DeleteFunc(dirty, func(line string) bool {
+	goneSince := func(line string) bool {
 		p, missing := strings.CutPrefix(line, "- ")
 		return missing && !onDisk(filepath.Join(dir, p))
-	})
-	return refuseLosing(dirty, what, again)
+	}
+	return refuseLosing(slices.DeleteFunc(dirty, goneSince), what, again)
 }
 
 func refuseLosing(dirty []string, what, again string) error {

@@ -1,6 +1,4 @@
 #!/bin/sh
-# Says whether release vX can go live: v2.video serves the installers that know Linux and Windows, and every
-# file of vX downloads through v2.video and matches its checksums.txt.
 set -eu
 V=${1:?usage: scripts/check-live.sh vX.Y.Z}
 SITE=${V2_SITE:-https://v2.video}
@@ -9,12 +7,10 @@ T=$(mktemp -d)
 FILES="v2-macos.zip v2-linux-amd64 v2-linux-arm64 v2-windows-amd64.zip"
 trap 'rm -rf "$T"' EXIT
 
-# The install.sh from before Linux runs shasum -c on all of checksums.txt, so the Linux lines fail every Mac
-# install. The one from before Windows doesn't hand Git Bash to install.ps1. A missing page can come back as
-# the site's HTML, so each installer is checked for what it says, not only that it downloads.
-installer() { # page, a text it holds, what it is without it
-  if ! curl -fsSL -o "$T/$1" "$SITE/$1" || ! grep -qF "$2" "$T/$1"; then
-    echo "$SITE/$1 $3: deploy the site first" >&2
+installer() {
+  page=$1 holds=$2 otherwise=$3
+  if ! curl -fsSL -o "$T/$page" "$SITE/$page" || ! grep -qF "$holds" "$T/$page"; then
+    echo "$SITE/$page $otherwise: deploy the site first" >&2
     exit 1
   fi
 }

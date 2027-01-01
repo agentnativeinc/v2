@@ -25,13 +25,21 @@ func TestWindowsSetupPutsV2OnTheUserPath(t *testing.T) {
 	must(t, err)
 	must(t, os.WriteFile(exe, b, 0o755))
 	env := setupEnv(home)
+	refresh := func(binary string) string {
+		t.Helper()
+		out, code := runBin(t, binary, t.TempDir(), env, "setup", "--refresh")
+		if code != 0 {
+			t.Fatalf("setup --refresh: exit %d:\n%s", code, out)
+		}
+		return out
+	}
 
-	_, _ = v2(t, t.TempDir(), env, "setup", "--refresh")
+	refresh(bin)
 	if got, _ := userPath(t); got != before {
 		t.Fatalf("a v2.exe outside ~/.local/bin changed PATH to %q", got)
 	}
 
-	out, _ := runBin(t, exe, t.TempDir(), env, "setup", "--refresh")
+	out := refresh(exe)
 	if !strings.Contains(out, "Added "+localBin+" to your PATH") {
 		t.Fatalf("setup didn't say it added %s to PATH:\n%s", localBin, out)
 	}
@@ -41,13 +49,13 @@ func TestWindowsSetupPutsV2OnTheUserPath(t *testing.T) {
 		t.Fatalf("PATH is %q, want %q then %s", added, before, localBin)
 	}
 
-	out, _ = runBin(t, exe, t.TempDir(), env, "setup", "--refresh")
+	out = refresh(exe)
 	if got, _ := userPath(t); got != added || strings.Contains(out, "to your PATH") {
 		t.Fatalf("a second setup changed PATH to %q:\n%s", got, out)
 	}
 
 	restoreUserPath(t, before, kind)
-	_, _ = runBin(t, exe, t.TempDir(), env, "setup", "--refresh")
+	refresh(exe)
 	if got, _ := userPath(t); got != before {
 		t.Fatalf("setup put v2 back on PATH after the user took it off: %q", got)
 	}

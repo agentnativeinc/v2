@@ -23,7 +23,7 @@ var (
 	releaseKey ed25519.PrivateKey
 	oldBin     string // v0.9.0, trusting releaseKey instead of v2.video's key
 	newBin     string // v0.9.1
-	oldFlags   string // what oldBin is built with
+	oldFlags   string
 	otherBin   string // what the other platforms' files hold, so fetching the wrong one fails
 )
 
@@ -706,8 +706,8 @@ func TestAgentInstalledAfterV2IsSetUpOnTheNextCommand(t *testing.T) {
 	}
 
 	home = t.TempDir()
-	if out := guide(bin, home, claudeBin); strings.Contains(out, "Claude Code") || exists(codexLog) {
-		t.Fatalf("a build from source never set up ran setup:\n%s", out)
+	if out := guide(bin, home, claudeBin); strings.Contains(out, "Claude Code") || read(t, claudeLog) != installCall {
+		t.Fatalf("a build from source never set up ran setup: calls %q:\n%s", read(t, claudeLog), out)
 	}
 	mustRun(t, home, setupEnv(home, "PATH="+claudeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+claudeLog), "setup", "--refresh")
 	if out := guide(bin, home, claudeBin, codexBin); !strings.Contains(out, "Codex: installed plugin") || !exists(codexLog) {

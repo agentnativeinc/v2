@@ -29,7 +29,6 @@ func openLock(lockPath string) (*os.File, error) {
 	return os.NewFile(uintptr(h), lockPath), nil
 }
 
-// lockRange locks f's first byte, which stands for the whole file. Windows drops it when the process exits.
 func lockRange(f *os.File, flags uint32) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|flags, 0, 1, 0, new(windows.Overlapped))
 }
