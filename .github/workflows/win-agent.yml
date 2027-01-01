@@ -29,7 +29,8 @@ jobs:
           & "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 2 -subj "/CN=v2.video" -addext "subjectAltName=DNS:v2.video" 2>$null
           Import-Certificate -FilePath c.pem -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           Add-Content C:\Windows\System32\drivers\etc\hosts "`n127.0.0.1 v2.video"
-          Get-Content "C:\Program Files\Git\mingw64\etc\ssl\certs\ca-bundle.crt", c.pem | Set-Content all.pem
+          $ca = Get-ChildItem "C:\Program Files\Git" -Recurse -Filter ca-bundle.crt | Select-Object -First 1
+          Get-Content $ca.FullName, c.pem | Set-Content all.pem
           "cacert=$($t -replace '\\','/')/all.pem`nssl-no-revoke" | Set-Content "$HOME\.curlrc"
           Start-Process node "front.cjs k.pem c.pem 443" -WindowStyle Hidden; Start-Sleep 2
           (Invoke-WebRequest https://v2.video/install.ps1).StatusCode
