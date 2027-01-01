@@ -31,9 +31,9 @@ jobs:
           $cert = New-SelfSignedCertificate -DnsName v2.video -CertStoreLocation Cert:\LocalMachine\My
           $pass = [guid]::NewGuid().ToString()
           $pfx = Join-Path $env:RUNNER_TEMP site.pfx
-          Export-PfxCertificate $cert -FilePath $pfx -Password (ConvertTo-SecureString $pass -AsPlainText -Force) | Out-Null
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pass -AsPlainText -Force) | Out-Null
           $crt = Join-Path $env:RUNNER_TEMP site.crt
-          Export-Certificate $cert -FilePath $crt | Out-Null
+          Export-Certificate -Cert $cert -FilePath $crt | Out-Null
           Import-Certificate $crt -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP site.pem), $cert.ExportCertificatePem())
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 v2.video"
