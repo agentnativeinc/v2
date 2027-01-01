@@ -15,7 +15,6 @@ jobs:
     env:
       SRC: 78b68b9bce151451cca15d1eea44b3a4ee5667d2
       WANT: f87723d3a88021f36000f8612e1765e0477f5cdcaee3f705a42762a11bd64723
-      GOTOOLCHAIN: go1.27.5
       CGO_ENABLED: "0"
       GOOS: windows
       GOARCH: amd64
@@ -32,7 +31,7 @@ jobs:
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: src/go.mod
+          go-version: "1.27.5"
           cache: false
       - run: choco install ffmpeg -y --no-progress
       - name: Build the same exe
