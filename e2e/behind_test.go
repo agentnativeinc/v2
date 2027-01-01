@@ -384,7 +384,7 @@ func TestOwnerSyncStoppedIsUndone(t *testing.T) {
 	if out, code := v2(t, owner, env, "restore", "v1"); code != 1 || !strings.Contains(out, "nothing restored: a sync is under way") {
 		t.Fatalf("restore during the sync: exit %d: %s", code, out)
 	}
-	undoKeeps(t, owner, env)
+	undoRefusedThenSetAside(t, owner, env)
 	undoes("after sync")
 
 	// Stopped after git began merging, before the tags were the site's: the merge is there, the note

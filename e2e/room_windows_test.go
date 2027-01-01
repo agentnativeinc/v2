@@ -224,7 +224,10 @@ func (d testDisk) fill(t *testing.T, leave int64) string {
 }
 
 func (d testDisk) takeRoomOnceWriting(dir, taker string) error {
-	for deadline := time.Now().Add(time.Minute); len(entries(dir)) == 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if written, err := os.ReadDir(dir); err == nil && len(written) > 0 {
+			break
+		}
 		if time.Now().After(deadline) {
 			return errors.New("nothing was written under " + dir)
 		}
@@ -240,11 +243,6 @@ func (d testDisk) takeRoomOnceWriting(dir, taker string) error {
 		}
 	}
 	return f.Close()
-}
-
-func entries(dir string) []os.DirEntry {
-	list, _ := os.ReadDir(dir)
-	return list
 }
 
 func isSparse(t *testing.T, path string) bool {

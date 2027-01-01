@@ -117,7 +117,7 @@ func writeJSON(path string, v any) error {
 var validSum = regexp.MustCompile(`^([0-9a-f]{64}|unhashed:[A-Za-z0-9_-]+)$`)
 
 // insideProject refuses paths that aren't inside the project: older uploads recorded absolute ones, and a
-// stranger's project could name .git/hooks, or .v2, under any name Windows reads as either.
+// stranger's project could name .git/hooks.
 func insideProject(p string) bool {
 	return filepath.IsLocal(p) && !strings.Contains(p, `\`) && !gitWontCheckOut(p, false) && !dotV2(p) && !refusedHere(p)
 }

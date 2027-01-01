@@ -9,7 +9,6 @@ import (
 
 const cut = "out/final.mp4"
 
-// hold keeps v2 from replacing the file at path until release, when v2 runs with env held.
 type hold func(t *testing.T, env []string, path string) (held []string, release func())
 
 func stuck(t *testing.T, dir string, env []string, p string, args ...string) {
@@ -122,7 +121,6 @@ func TestRerunKeepsTextWrittenOverABinary(t *testing.T) {
 	mediaIs(t, dir, "v1")
 }
 
-// A sync stopped at the video is finished or undone even with a render made before or after the stop.
 func TestStoppedSyncOfNewerVersionsKeepsRenders(t *testing.T) {
 	for _, c := range []struct {
 		name           string
@@ -250,8 +248,7 @@ func TestSyncUndoThatGitRefusesChangesNoMedia(t *testing.T) {
 	mediaIs(t, dir, "v4")
 }
 
-// undoKeeps is refused to undo a sync over the unsaved render at cut, and moves the render out of the folder.
-func undoKeeps(t *testing.T, dir string, env []string) {
+func undoRefusedThenSetAside(t *testing.T, dir string, env []string) {
 	t.Helper()
 	files, render := snapshot(t, dir), read(t, filepath.Join(dir, cut))
 	refusedAs(t, dir, env, []string{"sync", "--undo"}, "nothing undone: undoing the sync would replace media made since that isn't saved:\n  "+cut+"\n", "move it out of the folder", "run `v2 sync --undo` again")
@@ -278,12 +275,12 @@ func TestSyncUndoKeepsTheNewRender(t *testing.T) {
 				mustRun(t, dir, env, keepTheirs...)
 			}
 			put(t, dir, cut, "\x00a new render")
-			undoKeeps(t, dir, env)
+			undoRefusedThenSetAside(t, dir, env)
 
 			put(t, dir, "assets/generated/new.mp3", "\x00new")
 			stuck(t, dir, env, music, "sync", "--undo")
 			put(t, dir, cut, "\x00another render")
-			undoKeeps(t, dir, env)
+			undoRefusedThenSetAside(t, dir, env)
 
 			mustRun(t, dir, env, "sync", "--undo")
 			if read(t, filepath.Join(dir, "assets/generated/new.mp3")) != "\x00new" {
@@ -301,23 +298,20 @@ func TestSyncUndoKeepsARenderItCantRead(t *testing.T) {
 	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
 	render := filepath.Join(dir, cut)
 	put(t, dir, cut, "\x00a new render")
-	must(t, os.Chmod(render, 0))
-	if _, err := os.ReadFile(render); err == nil {
-		t.Skip("this user can read every file")
-	}
+	readable := makeUnreadable(t, render)
 	refusedAs(t, dir, env, []string{"sync", "--undo"}, "nothing undone: open ")
-	must(t, os.Chmod(render, 0o644))
+	readable()
 	if read(t, render) != "\x00a new render" {
 		t.Fatal("the undo replaced a render it couldn't read")
 	}
-	undoKeeps(t, dir, env)
+	undoRefusedThenSetAside(t, dir, env)
 }
 
 func TestStoppedSyncFinishesAfterARefusedUndo(t *testing.T) {
 	dir, env, _, _ := bothMusics(t)
 	stuck(t, dir, env, music, "sync", "--keep", "theirs", music)
 	put(t, dir, cut, "\x00a new render")
-	undoKeeps(t, dir, env)
+	undoRefusedThenSetAside(t, dir, env)
 	mustRun(t, dir, env, "sync")
 	put(t, dir, cut, "\x00a new render")
 	save(t, dir, "-m", "both", "--prompt", "both", "--change", "both")

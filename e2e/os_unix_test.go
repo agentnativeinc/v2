@@ -36,3 +36,12 @@ var holds = map[string]hold{"copy gone": func(t *testing.T, env []string, path s
 	must(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755))
 	return append(slices.Clone(env), "PATH="+shim+":"+os.Getenv("PATH")), func() {}
 }}
+
+func makeUnreadable(t *testing.T, path string) func() {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores chmod 0")
+	}
+	must(t, os.Chmod(path, 0))
+	return func() { must(t, os.Chmod(path, 0o644)) }
+}

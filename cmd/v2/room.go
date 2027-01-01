@@ -52,9 +52,9 @@ func (r *room) volume(path string) (store.Volume, bool) {
 }
 
 func (r *room) check() error {
-	for _, v := range slices.SortedFunc(maps.Values(r.volumeByID), func(a, b store.Volume) int { return cmp.Compare(a.Name, b.Name) }) {
-		if need := r.needByID[v.ID]; need > v.Free {
-			return fmt.Errorf("can't %s, nothing was changed: %w", r.what, store.NoRoomError{Volume: v, Need: need})
+	for _, v := range slices.SortedFunc(maps.Values(r.volumeByID), func(a, b store.Volume) int { return cmp.Compare(a.MountedAt, b.MountedAt) }) {
+		if need := r.needByID[v.ID]; need > v.FreeBytes {
+			return fmt.Errorf("can't %s, nothing was changed: %w", r.what, store.NoRoomError{Volume: v, NeedBytes: need})
 		}
 	}
 	return nil

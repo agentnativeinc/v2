@@ -64,7 +64,7 @@ type fakeSite struct {
 	failAfter    int    // refuse blob downloads after this many blobs, like a dropping connection
 	corrupt      string // this sha256 is served with its bytes changed
 	calls        []string
-	agents       []string                    // the User-Agent of each call
+	userAgents   []string
 	argsOf       map[string][]map[string]any // function -> the arguments of each call to it
 	refuse       bool                        // reply to cli:push the way the site rejects a request: {"code", "message"}
 	limit        float64                     // when set, cli:whoami says the account holds 0 bytes of this many
@@ -209,7 +209,7 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, req.Path+" was called without the CLI's version", http.StatusBadRequest)
 		return
 	}
-	f.agents = append(f.agents, r.UserAgent())
+	f.userAgents = append(f.userAgents, r.UserAgent())
 	if f.tooOld && req.Path != "cli:latest" {
 		refuse(w, "This v2 ("+v+") is too old for v2.video. Update with: curl -fsSL https://v2.video/install.sh | sh")
 		return

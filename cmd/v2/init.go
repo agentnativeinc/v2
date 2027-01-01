@@ -184,7 +184,6 @@ func checkPlace(dir string) error {
 		return err
 	}
 	broad := []string{"/", "/Users", "/home", "/tmp", os.TempDir()}
-	// Windows names Movies "Videos" (so does a desktop Linux), and OneDrive often holds Desktop and Documents.
 	desktopDirs := []string{"Desktop", "Documents", "Downloads", "Movies", "Videos", "Music", "Pictures"}
 	homes := []string{os.Getenv("OneDrive")}
 	if home, err := os.UserHomeDir(); err == nil {

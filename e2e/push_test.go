@@ -637,7 +637,7 @@ func TestEveryCallNamesItsVersionAndComputer(t *testing.T) {
 		t.Fatal("nothing was pushed")
 	}
 	want := "v2/dev (" + runtime.GOOS + ")"
-	for i, got := range site.agents {
+	for i, got := range site.userAgents {
 		if got != want {
 			t.Fatalf("%s came from %q, want %q", site.calls[i], got, want)
 		}

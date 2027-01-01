@@ -19,8 +19,6 @@ type fileBasicInfo struct {
 // From 1601 to 1970, in 100ns steps.
 const filetimeToUnix = 116444736000000000
 
-// statKey reads the same four facts as lstat does elsewhere: NTFS's file index stands in for the
-// inode, and the change time, which moves on any metadata change, for ctime.
 func statKey(p string) (key, error) {
 	fail := func(err error) (key, error) { return key{}, &os.PathError{Op: "lstat", Path: p, Err: err} }
 	name, err := windows.UTF16PtrFromString(p)

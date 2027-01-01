@@ -12,7 +12,6 @@ import (
 // copyReason is empty: NTFS can't share blocks, so most restores copy, not only one from another disk.
 const copyReason = ""
 
-// fileSupportsBlockRefcounting is FILE_SUPPORTS_BLOCK_REFCOUNTING: ReFS, Dev Drives included, can share blocks.
 const fileSupportsBlockRefcounting = 0x08000000
 
 // integrityInformation is FSCTL_GET_INTEGRITY_INFORMATION_BUFFER.
@@ -57,8 +56,8 @@ func Clone(src, dst string) error {
 func noRoomFor(src, dst string) error {
 	if fi, err := os.Stat(src); err == nil {
 		v, ok := VolumeOf(dst)
-		if need := v.Takes(fi.Size(), false); ok && need > v.Free {
-			return NoRoomError{Volume: v, Need: need}
+		if need := v.Takes(fi.Size(), false); ok && need > v.FreeBytes {
+			return NoRoomError{Volume: v, NeedBytes: need}
 		}
 	}
 	return nil
