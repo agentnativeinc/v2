@@ -18,7 +18,7 @@ The installer also sets v2 up in every coding agent it finds (Claude Code, Codex
 
 ### Windows x64
 
-v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget install Git.Git Gyan.FFmpeg`, then open a new terminal.
+v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget install -s winget Git.Git Gyan.FFmpeg`, then open a new terminal. A coding agent keeps the PATH it started with, so restart it from there too.
 
 In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
 
@@ -39,11 +39,11 @@ cd /d "%v2dl%" && for /f %h in (sha256.txt) do for /f "delims=" %l in (checksums
 
 It downloads into a new folder and stops at the first error. A 404 from curl means there's no Windows download yet. The last line installs only when a line of `checksums.txt` is exactly the download's SHA-256, two spaces and its name.
 
-`setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal to call it as `v2`.
+`setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal, and restart your coding agent, to call it as `v2`.
 
 ### Windows: build from source
 
-Until v2.video has a Windows download, build v2 yourself. This also needs Go and Node: run `winget install GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
+Until v2.video has a Windows download, build v2 yourself. This also needs Go and Node: run `winget install -s winget GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
 
 ```powershell
 git clone https://github.com/agentnativeinc/v2 v2-src
