@@ -29,7 +29,7 @@ jobs:
           & $ssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 2 -subj "/CN=v2.video" -addext "subjectAltName=DNS:v2.video" 2>$null
           Import-Certificate -FilePath c.pem -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           Add-Content C:\Windows\System32\drivers\etc\hosts "`n127.0.0.1 v2.video"
-          "cacert=$($t -replace '\\','/')/c.pem" | Set-Content "$HOME\.curlrc"
+          $(if ($env:SH -eq "cmd-by-hand") { "ssl-no-revoke" } else { "cacert=$($t -replace '\\','/')/c.pem" }) | Set-Content "$HOME\.curlrc"
           Start-Process node "front.cjs k.pem c.pem 443" -WindowStyle Hidden; Start-Sleep 2
           (Invoke-WebRequest https://v2.video/install.ps1).StatusCode
       - name: Agents on a new computer, and no git or ffmpeg
