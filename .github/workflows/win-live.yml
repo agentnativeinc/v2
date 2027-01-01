@@ -1,0 +1,97 @@
+name: win-live
+on:
+  push:
+    branches: [tmp/win-hosted-push]
+permissions:
+  contents: read
+env:
+  WANT: v0.12.10
+  BETA: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  new-computer:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: No git, no ffmpeg
+        run: |
+          Start-Process "C:\Program Files\Git\unins000.exe" "/VERYSILENT /NORESTART" -Wait; Start-Sleep 5
+          npm i -g --silent @anthropic-ai/claude-code; New-Item -ItemType Directory -Force "$HOME\.claude" | Out-Null
+          foreach ($c in "git", "ffmpeg", "v2", "claude") { "$c -> $((Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1).Source)" }
+      - name: The two lines from v2.video, in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          "PowerShell $($PSVersionTable.PSVersion)"
+          "" | cmd /c "winget install -s winget Git.Git Gyan.FFmpeg" 2>&1 | Select-String "Found|Successfully"
+          Invoke-RestMethod https://v2.video/install.ps1 | Invoke-Expression
+      - name: A new terminal
+        env:
+          V2_SERVER: https://rightful-mouse-283.convex.cloud # public-ok: an empty test server that deletes itself in a day
+          V2_SITE: http://local.test
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          foreach ($c in "git", "ffmpeg", "v2") { "$c -> $((Get-Command $c -ErrorAction SilentlyContinue | Select-Object -First 1).Source)" }
+          $got = & v2 --version; $got; if ($got -ne "v2 version $env:WANT") { throw "not $env:WANT" }
+          "exe $((Get-FileHash (Get-Command v2).Source).Hash.ToLower())"
+          $pl = & claude plugin list 2>&1 | Out-String; $pl; if (-not $pl.Contains("0.0.5")) { throw "no plugin 0.0.5" }
+          git config --global user.name t; git config --global user.email t@example.com
+          $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "my first video"); Set-Location $p
+          & v2 init; New-Item -ItemType Directory -Force out | Out-Null
+          & v2 login *> ../login.txt; if ($LASTEXITCODE) { throw "login exit $LASTEXITCODE" }; "logged in"
+          function Save($n, $rate) { ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc=s=128x72:d=1:r=$rate" out/final.mp4; & v2 save -m $n --prompt $n --change $n; if ($LASTEXITCODE) { throw "save $n" }; (Get-FileHash out/final.mp4).Hash }
+          function Push { $o = & v2 push 2>&1; "push exit $LASTEXITCODE | $($o | Select-Object -Last 1)"; if ($LASTEXITCODE) { throw "push" } }
+          $one = (Save one 10)[-1]; Push; $two = (Save two 15)[-1]; Push
+          $lock = [IO.File]::Open("$p\out\final.mp4", "Open", "Read", "Read"); & v2 restore v1 2>&1 | Select-Object -Last 1; if ($LASTEXITCODE -ne 1) { throw "restore over an open file" }; $lock.Close()
+          & v2 restore v1; if ((Get-FileHash out/final.mp4).Hash -ne $one) { throw "v1 didn't come back" }; "v1 came back exactly"
+          & v2 update; if ($LASTEXITCODE) { throw "update" }
+          & v2 logout; exit 0
+  other-ways:
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [git-bash, cmd, beta]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      HOW: ${{ matrix.how }}
+    steps:
+      - run: git config --global --unset core.autocrlf; choco install ffmpeg -y --no-progress | Select-Object -Last 1; exit 0
+      - if: matrix.how == 'git-bash'
+        shell: bash
+        run: curl -fsSL https://v2.video/install.sh | sh
+      - if: matrix.how == 'cmd'
+        run: |
+          $r = (Invoke-RestMethod https://raw.githubusercontent.com/agentnativeinc/v2/main/README.md) -replace "`r", ""
+          $b = [regex]::Match($r, '(?s)```bat\n(.*?)```').Groups[1].Value; $b
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\lines.txt", $b.Replace("`n", "`r`n") + "exit`r`n")
+          cmd /c "cmd /q /k < `"$env:RUNNER_TEMP\lines.txt`"" 2>&1 | Out-Host; exit 0
+      - if: matrix.how == 'beta'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
+          path: src
+      - if: matrix.how == 'beta'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - if: matrix.how == 'beta'
+        working-directory: src
+        run: |
+          $env:CGO_ENABLED = "0"; Push-Location web; npm ci; npm run build; Pop-Location
+          New-Item -ItemType Directory -Force "$HOME\.local\bin" | Out-Null
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.63df5ac" -o "$HOME\.local\bin\v2.exe" ./cmd/v2
+          "exe $((Get-FileHash "$HOME\.local\bin\v2.exe").Hash.ToLower())"; & "$HOME\.local\bin\v2.exe" --version
+          Set-Location $env:RUNNER_TEMP; & "$HOME\.local\bin\v2.exe" update; "update exit $LASTEXITCODE"
+      - name: A new terminal
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          "v2 -> $((Get-Command v2).Source)"; $got = & v2 --version; $got; if ($got -ne "v2 version $env:WANT") { throw "not $env:WANT" }
+          "exe $((Get-FileHash (Get-Command v2).Source).Hash.ToLower())"
+          Set-Location (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "a folder")); & v2 init; if ($LASTEXITCODE) { throw "init" }
