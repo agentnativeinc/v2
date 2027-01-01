@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -621,6 +622,23 @@ func TestLoginWaitsThroughADroppedConnection(t *testing.T) {
 				t.Fatalf("the login wasn't kept: exit %d: %s", code, out)
 			}
 		})
+	}
+}
+
+func TestEveryCallNamesItsVersionAndComputer(t *testing.T) {
+	site, env := cloneSite(t)
+	dir := t.TempDir()
+	newProject(t, dir)
+	save(t, dir, "-m", "one", "--change", "first version")
+	mustRun(t, dir, env, "push")
+	if len(site.pushes) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	want := "v2/dev (" + runtime.GOOS + ")"
+	for i, got := range site.agents {
+		if got != want {
+			t.Fatalf("%s came from %q, want %q", site.calls[i], got, want)
+		}
 	}
 }
 
