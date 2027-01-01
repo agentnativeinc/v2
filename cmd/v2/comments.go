@@ -109,7 +109,11 @@ func addComment(dir string, c comment, drawing []byte) (comment, error) {
 			return c, err
 		}
 	}
-	return c, writeComments(dir, append(cs, c))
+	if err := writeComments(dir, append(cs, c)); err != nil {
+		removeDrawing(dir, c)
+		return c, err
+	}
+	return c, nil
 }
 
 // checkResolves refuses IDs that aren't open comments, before save changes anything.
