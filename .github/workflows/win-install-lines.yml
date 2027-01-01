@@ -1,0 +1,23 @@
+name: win-install-lines
+on:
+  push:
+    branches: [tmp/win-hosted-push]
+permissions:
+  contents: read
+jobs:
+  lines:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Windows PowerShell
+        shell: powershell
+        run: |
+          $s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet" } else { Invoke-Expression $s }
+      - name: PowerShell 7
+        shell: pwsh
+        run: |
+          $s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet" } else { Invoke-Expression $s }
+      - name: Git Bash
+        shell: bash
+        run: |
+          powershell.exe -NoProfile -Command '$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet" } else { Invoke-Expression $s }'
