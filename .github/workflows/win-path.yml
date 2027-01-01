@@ -19,18 +19,15 @@ jobs:
     steps:
       - run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          @'
-          "LOCALAPPDATA $env:LOCALAPPDATA | PATHEXT $env:PATHEXT | version $($PSVersionTable.PSVersion)"
-          "names " + (([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -like 'path' }) -join ',')
-          $k = Get-Item HKCU:\Environment
-          "raw user " + $k.GetValueKind('Path') + " " + $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-          "read user " + [Environment]::GetEnvironmentVariable('Path', 'User')
-          "before: $($env:Path.Length) ffmpeg $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
-          $env:Path = (@($env:Path) + ('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) })) -join ';'
-          "after: $($env:Path.Length) ffmpeg $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
-          "end of path " + $env:Path.Substring($env:Path.Length - 300)
-          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Links" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.LinkType) $($_.Target)" }
-          '@ | Set-Content C:\look.ps1
+          $at = "https://rightful-mouse-283.convex.site" # public-ok: an empty test server that deletes itself in a day
+          $src = Invoke-RestMethod "$at/t/install.ps1"
+          $look = @'
+            function Look($when) { "$when git=$((Get-Command git -ErrorAction SilentlyContinue).Source) ffmpeg=$((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source) links=$($env:Path -like '*WinGet\Links*') saved=$([Environment]::GetEnvironmentVariable('Path','User'))" | Out-Host }
+            Look 'LOOK'
+          '@
+          $src = $src -replace '(?m)^(  if \(-not \(Get-Command git)', "$look`n`$1" -replace '(?m)^(  \$userPath = )', "  Write-Host `"LOOK start links=`$(`$env:Path -like '*WinGet\Links*')`"`n`$1"
+          $src | Set-Content C:\look.ps1
+          [Environment]::SetEnvironmentVariable("V2_INSTALL_SITE", "$at/cli", "Process")
           $one = 'winget install -s winget Gyan.FFmpeg --accept-package-agreements --accept-source-agreements'
           $two = 'powershell -NoProfile -Command "Get-Content -Raw C:\look.ps1 | Invoke-Expression"'
           if ($env:BY -eq "agent") {
