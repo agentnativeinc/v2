@@ -380,10 +380,11 @@ func TestOwnerSyncStoppedIsUndone(t *testing.T) {
 	if out := mustRun(t, owner, env, "sync"); !strings.Contains(out, "brought in V3 from v2.video. Your changes and theirs are both in the files now.") {
 		t.Fatalf("sync: %s", out)
 	}
-	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	ffmpegRender(t, filepath.Join(owner, "out/final.mp4"), "color=c=blue:size=320x240")
 	if out, code := v2(t, owner, env, "restore", "v1"); code != 1 || !strings.Contains(out, "nothing restored: a sync is under way") {
 		t.Fatalf("restore during the sync: exit %d: %s", code, out)
 	}
+	undoKeeps(t, owner, env)
 	undoes("after sync")
 
 	// Stopped after git began merging, before the tags were the site's: the merge is there, the note
