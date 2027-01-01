@@ -19,7 +19,7 @@ Check whether `v2` is on PATH with `command -v v2 >/dev/null && echo on-path || 
 
 - If `v2` is installed, run `v2 guide` and read all of it before any other `v2` command.
 - If `v2` is missing, tell the user in one line that you are installing `v2`. On macOS and Linux, run `curl -fsSL https://v2.video/install.sh | sh`. If a sandbox or network error blocks the install, rerun that exact command outside the sandbox through the host's own permission prompt (do not suggest a standing `prefix_rule` for the install command). After it installs, repeat the check above and run `v2 guide` using bare `v2` or that resolved path. If installing `v2` still fails (offline, non-interactive host, or user declined), still finish the video and end with the step 7 "Not saved in v2" line, listing `curl -fsSL https://v2.video/install.sh | sh` (on Windows, the PowerShell installer line below) before `v2 init`.
-- On Windows, run `Invoke-RestMethod https://v2.video/install.ps1 | Invoke-Expression` in PowerShell, or `curl -fsSL https://v2.video/install.sh | sh` in Git Bash. If git or ffmpeg is missing, run `winget install -s winget Git.Git Gyan.FFmpeg` first and let it finish.
+- On Windows, run `irm https://v2.video/install.ps1 | iex` in PowerShell, or `curl -fsSL https://v2.video/install.sh | sh` in Git Bash. If git or ffmpeg is missing, run `winget install -s winget Git.Git Gyan.FFmpeg` first and let it finish.
 
 The user already installed the v2 plugin, so installing the `v2` CLI directly skips a redundant prompt. `v2 guide` prints the exact rules for the installed version. Run `v2 update` if `guide` is unknown, or read the `v2` section of `AGENTS.md` in any v2 project as a fallback.
 

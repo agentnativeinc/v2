@@ -23,7 +23,7 @@ v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget 
 In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
 
 ```powershell
-Invoke-RestMethod https://v2.video/install.ps1 | Invoke-Expression
+irm https://v2.video/install.ps1 | iex
 ```
 
 Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents.
