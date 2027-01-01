@@ -31,14 +31,15 @@ jobs:
           $cert = New-SelfSignedCertificate -DnsName v2.video -CertStoreLocation Cert:\LocalMachine\My
           $pass = [guid]::NewGuid().ToString()
           $pfx = Join-Path $env:RUNNER_TEMP site.pfx
-          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pass -AsPlainText -Force) | Out-Null
+          Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $pass -AsPlainText -Force) -CryptoAlgorithmOption AES256_SHA256 | Out-Null
           $crt = Join-Path $env:RUNNER_TEMP site.crt
           Export-Certificate -Cert $cert -FilePath $crt | Out-Null
           Import-Certificate $crt -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP site.pem), $cert.ExportCertificatePem())
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 v2.video"
-          Start-Process node "line/serve.cjs", $site, $pfx, $pass -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP requests.txt) -WindowStyle Hidden
-          Start-Sleep 3
+          Start-Process node "line/serve.cjs", $site, $pfx, $pass -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP requests.txt) -RedirectStandardError (Join-Path $env:RUNNER_TEMP errors.txt) -WindowStyle Hidden
+          Start-Sleep 3; Get-Content (Join-Path $env:RUNNER_TEMP errors.txt)
+          (Invoke-WebRequest https://v2.video/releases/latest/checksums.txt).StatusCode
           $check = @'
           $exe = "$HOME\.local\bin\v2.exe"
           $got = & $exe --version
@@ -54,29 +55,34 @@ jobs:
           irm https://v2.video/install.ps1 | iex
           & "$env:RUNNER_TEMP\check.ps1"
       - name: PowerShell 7
+        if: '!cancelled()'
         shell: pwsh -NoProfile -Command ". '{0}'"
         run: |
           "PowerShell $($PSVersionTable.PSVersion)"; Get-Alias irm, iex | Format-Table Name, Definition -HideTableHeaders
           irm https://v2.video/install.ps1 | iex
           & "$env:RUNNER_TEMP\check.ps1"
       - name: cmd.exe
+        if: '!cancelled()'
         shell: cmd
         run: |
           powershell -NoProfile -Command "irm https://v2.video/install.ps1 | iex"
           if errorlevel 1 exit /b 1
           powershell -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\check.ps1"
       - name: cmd.exe, typing powershell first as the README says
+        if: '!cancelled()'
         shell: cmd
         run: |
           echo irm https://v2.video/install.ps1 ^| iex| powershell -NoProfile
           powershell -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\check.ps1"
       - name: Git Bash
+        if: '!cancelled()'
         shell: bash
         run: |
           export CURL_CA_BUNDLE="$(cygpath -u "$RUNNER_TEMP")/site.pem"
           curl -fsSL https://v2.video/install.sh | sh
           powershell -NoProfile -ExecutionPolicy Bypass -File "$RUNNER_TEMP/check.ps1"
       - name: A full stop after the command breaks it
+        if: '!cancelled()'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
