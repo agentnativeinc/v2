@@ -13,10 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: 9f9d70e3b9bd53748faffe0371a292f13600b3db
-      WANT: e3cc83a7bf82eb32dfe69cae40d203fa0ad898e61c03a846feb96d5546d2c519
+      SRC: 7a436b3ba46d2bd5187253237baff5d522a506a4
+      WANT: cb8afd4993b0635fb5b7a51b72cc5279d57c0885c7ec22ad3ffbb447f4dfdbee
       CGO_ENABLED: "0"
-      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*)$
+      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone)$
       GOOS: windows
       GOARCH: amd64
     defaults:
@@ -28,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 9f9d70e3b9bd53748faffe0371a292f13600b3db
+          ref: 7a436b3ba46d2bd5187253237baff5d522a506a4
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -39,7 +39,7 @@ jobs:
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.9f9d70e" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.7a436b3" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
@@ -73,6 +73,52 @@ jobs:
           Restore-To v1 1 $b; Restore-To v1 1 $b; $lock.Close(); Restore-To v1 0 $a
           Set-ItemProperty $f IsReadOnly $true
           Restore-To v2 1 $a; Restore-To v2 1 $a; Set-ItemProperty $f IsReadOnly $false; Restore-To v2 0 $b
+          exit 0
+      - name: Undo a sync with the exe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $v2 = (Resolve-Path v2.exe).Path
+          $p = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "an undo"); Set-Location $p
+          New-Item -ItemType Directory -Force src, out, assets | Out-Null
+          $video = Join-Path $p "out\final.mp4"; $music = Join-Path $p "assets\music.mp3"
+          function Hash($f) { if (Test-Path $f) { (Get-FileHash $f).Hash.Substring(0, 12).ToLower() } else { "none" } }
+          function Media($f) { $b = [byte[]]::new(50000); [Random]::new().NextBytes($b); $b[0] = 0; [IO.File]::WriteAllBytes($f, $b) }
+          function V2($code, $want) {
+            $out = (& $v2 @args 2>&1 | Out-String) -replace "\s+", " "
+            Write-Host "v2 $args -> exit $LASTEXITCODE | video $(Hash $video) music $(Hash $music) | $out"
+            if ($LASTEXITCODE -ne $code -or -not $out.Contains($want)) { throw "want exit $code and '$want'" }
+          }
+          function Save($n) { Media $video; Media $music; Set-Content "src/$n.txt" $n; V2 0 "saved" save -m $n --prompt $n --change $n }
+          function Is($f, $want) { if ((Hash $f) -ne $want) { throw "$f is $(Hash $f), want $want" } }
+          function Kept($aside) {
+            Media $video; $new = Hash $video; Write-Host "new render $new"
+            V2 1 "nothing undone: undoing the sync would replace media made since" sync --undo
+            Is $video $new; Move-Item $video (Join-Path $env:RUNNER_TEMP $aside); Is (Join-Path $env:RUNNER_TEMP $aside) $new
+            Write-Host "KEPT"
+          }
+          function Before { Is $video $mineVideo; Is $music $mineMusic; Write-Host "BACK TO BEFORE" }
+          $theirs = "sync", "--keep", "theirs", "assets/music.mp3"
+          V2 0 "" init; Save one; V2 0 "" branch idea; Save mine
+          $mineVideo = Hash $video; $mineMusic = Hash $music
+          V2 0 "" switch main; Save theirs; V2 0 "" switch idea; Before
+
+          Write-Host "--- finished sync, new render, undo"
+          V2 1 "changed both" sync; V2 0 "brought in" @theirs; Kept a.mp4
+          Write-Host "--- undo stopped by an open file, new render, undo again"
+          $lock = [IO.File]::Open($music, "Open", "Read", "Read")
+          V2 1 "stopped halfway at assets/music.mp3" sync --undo; $lock.Close(); Kept b.mp4
+          V2 0 "undid the sync" sync --undo; Before
+          Write-Host "--- sync stopped by an open file, new render, undo"
+          V2 1 "changed both" sync; $lock = [IO.File]::Open($music, "Open", "Read", "Read")
+          V2 1 "stopped halfway at assets/music.mp3" @theirs; $lock.Close(); Kept c.mp4
+          V2 0 "undid the sync" sync --undo; Before
+          Write-Host "--- a new render no one else may read, undo"
+          V2 1 "changed both" sync; V2 0 "brought in" @theirs; Media $video; $new = Hash $video
+          $lock = [IO.File]::Open($video, "Open", "Read", "None")
+          V2 1 "nothing undone" sync --undo; $lock.Close(); Is $video $new; Remove-Item $video
+          V2 0 "undid the sync" sync --undo; Before
+          Write-Host "--- normal undo"
+          V2 1 "changed both" sync; V2 0 "brought in" @theirs; V2 0 "undid the sync" sync --undo; Before
           exit 0
       - name: The recovery tests
         working-directory: src
