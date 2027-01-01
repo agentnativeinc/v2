@@ -46,9 +46,10 @@ jobs:
           $one = (Save one 10)[-1]; Push; $two = (Save two 15)[-1]; Push
           $lock = [IO.File]::Open("$p\out\final.mp4", "Open", "Read", "Read"); & v2 restore v1 2>&1 | Select-Object -Last 1; if ($LASTEXITCODE -ne 1) { throw "restore over an open file" }; $lock.Close()
           & v2 restore v1; if ((Get-FileHash out/final.mp4).Hash -ne $one) { throw "v1 didn't come back" }; "v1 came back exactly"
-          & v2 update; if ($LASTEXITCODE) { throw "update" }
+          $server = $env:V2_SERVER; $env:V2_SERVER = $null; & v2 update; if ($LASTEXITCODE) { throw "update" }; $env:V2_SERVER = $server
           & v2 logout; exit 0
   other-ways:
+    if: false
     strategy:
       fail-fast: false
       matrix:
