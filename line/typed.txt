@@ -1,0 +1,1 @@
+irm https://v2.video/install.ps1 | iex

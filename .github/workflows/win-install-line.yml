@@ -37,8 +37,10 @@ jobs:
           Import-Certificate $crt -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP site.pem), $cert.ExportCertificatePem())
           Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 v2.video"
-          Start-Process node "line/serve.cjs", $site, $pfx, $pass -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP requests.txt) -RedirectStandardError (Join-Path $env:RUNNER_TEMP errors.txt) -WindowStyle Hidden
-          Start-Sleep 3; Get-Content (Join-Path $env:RUNNER_TEMP errors.txt)
+          $node = (Get-Command node).Source; $tmp = $env:RUNNER_TEMP
+          $line = "cmd.exe /c `"`"$node`" `"$PWD\line\serve.cjs`" `"$site`" `"$pfx`" $pass > `"$tmp\requests.txt`" 2>&1`""
+          Invoke-CimMethod Win32_Process Create -Arguments @{ CommandLine = $line } | Out-Null
+          Start-Sleep 3
           (Invoke-WebRequest https://v2.video/releases/latest/checksums.txt).StatusCode
           $check = @'
           $exe = "$HOME\.local\bin\v2.exe"
@@ -72,7 +74,7 @@ jobs:
         if: '!cancelled()'
         shell: cmd
         run: |
-          echo irm https://v2.video/install.ps1 ^| iex| powershell -NoProfile
+          powershell -NoProfile < line\typed.txt
           powershell -NoProfile -ExecutionPolicy Bypass -File "%RUNNER_TEMP%\check.ps1"
       - name: Git Bash
         if: '!cancelled()'
