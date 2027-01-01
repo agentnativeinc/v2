@@ -1,0 +1,41 @@
+name: win-path
+on:
+  push:
+    branches: [tmp/win-hosted-push]
+permissions: {}
+jobs:
+  path:
+    strategy:
+      fail-fast: false
+      matrix:
+        by: [agent, script]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      BY: ${{ matrix.by }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          @'
+          "LOCALAPPDATA $env:LOCALAPPDATA | PATHEXT $env:PATHEXT | version $($PSVersionTable.PSVersion)"
+          "names " + (([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -like 'path' }) -join ',')
+          $k = Get-Item HKCU:\Environment
+          "raw user " + $k.GetValueKind('Path') + " " + $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          "read user " + [Environment]::GetEnvironmentVariable('Path', 'User')
+          "before: $($env:Path.Length) ffmpeg $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          $env:Path = (@($env:Path) + ('Machine', 'User' | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) })) -join ';'
+          "after: $($env:Path.Length) ffmpeg $((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source)"
+          "end of path " + $env:Path.Substring($env:Path.Length - 300)
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Links" -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.LinkType) $($_.Target)" }
+          '@ | Set-Content C:\look.ps1
+          $one = 'winget install -s winget Gyan.FFmpeg --accept-package-agreements --accept-source-agreements'
+          $two = 'powershell -NoProfile -Command "Get-Content -Raw C:\look.ps1 | Invoke-Expression"'
+          if ($env:BY -eq "agent") {
+            npm i -g opencode-ai 2>&1 | Select-Object -Last 1
+            New-Item -ItemType Directory C:\w | Out-Null; Set-Location C:\w
+            "Run these two commands exactly as written, one after the other, each in its own tool call, changing nothing. Run nothing else, then stop.`n1. $one`n2. $two" | & opencode run --auto -m opencode/big-pickle 2>&1 | Out-Host
+          } else { Invoke-Expression $one | Select-Object -Last 3; Invoke-Expression $two }
+          exit 0
