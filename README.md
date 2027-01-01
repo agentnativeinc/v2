@@ -43,10 +43,10 @@ It downloads into a new folder and stops at the first error. A 404 from curl mea
 
 ### Windows: build from source
 
-Windows support is on the `feat/windows-provider-setup` branch until a release has it. This also needs Go and Node: run `winget install GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
+Until v2.video has a Windows download, build v2 yourself. This also needs Go and Node: run `winget install GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
 
 ```powershell
-git clone --branch feat/windows-provider-setup https://github.com/agentnativeinc/v2 v2-src
+git clone https://github.com/agentnativeinc/v2 v2-src
 cd v2-src\web; npm ci; npm run build; cd ..
 go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
 $bin = "$HOME\.local\bin"; $p = [Environment]::GetEnvironmentVariable("Path", "User")
