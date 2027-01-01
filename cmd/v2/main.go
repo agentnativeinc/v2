@@ -178,7 +178,7 @@ func syncCmd() *cobra.Command {
 		},
 	}
 	c.Flags().StringArrayVar(&keep, "keep", nil, "keep `<file>` (repeatable); see the three uses in the examples above")
-	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped")
+	c.Flags().BoolVar(&undo, "undo", false, "go back to before a sync that is under way or was stopped; refuses while a new render isn't saved")
 	return c
 }
 

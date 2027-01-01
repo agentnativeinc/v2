@@ -177,19 +177,93 @@ func TestSyncUndoThatWasStuckRunsAgain(t *testing.T) {
 	clean(t, dir)
 }
 
-func TestSyncUndoThatGitRefusesKeepsTheNewRender(t *testing.T) {
+func TestSyncUndoThatGitRefusesChangesNoMedia(t *testing.T) {
 	dir, env, _, theirs := bothMusics(t)
 	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
 	synced := read(t, filepath.Join(dir, "src/theirs.txt"))
 	put(t, dir, "src/theirs.txt", "edited since")
-	put(t, dir, cut, "\x00a new render")
 	refusedAs(t, dir, env, []string{"sync", "--undo"}, "src/theirs.txt")
-	if read(t, filepath.Join(dir, cut)) != "\x00a new render" || read(t, filepath.Join(dir, music)) != theirs {
+	if read(t, filepath.Join(dir, music)) != theirs {
 		t.Fatal("the refused undo changed the media")
 	}
 	put(t, dir, "src/theirs.txt", synced)
+	put(t, dir, cut, "\x00a new render")
 	save(t, dir, "-m", "both", "--prompt", "both", "--change", "both")
 	mediaIs(t, dir, "v4")
+}
+
+// undoKeeps is refused to undo a sync over the unsaved render at cut, and moves the render out of the folder.
+func undoKeeps(t *testing.T, dir string, env []string) {
+	t.Helper()
+	files, render := snapshot(t, dir), read(t, filepath.Join(dir, cut))
+	refusedAs(t, dir, env, []string{"sync", "--undo"}, "nothing undone: undoing the sync would replace media made since that isn't saved:\n  "+cut+"\n", "move it out of the folder", "run `v2 sync --undo` again")
+	sameFiles(t, "the folder after the refused undo", snapshot(t, dir), files)
+	aside := filepath.Join(t.TempDir(), "final.mp4")
+	must(t, os.Rename(filepath.Join(dir, cut), aside))
+	t.Cleanup(func() {
+		if read(t, aside) != render {
+			t.Error("the render moved out of the folder changed")
+		}
+	})
+}
+
+func TestSyncUndoKeepsTheNewRender(t *testing.T) {
+	keepTheirs := []string{"sync", "--keep", "theirs", music}
+	for name, stopped := range map[string]bool{"stopped sync": true, "finished sync": false} {
+		t.Run(name, func(t *testing.T) {
+			dir, env, _, theirs := bothMusics(t)
+			before := snapshot(t, dir)
+			if stopped {
+				stuck(t, dir, env, music, keepTheirs...)
+				put(t, dir, music, theirs)
+			} else {
+				mustRun(t, dir, env, keepTheirs...)
+			}
+			put(t, dir, cut, "\x00a new render")
+			undoKeeps(t, dir, env)
+
+			put(t, dir, "assets/generated/new.mp3", "\x00new")
+			stuck(t, dir, env, music, "sync", "--undo")
+			put(t, dir, cut, "\x00another render")
+			undoKeeps(t, dir, env)
+
+			mustRun(t, dir, env, "sync", "--undo")
+			if read(t, filepath.Join(dir, "assets/generated/new.mp3")) != "\x00new" {
+				t.Fatal("the undo changed a media file neither side has")
+			}
+			must(t, os.Remove(filepath.Join(dir, "assets/generated/new.mp3")))
+			sameFiles(t, "the folder after the undo", snapshot(t, dir), before)
+			clean(t, dir)
+		})
+	}
+}
+
+func TestSyncUndoKeepsARenderItCantRead(t *testing.T) {
+	dir, env, _, _ := bothMusics(t)
+	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
+	render := filepath.Join(dir, cut)
+	put(t, dir, cut, "\x00a new render")
+	must(t, os.Chmod(render, 0))
+	refusedAs(t, dir, env, []string{"sync", "--undo"}, "final.mp4")
+	must(t, os.Chmod(render, 0o644))
+	if read(t, render) != "\x00a new render" {
+		t.Fatal("the undo replaced a render it couldn't read")
+	}
+	undoKeeps(t, dir, env)
+}
+
+func TestStoppedSyncFinishesAfterARefusedUndo(t *testing.T) {
+	dir, env, _, _ := bothMusics(t)
+	stuck(t, dir, env, music, "sync", "--keep", "theirs", music)
+	put(t, dir, cut, "\x00a new render")
+	undoKeeps(t, dir, env)
+	mustRun(t, dir, env, "sync")
+	put(t, dir, cut, "\x00a new render")
+	save(t, dir, "-m", "both", "--prompt", "both", "--change", "both")
+	mediaIs(t, dir, "v4")
+	if assetsAt(t, dir, "v4")[cut].Sha256 != sum([]byte("\x00a new render")) {
+		t.Fatal("the version after the sync doesn't have the new render")
+	}
 }
 
 func TestSyncUndoForgetsTheSideThatWasPicked(t *testing.T) {
