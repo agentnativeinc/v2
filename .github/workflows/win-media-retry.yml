@@ -13,10 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      SRC: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
-      WANT: ca4d6d217c92d7c9045f808e0019d29356e910c4be342546da030c6dd67e2f15
+      SRC: b313ac17fe9b0794b05217ffbf84531d81d8c39e
+      WANT: ff17b297b4e699cb134a3dacf718e3d30b7a8104ffba15440c1b960a24229570
       CGO_ENABLED: "0"
-      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdateReplaces.*)$
+      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*|TestStoppedSyncFinishes.*|TestOwnerSyncStoppedIsUndone|TestEveryCall.*|TestBetaUpdates.*|TestUpdate.*|TestAgentInstalled.*|TestWindowsSetupPutsV2OnTheUserPath)$
       GOOS: windows
       GOARCH: amd64
     defaults:
@@ -28,17 +28,28 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 63df5ac2c7d8139d3508e0bacd9711ee24c5deb5
+          ref: b313ac17fe9b0794b05217ffbf84531d81d8c39e
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: false
+      - name: Which starts hand PowerShell 7's module path to Windows PowerShell
+        shell: powershell
+        run: |
+          $own = $env:PSModulePath
+          "step's own path: $own"
+          "plain child: $(& powershell.exe -NoProfile -Command 'try { (Get-FileHash $PSHOME\powershell.exe -ErrorAction Stop).Hash.Length } catch { "FAILS" }')"
+          "through cmd.exe: $(& cmd.exe /d /c 'powershell.exe -NoProfile -Command "try { (Get-FileHash $PSHOME\powershell.exe -ErrorAction Stop).Hash.Length } catch { 0 }"')"
+          $env:PSModulePath = & pwsh.exe -NoProfile -Command '$env:PSModulePath'
+          "with PowerShell 7's path: $(& powershell.exe -NoProfile -Command 'try { (Get-FileHash $PSHOME\powershell.exe -ErrorAction Stop).Hash.Length } catch { "FAILS" }')"
+          $env:PSModulePath = $own
+          exit 0
       - name: Build the same exe
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.63df5ac" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.b313ac1" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
@@ -165,7 +176,7 @@ jobs:
           & $v2 login; & $v2 update
           Stop-Process $site
           Get-Content calls.txt
-          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.63df5ac"} v2/v0.12.9-windows-beta.63df5ac (windows)' calls.txt)) { throw "the login didn't say windows" }
+          if (-not (Select-String -Quiet -SimpleMatch 'cli:startLogin {"version":"v0.12.9-windows-beta.b313ac1"} v2/v0.12.9-windows-beta.b313ac1 (windows)' calls.txt)) { throw "the login didn't say windows" }
           if (Select-String -Quiet -NotMatch '\(windows\)$' calls.txt) { throw "a call didn't say windows" }
           exit 0
       - name: The recovery tests
