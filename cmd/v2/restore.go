@@ -141,7 +141,10 @@ func refuseUnmoved(dir, what, again string) error {
 	if err != nil {
 		return err
 	}
-	dirty = slices.DeleteFunc(dirty, func(line string) bool { return strings.HasPrefix(line, "- ") })
+	dirty = slices.DeleteFunc(dirty, func(line string) bool {
+		p, missing := strings.CutPrefix(line, "- ")
+		return missing && !onDisk(filepath.Join(dir, p))
+	})
 	return refuseLosing(dirty, what, again)
 }
 
