@@ -11,11 +11,12 @@ jobs:
       matrix:
         os: [windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
-      SRC: 78b68b9bce151451cca15d1eea44b3a4ee5667d2
-      WANT: f87723d3a88021f36000f8612e1765e0477f5cdcaee3f705a42762a11bd64723
+      SRC: 9f9d70e3b9bd53748faffe0371a292f13600b3db
+      WANT: e3cc83a7bf82eb32dfe69cae40d203fa0ad898e61c03a846feb96d5546d2c519
       CGO_ENABLED: "0"
+      STUCK_TESTS: ^(TestRerunReplacesTheVideoThatWasStuck|TestSyncRerun.*|TestSyncUndo.*)$
       GOOS: windows
       GOARCH: amd64
     defaults:
@@ -27,7 +28,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: 78b68b9bce151451cca15d1eea44b3a4ee5667d2
+          ref: 9f9d70e3b9bd53748faffe0371a292f13600b3db
           path: src
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -38,7 +39,7 @@ jobs:
         working-directory: src
         run: |
           Push-Location web; npm ci; npm run build; Pop-Location
-          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.78b68b9" -o ../v2.exe ./cmd/v2
+          go build -trimpath -ldflags="-s -w -X main.version=v0.12.9-windows-beta.9f9d70e" -o ../v2.exe ./cmd/v2
           go version -m ../v2.exe | Select-String -NotMatch "dep"
           (Get-FileHash cmd/v2/dist/index.html).Hash
           $got = (Get-FileHash ../v2.exe).Hash.ToLower()
@@ -73,3 +74,6 @@ jobs:
           Set-ItemProperty $f IsReadOnly $true
           Restore-To v2 1 $a; Restore-To v2 1 $a; Set-ItemProperty $f IsReadOnly $false; Restore-To v2 0 $b
           exit 0
+      - name: The recovery tests
+        working-directory: src
+        run: go test -count=1 -timeout 30m -v -run $env:STUCK_TESTS ./e2e/
