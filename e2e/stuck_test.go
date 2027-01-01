@@ -102,6 +102,26 @@ func TestSyncRerunReplacesTheVideoThatWasStuck(t *testing.T) {
 	mediaIs(t, owner, "v4")
 }
 
+func TestRerunKeepsTextWrittenOverABinary(t *testing.T) {
+	dir := t.TempDir()
+	newProject(t, dir)
+	const blob = "assets/blob.dat"
+	for _, v := range []string{"one", "two"} {
+		put(t, dir, blob, "\x00"+v)
+		writeRandom(t, filepath.Join(dir, cut), 1<<16)
+		save(t, dir, "-m", v, "--change", v)
+	}
+	stuck(t, dir, gitIdentity, cut, "restore", "v1")
+	put(t, dir, blob, "a note")
+	refused(t, dir, []string{"restore", "v1"}, "1 change(s) made since it stopped would be lost:\n  - "+blob)
+	if read(t, filepath.Join(dir, blob)) != "a note" {
+		t.Fatal("the refused rerun replaced the note")
+	}
+	must(t, os.Remove(filepath.Join(dir, blob)))
+	mustRun(t, dir, gitIdentity, "restore", "v1")
+	mediaIs(t, dir, "v1")
+}
+
 // A sync stopped at the video is finished or undone even with a render made before or after the stop.
 func TestStoppedSyncOfNewerVersionsKeepsRenders(t *testing.T) {
 	for _, c := range []struct {

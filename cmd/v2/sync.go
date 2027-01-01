@@ -988,10 +988,11 @@ func settleOwn(dir string) error {
 	case holds(dir, "HEAD", st.Tip):
 		return st.done(dir)
 	case stoppedMove(dir) != "":
-		if err := refuseUnmoved(dir, "finish `v2 sync`", "sync"); err != nil {
+		const what = "finish `v2 sync`"
+		if err := refuseUnmoved(dir, what, "sync"); err != nil {
 			return err
 		}
-		return moveBack(dir)
+		return moveBack(dir, what)
 	}
 	return st.undo(dir)
 }

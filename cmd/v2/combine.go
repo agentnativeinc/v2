@@ -714,7 +714,7 @@ func undoMove(dir string) error {
 		return err
 	}
 	if stoppedMove(dir) != "" {
-		if err := moveBack(dir); err != nil {
+		if err := moveBack(dir, "undo the sync"); err != nil {
 			return err
 		}
 	}
@@ -722,9 +722,9 @@ func undoMove(dir string) error {
 }
 
 // moveBack puts the files a stopped sync was moving back to HEAD's, and the folder's own unsaved work,
-// which the sync had committed there, back as unsaved.
-func moveBack(dir string) error {
-	if err := moveTo(dir, "HEAD", "undo the sync", "sync"); err != nil {
+// which the sync had committed there, back as unsaved. what names the command in its errors.
+func moveBack(dir, what string) error {
+	if err := moveTo(dir, "HEAD", what, "sync"); err != nil {
 		return err
 	}
 	if err := dropRefs(dir, syncRefs); err != nil {
