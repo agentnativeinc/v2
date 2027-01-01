@@ -53,6 +53,24 @@ func TestLog(t *testing.T) {
 	}
 }
 
+// A tag someone made by hand (or a buggy clone) with a number too big for int must be left out of
+// the list, not read as v0: a fake v0 isn't a real tag, so opening it fails every later command.
+func TestLogSkipsATagTooBigToParse(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	put(t, proj, "notes.txt", "x")
+	save(t, proj, "-m", "first", "--change", "intro")
+	git(t, proj, "tag", "v99999999999999999999999999")
+
+	out := mustRun(t, proj, nil, "log")
+	if strings.Contains(out, "v0 ") {
+		t.Fatalf("the unparsable tag should be skipped, not read as v0:\n%s", out)
+	}
+	if !strings.HasPrefix(out, "v1 ") {
+		t.Fatalf("the real version should still be listed:\n%s", out)
+	}
+}
+
 func TestLogShowsCutsFromOldCommitJSON(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)
