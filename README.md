@@ -23,10 +23,10 @@ v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget 
 In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
 
 ```powershell
-$s = Invoke-RestMethod https://v2.video/install.ps1; if ($s -match "<html") { "No Windows installer yet" } else { Invoke-Expression $s }
+Invoke-RestMethod https://v2.video/install.ps1 | Invoke-Expression
 ```
 
-Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents. v2.video has no Windows download yet, so for now it prints `No Windows installer yet` or says there's no Windows download, and installs nothing: build from source below.
+Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents.
 
 Where PowerShell can't run it, paste this into cmd.exe:
 
@@ -37,13 +37,13 @@ if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"
 cd /d "%v2dl%" && for /f %h in (sha256.txt) do for /f "delims=" %l in (checksums.txt) do if /i "%l"=="%h  v2-windows-amd64.zip" (tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh)
 ```
 
-It downloads into a new folder and stops at the first error. A 404 from curl means there's no Windows download yet. The last line installs only when a line of `checksums.txt` is exactly the download's SHA-256, two spaces and its name.
+It downloads into a new folder and stops at the first error. The last line installs only when a line of `checksums.txt` is exactly the download's SHA-256, two spaces and its name.
 
 `setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal, and restart your coding agent, to call it as `v2`.
 
 ### Windows: build from source
 
-Until v2.video has a Windows download, build v2 yourself. This also needs Go and Node: run `winget install -s winget GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
+You don't need this to use v2. Building it also needs Go and Node: run `winget install -s winget GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
 
 ```powershell
 git clone https://github.com/agentnativeinc/v2 v2-src
