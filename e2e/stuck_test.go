@@ -138,7 +138,9 @@ func TestSyncRerunKeepsTheSideThatWasPicked(t *testing.T) {
 			stuck(t, dir, env, music, again...)
 
 			put(t, dir, music, "\x00music made since")
-			refusedAs(t, dir, env, again, "can't finish the sync: 1 change(s) made since it stopped would be lost:\n  M "+music)
+			put(t, dir, "assets/generated/new.mp3", "\x00new")
+			refusedAs(t, dir, env, again, "can't finish the sync: 2 change(s) made since it stopped would be lost:\n  M "+music+"\n  + assets/generated/new.mp3")
+			must(t, os.Remove(filepath.Join(dir, "assets/generated/new.mp3")))
 			if read(t, filepath.Join(dir, music)) != "\x00music made since" {
 				t.Fatal("the refused rerun replaced the music made since")
 			}
@@ -168,11 +170,40 @@ func TestSyncRerunTakesTheOtherSideWhenAsked(t *testing.T) {
 	}
 }
 
-func TestSyncUndoPutsMediaBackBeforeGitStopsMerging(t *testing.T) {
+func TestSyncUndoThatWasStuckRunsAgain(t *testing.T) {
 	dir, env, _, _ := bothMusics(t)
 	before := snapshot(t, dir)
 	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
-	mustRun(t, dir, held(t, env, filepath.Join(dir, music)), "sync", "--undo")
+	undo := []string{"sync", "--undo"}
+	refusedAs(t, dir, held(t, env, filepath.Join(dir, music)), undo, "stopped halfway at "+music, "run `v2 sync --undo` again")
+	refusedAs(t, dir, env, []string{"sync"}, "run `v2 sync --undo` again")
+	refusedAs(t, dir, env, []string{"save", "-m", "half", "--prompt", "half", "--change", "half"}, "run `v2 sync --undo` again")
+	mustRun(t, dir, env, undo...)
 	sameFiles(t, "the folder after the undo", snapshot(t, dir), before)
 	clean(t, dir)
+}
+
+func TestSyncUndoThatGitRefusesKeepsTheNewRender(t *testing.T) {
+	dir, env, _, theirs := bothMusics(t)
+	mustRun(t, dir, env, "sync", "--keep", "theirs", music)
+	synced := read(t, filepath.Join(dir, "src/theirs.txt"))
+	put(t, dir, "src/theirs.txt", "edited since")
+	put(t, dir, cut, "\x00a new render")
+	refusedAs(t, dir, env, []string{"sync", "--undo"}, "src/theirs.txt")
+	if read(t, filepath.Join(dir, cut)) != "\x00a new render" || read(t, filepath.Join(dir, music)) != theirs {
+		t.Fatal("the refused undo changed the media")
+	}
+	put(t, dir, "src/theirs.txt", synced)
+	save(t, dir, "-m", "both", "--prompt", "both", "--change", "both")
+	mediaIs(t, dir, "v4")
+}
+
+func TestSyncUndoForgetsTheSideThatWasPicked(t *testing.T) {
+	dir, env, mine, _ := bothMusics(t)
+	stuck(t, dir, env, music, "sync", "--keep", "theirs", music)
+	mustRun(t, dir, env, "sync", "--undo")
+	refusedAs(t, dir, env, []string{"sync"}, music+" changed both")
+	if read(t, filepath.Join(dir, music)) != mine {
+		t.Fatal("the sync after the undo replaced this folder's music")
+	}
 }
