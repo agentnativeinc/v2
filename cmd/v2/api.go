@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -90,6 +91,7 @@ func (l login) callCtx(ctx context.Context, kind, fn string, args map[string]any
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "v2/"+version+" ("+runtime.GOOS+")")
 	res, err := apiClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errUnreachable, err)

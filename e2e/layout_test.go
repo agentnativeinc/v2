@@ -353,6 +353,26 @@ func TestGitignoreLinesSurviveAMissingMarker(t *testing.T) {
 	}
 }
 
+// Git for Windows checks .gitignore out with CRLF by default, so v2's own lines come back with it.
+func TestSaveUpdatesItsBlockInACRLFGitignore(t *testing.T) {
+	dir := t.TempDir()
+	mustRun(t, dir, nil, "init")
+	ignore := filepath.Join(dir, ".gitignore")
+	put(t, dir, ".gitignore", strings.ReplaceAll("*.log\n"+read(t, ignore), "\n", "\r\n"))
+
+	put(t, dir, "src/a.txt", "x")
+	mustRun(t, dir, nil, "save", "-m", "a", "--prompt", "x", "--change", "0:00-0:10 test")
+	got := read(t, ignore)
+	if !strings.HasPrefix(got, "*.log\r\n") {
+		t.Fatalf("save changed the user's own line:\n%q", got)
+	}
+	for _, line := range []string{"# stored by v2", "# end v2", "/assets/"} {
+		if n := strings.Count(got, line); n != 1 {
+			t.Fatalf("%q appears %d times in .gitignore, want 1:\n%q", line, n, got)
+		}
+	}
+}
+
 // .v2ignore means exactly what it would mean in .gitignore, ** and ! included.
 func TestV2ignoreIsReadLikeGitignore(t *testing.T) {
 	dir := t.TempDir()
@@ -373,6 +393,7 @@ func TestV2ignoreIsReadLikeGitignore(t *testing.T) {
 // A line break in a media file's name would split its .gitignore line in two; the second half
 // ("Video.tsx" here) would then hide every file with that name, so the save refuses instead.
 func TestLineBreakInMediaNameIsRefused(t *testing.T) {
+	skipOnWindows(t, "a file name can't hold a line break")
 	dir := t.TempDir()
 	newProject(t, dir)
 	put(t, dir, "src/Video.tsx", "a\n")

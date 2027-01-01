@@ -69,7 +69,7 @@ func Place(dest string, fill func(tmp string) error) error {
 
 // Path is where the object with this hash lives in the store.
 func Path(dir, sum string) string {
-	return filepath.Join(dir, sum[:2], sum[2:])
+	return filepath.Join(dir, sum[:2], fileName(sum[2:]))
 }
 
 // Sum returns the sha256 of b, in hex.
@@ -148,10 +148,13 @@ func (p *Progress) Add(n int64) {
 }
 
 func human(n int64) string {
-	if n >= 1<<30 {
+	switch {
+	case n >= 1<<30:
 		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MB", n>>20)
 	}
-	return fmt.Sprintf("%d MB", n>>20)
+	return fmt.Sprintf("%d KB", (n+1<<10-1)>>10)
 }
 
 // Has reports whether object sum is in the store.

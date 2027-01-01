@@ -14,7 +14,6 @@ import (
 
 	"github.com/agentnativeinc/v2/internal/gitx"
 	"github.com/agentnativeinc/v2/internal/store"
-	"golang.org/x/sys/unix"
 )
 
 // File is one file in the project.
@@ -64,9 +63,10 @@ type entry struct {
 	Racy bool `json:"Racy,omitempty"`
 }
 
-// Scan walks root. hash is called only for binaries whose cache entry is missing or stale;
-// save passes a function that also stores the file, restore passes a plain hash.
-func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
+// Scan walks root. hash is called only for binaries whose cache entry is missing or stale, and only
+// after ready, when given, accepts the files found, those binaries' Sha256 still empty. Save passes a
+// hash that also stores the file and a ready that checks there is room to; restore passes a plain hash.
+func Scan(root string, ready func([]File) error, hash func(path string) (string, error)) ([]File, error) {
 	skip, err := ignored(root)
 	if err != nil {
 		return nil, err
@@ -101,7 +101,7 @@ func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
 			return nil
 		}
 
-		e, err := scanFile(p, cache[rel], now, hash)
+		e, err := scanFile(p, cache[rel], now)
 		if err != nil {
 			return err
 		}
@@ -111,6 +111,27 @@ func Scan(root string, hash func(path string) (string, error)) ([]File, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ready != nil {
+		if err := ready(files); err != nil {
+			return nil, err
+		}
+	}
+	for i, f := range files {
+		if !f.Binary || f.Sha256 != "" {
+			continue
+		}
+		p := filepath.Join(root, f.Path)
+		k, err := statKey(p)
+		if err != nil {
+			return nil, err
+		}
+		sum, err := hash(p)
+		if err != nil {
+			return nil, err
+		}
+		seen[f.Path] = entry{key: k, Binary: true, Sha256: sum, Racy: k.Mtime >= now}
+		files[i].Size, files[i].Sha256 = k.Size, sum
 	}
 	return files, writeCache(cachePath, seen)
 }
@@ -147,14 +168,6 @@ func Remember(root string, shas map[string]string) error {
 	return writeCache(cachePath, cache)
 }
 
-func statKey(p string) (key, error) {
-	var st unix.Stat_t
-	if err := unix.Lstat(p, &st); err != nil {
-		return key{}, &os.PathError{Op: "lstat", Path: p, Err: err}
-	}
-	return key{st.Size, st.Mtim.Nano(), st.Ctim.Nano(), st.Ino}, nil
-}
-
 // diskClock is the mtime the project's disk gives a file made now, so it has the disk's precision and,
 // on a network disk, the server's clock. Read it before the files' own times.
 func diskClock(root string) (int64, error) {
@@ -175,7 +188,7 @@ func diskClock(root string) (int64, error) {
 	return st.ModTime().UnixNano(), nil
 }
 
-func scanFile(p string, cached entry, now int64, hash func(string) (string, error)) (entry, error) {
+func scanFile(p string, cached entry, now int64) (entry, error) {
 	k, err := statKey(p)
 	if err != nil {
 		return entry{}, err
@@ -201,12 +214,7 @@ func scanFile(p string, cached entry, now int64, hash func(string) (string, erro
 	}
 
 	e := entry{key: k, Racy: racy}
-	if e.Binary, err = IsBinary(p); err != nil {
-		return entry{}, err
-	}
-	if e.Binary {
-		e.Sha256, err = hash(p)
-	}
+	e.Binary, err = IsBinary(p)
 	return e, err
 }
 

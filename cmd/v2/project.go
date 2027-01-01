@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/agentnativeinc/v2/internal/walk"
@@ -120,19 +119,46 @@ var validSum = regexp.MustCompile(`^([0-9a-f]{64}|unhashed:[A-Za-z0-9_-]+)$`)
 // insideProject refuses paths that aren't inside the project: older uploads recorded absolute ones, and a
 // stranger's project could name .git/hooks.
 func insideProject(p string) bool {
-	parts := strings.Split(p, "/")
-	return !strings.EqualFold(parts[0], ".v2") && !slices.ContainsFunc(parts, func(part string) bool {
-		return part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") || strings.Contains(part, `\`)
-	})
+	return filepath.IsLocal(p) && !strings.Contains(p, `\`) && !gitWontCheckOut(p, false) && !dotV2(p) && !refusedHere(p)
+}
+
+// dotV2 says whether the name p starts with reads as .v2, as ntfsDotGit reads .git: in any case, then
+// only the dots and spaces Windows drops, up to the end of the name, a backslash or a ":" (an NTFS
+// stream). Like git's protection of .git, this holds on every OS, so a project stays safe to clone on any.
+func dotV2(p string) bool {
+	if len(p) < 3 || !strings.EqualFold(p[:3], ".v2") {
+		return false
+	}
+	tail := strings.TrimLeft(p[3:], ". ")
+	return tail == "" || strings.IndexByte("/\\:", tail[0]) >= 0
+}
+
+// v2Folder says whether a name at the top of the project in dir is its .v2 folder: spelled as one, or
+// another name Windows has for the same folder, such as its short name. A name nothing on disk answers
+// to can't be another name for .v2.
+func v2Folder(dir string) func(top string) bool {
+	v2, v2Err := os.Lstat(filepath.Join(dir, ".v2"))
+	same := map[string]bool{}
+	return func(top string) bool {
+		if dotV2(top) {
+			return true
+		}
+		if is, ok := same[top]; ok {
+			return is
+		}
+		fi, err := os.Lstat(filepath.Join(dir, top))
+		same[top] = err == nil && v2Err == nil && os.SameFile(fi, v2)
+		return same[top]
+	}
 }
 
 // writable is insideProject, and it also refuses going through anything that isn't a real folder,
 // so a link can't send a write somewhere else, like .git/config.
 func writable(dir, p string) bool {
-	if !insideProject(p) {
+	parts := strings.Split(p, "/")
+	if !insideProject(p) || v2Folder(dir)(parts[0]) {
 		return false
 	}
-	parts := strings.Split(p, "/")
 	here := dir
 	for i, part := range parts {
 		here = filepath.Join(here, part)

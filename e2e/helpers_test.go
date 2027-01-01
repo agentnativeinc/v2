@@ -13,8 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -25,9 +27,22 @@ func runBin(t *testing.T, binary, dir string, env []string, args ...string) (str
 	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(os.Environ(), withWindowsHome(env)...)
 	out, _ := cmd.CombinedOutput()
 	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// withWindowsHome adds, for a HOME in env, the variables Windows reads instead: Go's UserHomeDir
+// reads USERPROFILE there, UserConfigDir (where the login lives) APPDATA, and UserCacheDir LOCALAPPDATA.
+func withWindowsHome(env []string) []string {
+	if runtime.GOOS != "windows" {
+		return env
+	}
+	home := envValue(env, "HOME")
+	if home == "" {
+		return env
+	}
+	return append([]string{"USERPROFILE=" + home, "APPDATA=" + home, "LOCALAPPDATA=" + home}, env...)
 }
 
 // v2 runs the binary under test in dir and returns combined output and exit code.
@@ -255,6 +270,7 @@ func commentForm(t *testing.T, fields map[string]string, drawing []byte) (*bytes
 // run after that one.
 func stopAt(t *testing.T, env []string, match string, after bool) []string {
 	t.Helper()
+	skipOnWindows(t, "uses a shell git shim")
 	gitBin, err := exec.LookPath("git")
 	must(t, err)
 	shim := t.TempDir()
@@ -267,4 +283,85 @@ func stopAt(t *testing.T, env []string, match string, after bool) []string {
 	}
 	must(t, os.WriteFile(filepath.Join(shim, "git"), []byte(script+"exec "+gitBin+" \"$@\"\n"), 0o755))
 	return append(slices.Clone(env), "PATH="+shim+":"+os.Getenv("PATH"))
+}
+
+const toolShimSource = `package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+func main() {
+	if dump := os.Getenv("V2_SHIM_DUMP"); dump != "" {
+		_ = os.WriteFile(dump, []byte(os.Getenv("CODEX_HOME")+"|"+strings.Join(os.Args[1:], " ")), 0o644)
+		os.Exit(1)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		os.Exit(1)
+	}
+	b, err := os.ReadFile(self + ".target")
+	if err != nil {
+		os.Exit(1)
+	}
+	target := strings.TrimSpace(string(b))
+	if lockFile := os.Getenv("V2_SHIM_PAUSE_LOCK"); lockFile != "" {
+		if f, err := os.OpenFile(lockFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); err == nil {
+			_ = f.Close()
+			releaseFile := os.Getenv("V2_SHIM_PAUSE_RELEASE")
+			deadline := time.Now().Add(15 * time.Second)
+			for releaseFile != "" && time.Now().Before(deadline) {
+				if _, err := os.Stat(releaseFile); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	}
+	cmd := exec.Command(target, os.Args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Env = os.Environ()
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.ExitCode())
+		}
+		os.Exit(1)
+	}
+}
+`
+
+var (
+	toolShimOnce  sync.Once
+	toolShimBytes []byte
+)
+
+func installToolShim(t *testing.T, dir, tool, target string) {
+	t.Helper()
+	toolShimOnce.Do(func() {
+		srcDir := filepath.Join(binDir, "toolshim-src")
+		src := filepath.Join(srcDir, "main.go")
+		outBin := filepath.Join(binDir, "toolshim"+exe)
+		if err := os.MkdirAll(srcDir, 0o755); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(src, []byte(toolShimSource), 0o644); err != nil {
+			panic(err)
+		}
+		if out, err := exec.Command("go", "build", "-o", outBin, src).CombinedOutput(); err != nil {
+			panic(string(out))
+		}
+		b, err := os.ReadFile(outBin)
+		if err != nil {
+			panic(err)
+		}
+		toolShimBytes = b
+	})
+	dst := filepath.Join(dir, tool+exe)
+	must(t, os.WriteFile(dst, toolShimBytes, 0o755))
+	must(t, os.WriteFile(dst+".target", []byte(target+"\n"), 0o644))
 }

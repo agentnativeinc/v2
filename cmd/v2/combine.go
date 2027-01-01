@@ -39,6 +39,9 @@ func combine(dir, start, tipRef, said, theirs, owner string) error {
 	if err := noteClash(dir, sides, both, theirs); err != nil {
 		return undo(err)
 	}
+	if err := roomToMove(dir, "sync", sides[1], settled); err != nil {
+		return undo(err)
+	}
 	// Written before media is fetched into temporary files, so a run stopped from here on is finished
 	// or undone, temporary files and all.
 	mark, err := halfway(dir)
@@ -316,9 +319,10 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if err != nil {
 		return err
 	}
+	current := sides[1]
 	if fetched == nil {
 		dropTemps(dir, sides[0], sides[1], sides[2], settled)
-		fetched, err = fetchMedia(dir, "finish the sync", sides[1], settled)
+		current, fetched, err = fetchRest(dir, sides, settled)
 		defer removeTemps(fetched)
 		if err != nil {
 			return err
@@ -347,13 +351,16 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	if _, err := gitx.Run(dir, "add", "--", commitFile, assetsFile); err != nil {
 		return err
 	}
-	if err := removeMedia(dir, sides[1], settled); err != nil {
-		return err
+	stoppedAt := func(path string, err error) error {
+		return fmt.Errorf("sync stopped halfway at %s: %w; run `v2 sync` again to finish it", path, err)
+	}
+	if path, err := removeMedia(dir, current, settled); err != nil {
+		return stoppedAt(path, err)
 	}
 	placed := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return fmt.Errorf("sync stopped halfway at %s: %w; run `v2 sync` again to finish it", path, err)
+			return stoppedAt(path, err)
 		}
 		placed[path] = settled[path].Sha256
 	}
@@ -405,6 +412,51 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	}
 	fmt.Printf("%s. Your changes and theirs are both in the files now.\n%s, then `v2 save` and `v2 push`\n", said, how)
 	return nil
+}
+
+func refuseMediaMadeSince(media, ours, theirs map[string]asset) error {
+	var dirty []string
+	for _, p := range slices.Sorted(maps.Keys(media)) {
+		dirty = appendUnmoved(dirty, p, media[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
+	}
+	return refuseLosing(dirty, "finish the sync", "sync")
+}
+
+// addOnDisk adds to media what the folder has now, media or text, at each path of named that media lacks.
+func addOnDisk(dir string, media, named map[string]asset) error {
+	for p := range named {
+		if _, ok := media[p]; ok {
+			continue
+		}
+		sum, err := store.Hash(filepath.Join(dir, p))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		media[p] = asset{Sha256: sum}
+	}
+	return nil
+}
+
+func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) (map[string]asset, map[string]string, error) {
+	media, err := diskMedia(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Text written over a video since isn't media on disk, and would be replaced all the same.
+	if err := addOnDisk(dir, media, settled); err != nil {
+		return nil, nil, err
+	}
+	if err := refuseMediaMadeSince(media, sides[1], sides[2]); err != nil {
+		return nil, nil, err
+	}
+	if err := roomToMove(dir, "finish the sync", media, settled); err != nil {
+		return nil, nil, err
+	}
+	fetched, err := fetchMedia(dir, "finish the sync", media, settled)
+	return media, fetched, err
 }
 
 // settleMedia combines two sides' media with the version they both came from, path by path: what one
@@ -578,47 +630,70 @@ func undoSync(dir string) error {
 		return err
 	}
 	defer unlock()
-	if !merging(dir) {
-		tip, said := stopped(dir)
-		if said == "" && stoppedMove(dir) == "sync" {
-			return undoMove(dir)
-		}
-		if said == "" {
-			return errors.New("nothing changed: no sync is under way, so there is nothing to undo")
-		}
-		if err := abandon(dir, tip); err != nil {
-			return err
-		}
-		return undone(dir)
+	tip, said := stopped(dir)
+	switch again := stoppedMove(dir); {
+	case merging(dir):
+		return undoMerge(dir, "MERGE_HEAD")
+	case again == undoAgain:
+		return undoMerge(dir, moveTargets(dir)[0])
+	case said == "" && again == "sync":
+		return undoMove(dir)
+	case said == "":
+		return errors.New("nothing changed: no sync is under way, so there is nothing to undo")
 	}
-	sides, settled, _, err := mediaSides(dir, "MERGE_HEAD")
+	if err := abandon(dir, tip); err != nil {
+		return err
+	}
+	return undone(dir)
+}
+
+const undoAgain = "sync --undo"
+
+// undoMerge undoes git's merge of theirs, then puts the media back. Git goes first because it refuses
+// over text edited since, and then no media may have changed.
+func undoMerge(dir, theirs string) error {
+	sides, settled, _, err := mediaSides(dir, theirs)
 	if err != nil {
 		return err
 	}
 	ours := sides[1]
 	// What is on disk may be either side's, or a render made since: hash it, rather than trust a record.
 	current := map[string]asset{}
-	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours))) {
-		if sum, err := store.Hash(filepath.Join(dir, p)); err == nil {
-			current[p] = asset{Sha256: sum}
-		}
+	either := maps.Clone(ours)
+	maps.Copy(either, sides[2])
+	if err := addOnDisk(dir, current, either); err != nil {
+		return fmt.Errorf("nothing undone: %w", err)
+	}
+	if err := refuseUndoOver(current, ours, sides[2]); err != nil {
+		return err
 	}
 	dropTemps(dir, sides[0], sides[1], sides[2], settled)
+	if err := roomToMove(dir, "undo the sync", current, ours); err != nil {
+		return err
+	}
 	fetched, err := fetchMedia(dir, "undo the sync", current, ours)
 	defer removeTemps(fetched)
 	if err != nil {
 		return err
 	}
-	if _, err := gitx.Run(dir, "merge", "--abort"); err != nil {
-		return err
+	if merging(dir) {
+		if err := startMove(dir, undoAgain, theirs); err != nil {
+			return err
+		}
+		if _, err := gitx.Run(dir, "merge", "--abort"); err != nil {
+			return errors.Join(err, endMove(dir))
+		}
 	}
-	if err := removeMedia(dir, current, ours); err != nil {
-		return err
+	stoppedAt := func(path string, err error) error {
+		return fmt.Errorf("undoing the sync stopped halfway at %s; run `v2 %s` again to finish it: %w", path, undoAgain, err)
+	}
+	if path, err := removeMedia(dir, current, ours); err != nil {
+		return stoppedAt(path, err)
 	}
 	placed := map[string]string{}
 	for path, tmp := range fetched {
 		if err := os.Rename(tmp, filepath.Join(dir, path)); err != nil {
-			return err
+			return stoppedAt(path, err)
 		}
 		placed[path] = ours[path].Sha256
 	}
@@ -628,21 +703,45 @@ func undoSync(dir string) error {
 	if mark, err := halfway(dir); err == nil {
 		_ = os.Remove(mark)
 	}
+	if err := endMove(dir); err != nil {
+		return err
+	}
 	if err := undoOwn(dir); err != nil {
 		return err
 	}
 	return undone(dir)
 }
 
-// undoMove puts the files a sync was moving when it was stopped back to HEAD's.
+func refuseUndoOver(current, ours, theirs map[string]asset) error {
+	var made []string
+	for _, p := range slices.Sorted(maps.Keys(current)) {
+		if sum := current[p].Sha256; sum != ours[p].Sha256 && sum != theirs[p].Sha256 {
+			made = append(made, p)
+		}
+	}
+	if len(made) == 0 {
+		return nil
+	}
+	return fmt.Errorf("nothing undone: undoing the sync would replace media made since that isn't saved:\n  %s\nTo keep a file, move it out of the folder; to drop it, delete it. Then run `v2 %s` again", strings.Join(firstTen(made), "\n  "), undoAgain)
+}
+
 func undoMove(dir string) error {
+	if err := refuseUnmoved(dir, "undo the sync", undoAgain); err != nil {
+		return err
+	}
 	if err := settleOwn(dir); err != nil {
 		return err
 	}
-	if err := refuseUnmoved(dir, "undo the sync", "sync --undo"); err != nil {
-		return err
+	if stoppedMove(dir) != "" {
+		if err := moveBackToUnsaved(dir, "undo the sync"); err != nil {
+			return err
+		}
 	}
-	if err := moveTo(dir, "HEAD", "undo the sync", "sync"); err != nil {
+	return undone(dir)
+}
+
+func moveBackToUnsaved(dir, what string) error {
+	if err := moveTo(dir, "HEAD", what, "sync"); err != nil {
 		return err
 	}
 	if err := dropRefs(dir, syncRefs); err != nil {
@@ -651,7 +750,7 @@ func undoMove(dir string) error {
 	if err := endMove(dir); err != nil {
 		return err
 	}
-	return undone(dir)
+	return undoOwn(dir)
 }
 
 func undone(dir string) error {
@@ -659,6 +758,7 @@ func undone(dir string) error {
 	if err != nil {
 		return err
 	}
+	dropKept(dir)
 	fmt.Printf("undid the sync: this folder is as it was at %s, before `v2 sync`\n", versionName(currentBranch(dir), tagOf(here)))
 	return nil
 }

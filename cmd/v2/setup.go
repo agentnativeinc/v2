@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -30,7 +29,7 @@ const (
 	officialPluginKey     = "v2@" + officialMarketplace
 	pluginMarketplaceRepo = "agentnativeinc/v2"
 	pluginRepoURL         = "https://github.com/" + pluginMarketplaceRepo
-	claudePluginCmd       = "/plugin install v2 --marketplace " + pluginMarketplaceRepo
+	claudePluginTip       = "For the sign-in notice and /v2:login, ask Claude Code to run `v2 setup`, then start a new session."
 	defaultAgentTimeout   = 25 * time.Second
 	defaultSetupBudget    = 45 * time.Second
 	cliWaitDelay          = 2 * time.Second
@@ -104,6 +103,16 @@ type agentTarget struct {
 	detectDirs []string
 	skillPath  string
 	syncTarget func(content string, refresh bool) (syncResult, error)
+
+	cli, cliExtra string
+}
+
+func (t agentTarget) present(home string) bool {
+	return anyDirExists(t.detectDirs) || t.cli != "" && findAgentCLI(t.cli, home, t.cliExtra) != ""
+}
+
+func presentAgents(home string, targets []agentTarget, known []string) []agentTarget {
+	return slices.DeleteFunc(targets, func(t agentTarget) bool { return slices.Contains(known, t.name) || !t.present(home) })
 }
 
 func setupCmd() *cobra.Command {
@@ -161,6 +170,8 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 		{
 			name:       "Claude Code",
 			detectDirs: []string{claudeRoot},
+			cli:        "claude",
+			cliExtra:   claudeExtraCLI(),
 			skillPath:  filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncClaudeTarget(runner, claudeRoot, home, filepath.Join(claudeRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -169,6 +180,8 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 		{
 			name:       "Codex",
 			detectDirs: []string{codexRoot},
+			cli:        "codex",
+			cliExtra:   codexExtraCLI(),
 			skillPath:  filepath.Join(codexRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncCodexTarget(runner, codexRoot, home, filepath.Join(codexRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -186,6 +199,7 @@ func agentTargets(home string, fallback agentTarget, runner *cliRunner) []agentT
 				filepath.Join(home, ".gemini", "antigravity-cli"),
 				filepath.Join(home, ".gemini", "antigravity"),
 			},
+			cli:       "agy",
 			skillPath: filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"),
 			syncTarget: func(content string, refresh bool) (syncResult, error) {
 				return syncAntigravityTarget(runner, geminiConfigRoot, home, filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md"), content, fallback, refresh)
@@ -396,21 +410,25 @@ func inspectClaudePlugin(claudeRoot string) claudePluginInfo {
 	return claudePluginInfo{state: pluginNone}
 }
 
+// claudeExtraCLI is the claude running this session. Claude Desktop keeps its own copy off PATH.
+func claudeExtraCLI() string {
+	path := os.Getenv("CLAUDE_CODE_EXECPATH")
+	if path == "" {
+		path = processPath(os.Getenv("CLAUDE_PID"))
+	}
+	if name := strings.ToLower(filepath.Base(path)); name != "claude" && name != "claude.exe" {
+		return ""
+	}
+
+	return path
+}
+
 func codexExtraCLI() string {
 	if runtime.GOOS == "darwin" {
 		return macOSCodexCLI
 	}
 
 	return ""
-}
-
-func isExecutableFile(path string) bool {
-	if path == "" {
-		return false
-	}
-	info, err := os.Stat(path)
-
-	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
 }
 
 func findAgentCLI(name, home, extraPath string) string {
@@ -423,8 +441,8 @@ func findAgentCLI(name, home, extraPath string) string {
 		extraPath,
 	}
 	for _, candidate := range candidates {
-		if isExecutableFile(candidate) {
-			return candidate
+		if path, runnable := exec.LookPath(candidate); runnable == nil {
+			return path
 		}
 	}
 
@@ -493,18 +511,7 @@ func (r *cliRunner) run(bin string, envOverrides map[string]string, args ...stri
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = buildCLIEnv(envOverrides)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
-		return err
-	}
+	killTreeOnCancel(cmd)
 	cmd.WaitDelay = cliWaitDelay
 	err := cmd.Run()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -534,10 +541,12 @@ func claudeCLIEnv(home string) map[string]string {
 	}
 }
 
+// codexCLIEnv names the Codex home v2 reads, so codex installs there too: on Windows codex finds its
+// home from the user profile, not HOME.
 func codexCLIEnv(home string) map[string]string {
 	return map[string]string{
 		"HOME":       home,
-		"CODEX_HOME": os.Getenv("CODEX_HOME"),
+		"CODEX_HOME": codexRootDir(home),
 	}
 }
 
@@ -638,11 +647,11 @@ func printInstalledPluginStatus(agentName, key, skillPath string, removed bool) 
 	fmt.Printf("%s: installed plugin (%s)\n", agentName, key)
 }
 
-func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback agentTarget, refresh bool) (syncResult, error) {
+func syncSkillFallback(agentName, skillPath, content, pluginTip string, fallback agentTarget, refresh bool) (syncResult, error) {
 	if targetLinksFallback(skillPath, fallback.skillPath) {
 		return syncResult{
 			needsSharedFallback: true,
-			sharedPluginTip:     pluginCmd,
+			sharedPluginTip:     pluginTip,
 		}, nil
 	}
 
@@ -654,7 +663,7 @@ func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback
 
 	if refresh {
 		if status == "installed" {
-			return syncResult{pluginTip: pluginCmd}, nil
+			return syncResult{pluginTip: pluginTip}, nil
 		}
 		return syncResult{}, nil
 	}
@@ -662,7 +671,7 @@ func syncSkillFallback(agentName, skillPath, content, pluginCmd string, fallback
 		return syncResult{}, nil
 	}
 
-	return syncResult{pluginTip: pluginCmd}, nil
+	return syncResult{pluginTip: pluginTip}, nil
 }
 
 func printSkillFallbackStatus(agentName, skillPath, status string, refresh bool) {
@@ -683,7 +692,7 @@ func syncActiveClaudePlugin(runner *cliRunner, claudeRoot, home, skillPath strin
 	removed, removeErr := removeManagedSkillFile(skillPath)
 
 	updated := false
-	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" && info.marketplace == officialMarketplace {
+	if claudeBin := findAgentCLI("claude", home, claudeExtraCLI()); claudeBin != "" && info.marketplace == officialMarketplace {
 		env := claudeCLIEnv(home)
 		if runner.run(claudeBin, env, "plugin", "marketplace", "update", info.marketplace) == nil {
 			if runner.run(claudeBin, env, "plugin", "update", info.key, "--scope", "user") == nil {
@@ -727,7 +736,7 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 		return syncResult{}, nil
 	}
 
-	if claudeBin := findAgentCLI("claude", home, ""); claudeBin != "" {
+	if claudeBin := findAgentCLI("claude", home, claudeExtraCLI()); claudeBin != "" {
 		env := claudeCLIEnv(home)
 		if err := runner.run(claudeBin, env, "plugin", "install", "v2", "--marketplace", pluginMarketplaceRepo, "--scope", "user"); err != nil {
 			printPluginFailure("Claude Code", err)
@@ -738,7 +747,7 @@ func syncClaudeTarget(runner *cliRunner, claudeRoot, home, skillPath, content st
 		}
 	}
 
-	return syncSkillFallback("Claude Code", skillPath, content, claudePluginCmd, fallback, refresh)
+	return syncSkillFallback("Claude Code", skillPath, content, claudePluginTip, fallback, refresh)
 }
 
 func readCodexConfig(configPath string) (codexConfig, bool) {
@@ -1011,6 +1020,10 @@ func updateOfficialCodexPlugin(runner *cliRunner, codexBin, codexRoot, home stri
 
 func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info codexPluginInfo) error {
 	env := codexCLIEnv(home)
+	// codex refuses a CODEX_HOME that doesn't exist, as it doesn't before codex first runs. It keeps its login there.
+	if err := os.MkdirAll(env["CODEX_HOME"], 0o700); err != nil {
+		return err
+	}
 	if !info.marketplaceLocal {
 		if err := runner.run(codexBin, env, "plugin", "marketplace", "add", pluginMarketplaceRepo); err != nil {
 			return err
@@ -1332,14 +1345,21 @@ func runSetup(refresh bool) error {
 	}
 
 	fallback := fallbackTarget(home)
-	targets := agentTargets(home, fallback, newCLIRunner())
+	targets := presentAgents(home, agentTargets(home, fallback, newCLIRunner()), nil)
 	if refresh {
 		err = refreshSetup(targets, fallback)
 	} else {
 		err = installSetup(targets, fallback)
 	}
-	_ = markSetUp(version) // a setup that failed has said why, and v2 setup tries again
+	names := make([]string, len(targets))
+	for i, t := range targets {
+		names[i] = t.name
+	}
+	_ = markSetUp(version, names)
 
+	if pathErr := putOnPath(home); pathErr != nil {
+		err = errors.Join(err, fmt.Errorf("couldn't add v2 to your PATH: %w", pathErr))
+	}
 	return err
 }
 
@@ -1421,17 +1441,12 @@ func syncTarget(target agentTarget, content string, fallback agentTarget, refres
 
 func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
-	concreteMatched := 0
 	needsSharedFallback := false
 	pluginTip := ""
 	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
-		if !anyDirExists(target.detectDirs) {
-			continue
-		}
-		concreteMatched++
 		res, err := syncTarget(target, content, fallback, true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
@@ -1448,7 +1463,7 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 		}
 	}
 
-	if concreteMatched > 0 {
+	if len(targets) > 0 {
 		status, err := syncFallbackAfterConcrete(fallback, content, needsSharedFallback, true)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
@@ -1465,7 +1480,7 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 	}
 
 	if pluginTip != "" {
-		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
+		fmt.Println(pluginTip)
 	}
 
 	return errors.Join(errs...)
@@ -1473,17 +1488,12 @@ func refreshSetup(targets []agentTarget, fallback agentTarget) error {
 
 func installSetup(targets []agentTarget, fallback agentTarget) error {
 	content := setupSkillContent()
-	matched := 0
 	needsSharedFallback := false
 	pluginTip := ""
 	sharedPluginTip := ""
 	var errs []error
 
 	for _, target := range targets {
-		if !anyDirExists(target.detectDirs) {
-			continue
-		}
-		matched++
 		res, err := syncTarget(target, content, fallback, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", target.name, err))
@@ -1500,7 +1510,7 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 		}
 	}
 
-	if matched == 0 {
+	if len(targets) == 0 {
 		res, err := syncTarget(fallback, content, fallback, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", fallback.name, err))
@@ -1517,7 +1527,7 @@ func installSetup(targets []agentTarget, fallback agentTarget) error {
 	}
 
 	if pluginTip != "" {
-		fmt.Printf("In Claude Code, run %s for the sign-in notice and /v2:login.\n", pluginTip)
+		fmt.Println(pluginTip)
 	}
 	if _, err := readLogin(); err != nil {
 		fmt.Println("Run `v2 login` to sign in.")

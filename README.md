@@ -14,6 +14,46 @@ macOS and Linux:
 curl -fsSL https://v2.video/install.sh | sh
 ```
 
+The installer also sets v2 up in every coding agent it finds (Claude Code, Codex, Cursor, OpenCode, Antigravity), so there is nothing to run after it.
+
+### Windows x64
+
+v2 runs natively, without WSL. It needs Git for Windows and ffmpeg: run `winget install -s winget Git.Git Gyan.FFmpeg`, then open a new terminal. A coding agent keeps the PATH it started with, so restart it from there too.
+
+In PowerShell (from Git Bash or cmd.exe, type `powershell` first):
+
+```powershell
+irm https://v2.video/install.ps1 | iex
+```
+
+Like the macOS installer, it puts `v2.exe` in `%USERPROFILE%\.local\bin`, adds that to your PATH and sets up your coding agents.
+
+Where PowerShell can't run it, paste this into cmd.exe:
+
+```bat
+set "v2dl=%TEMP%\v2-download-%RANDOM%%RANDOM%"
+mkdir "%v2dl%" && cd /d "%v2dl%" && curl.exe -fLO https://v2.video/releases/latest/v2-windows-amd64.zip && curl.exe -fLO https://v2.video/releases/latest/checksums.txt && certutil -hashfile v2-windows-amd64.zip SHA256 | findstr /x /r "[0-9a-f][0-9a-f]*" > sha256.txt
+if not exist "%USERPROFILE%\.local\bin" mkdir "%USERPROFILE%\.local\bin"
+cd /d "%v2dl%" && for /f %h in (sha256.txt) do for /f "delims=" %l in (checksums.txt) do if /i "%l"=="%h  v2-windows-amd64.zip" (tar -xf v2-windows-amd64.zip -C "%USERPROFILE%\.local\bin" && "%USERPROFILE%\.local\bin\v2.exe" setup --refresh)
+```
+
+It downloads into a new folder and stops at the first error. The last line installs only when a line of `checksums.txt` is exactly the download's SHA-256, two spaces and its name.
+
+`setup` adds v2 to your PATH and sets up your coding agents. Open a new terminal, and restart your coding agent, to call it as `v2`.
+
+### Windows: build from source
+
+You don't need this to use v2. Building it also needs Go and Node: run `winget install -s winget GoLang.Go OpenJS.NodeJS.LTS`, then open a new PowerShell and run:
+
+```powershell
+git clone https://github.com/agentnativeinc/v2 v2-src
+cd v2-src\web; npm ci; npm run build; cd ..
+go build -o "$HOME\.local\bin\v2.exe" ./cmd/v2
+& "$HOME\.local\bin\v2.exe" setup --refresh
+```
+
+The last line puts v2 on your PATH and sets up your coding agents, as the installer does.
+
 v2 needs git and ffmpeg. Releases are signed, and `v2 update` checks the signature before it replaces itself.
 
 ## Use

@@ -5,6 +5,8 @@ const (
 	ReleaseFile = "v2-macos.zip"
 	// Opener opens a URL in the browser.
 	Opener = "open"
+	// ReleaseMember is v2's name inside ReleaseFile.
+	ReleaseMember = "v2"
 )
 
 var installs = map[string]string{"git": "xcode-select --install", "ffmpeg": "brew install ffmpeg"}

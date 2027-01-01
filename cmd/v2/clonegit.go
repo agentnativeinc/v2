@@ -232,12 +232,14 @@ const maxTarget = 1023
 // refusedTree says why v2 won't write rev's tree into a folder, or "" when it will: a path git won't
 // check out, a file in .v2 that isn't one of v2's own records, or a symlink that doesn't stay inside
 // the project. This is the one rule, which save, clone, sync, switch, restore and the site's
-// proof.ts refused() all read. docs/decisions.md lists it.
+// proof.ts refused() all read. docs/decisions.md lists it. On Windows it also refuses a name Windows
+// can't hold, which the site doesn't: the project is fine everywhere else.
 func refusedTree(dir, rev string) (string, error) {
 	entries, err := lsTree(dir, rev)
 	if err != nil {
 		return "", err
 	}
+	isV2 := v2Folder(dir)
 	for _, e := range entries {
 		if gitWontCheckOut(e.path, e.mode == "120000") {
 			return fmt.Sprintf("git won't check out %q", e.path), nil
@@ -245,8 +247,11 @@ func refusedTree(dir, rev string) (string, error) {
 		// On exFAT the Mac writes ._name next to each of v2's records, and v0.9.2 saved them.
 		top, rest, _ := strings.Cut(e.path, "/")
 		macFile := walk.AppleDouble(e.path) && !strings.Contains(rest, "/")
-		if strings.EqualFold(top, ".v2") && !slices.Contains(v2Records, e.path) && !macFile {
+		if isV2(top) && !slices.Contains(v2Records, e.path) && !macFile {
 			return e.path + " is inside .v2, where only v2's own records belong", nil
+		}
+		if refusedHere(e.path) {
+			return fmt.Sprintf("%q is a name Windows can't hold", e.path), nil
 		}
 		if e.mode != "120000" {
 			continue
@@ -285,10 +290,13 @@ func refusedLink(p, target string) string {
 		}
 	}
 	inside := path.Join(path.Dir(p), target)
-	if path.IsAbs(target) || inside == ".." || strings.HasPrefix(inside, "../") {
+	// Windows reads a backslash or a drive (C: or C:/) in a target as a way out, so both are refused on
+	// every OS: the project may be cloned on Windows later.
+	drive := len(target) >= 2 && target[1] == ':' && ('a' <= target[0]|0x20 && target[0]|0x20 <= 'z')
+	if path.IsAbs(target) || inside == ".." || strings.HasPrefix(inside, "../") || strings.Contains(target, `\`) || drive {
 		return outside
 	}
-	if top, _, _ := strings.Cut(inside, "/"); strings.EqualFold(top, ".git") || strings.EqualFold(top, ".v2") {
+	if top, _, _ := strings.Cut(inside, "/"); hfsDot(top, "git") || ntfsDotGit(top) || dotV2(top) {
 		return fmt.Sprintf("the symlink %s points into .git or .v2", p)
 	}
 	return ""

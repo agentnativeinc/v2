@@ -109,7 +109,9 @@ func serveDiff(t *testing.T, proj string) string {
 	must(t, err)
 	must(t, cmd.Start())
 	t.Cleanup(func() { // Ctrl-C, as a user stops it
-		_ = cmd.Process.Signal(os.Interrupt)
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			_ = cmd.Process.Kill() // Windows can't send Ctrl-C to another process
+		}
 		_ = cmd.Wait()
 	})
 	line, _ := bufio.NewReader(stdout).ReadString('\n') // "versions of <dir> at http://127.0.0.1:<port>/ ..."

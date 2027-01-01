@@ -38,13 +38,26 @@ func TestCommentsReachTheAgentAndCloseOnSave(t *testing.T) {
 	clean(t, proj)
 
 	// From a subfolder too, the drawing's path is one the agent can open.
-	resolved, err := filepath.EvalSymlinks(proj)
-	must(t, err)
 	out, _ := v2(t, filepath.Join(proj, "src"), nil, "comments")
-	for _, want := range []string{"c1 on v1 at 0:13.2: make this card bigger", "drawing: " + filepath.Join(resolved, ".v2/comments/c1.png"), "c2 on v1 at 0:24: hold the branch"} {
+	for _, want := range []string{"c1 on v1 at 0:13.2: make this card bigger", "c2 on v1 at 0:24: hold the branch"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("comments output lacks %q:\n%s", want, out)
 		}
+	}
+	_, afterDrawing, ok := strings.Cut(out, "drawing: ")
+	if !ok {
+		t.Fatalf("comments output lacks drawing path:\n%s", out)
+	}
+	drawingPath, _, _ := strings.Cut(afterDrawing, " (")
+	if !filepath.IsAbs(drawingPath) {
+		t.Fatalf("drawing path %q is not absolute:\n%s", drawingPath, out)
+	}
+	gotInfo, err := os.Stat(drawingPath)
+	must(t, err)
+	wantInfo, err := os.Stat(filepath.Join(proj, ".v2/comments/c1.png"))
+	must(t, err)
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("drawing path %q does not point to c1.png:\n%s", drawingPath, out)
 	}
 
 	put(t, proj, "src/edit.txt", "b")
@@ -142,7 +155,7 @@ func TestDrawingPathStaysInComments(t *testing.T) {
 	save(t, proj, "-m", "one", "--change", "one")
 	outside := filepath.Join(t.TempDir(), "precious.txt")
 	must(t, os.WriteFile(outside, []byte("keep"), 0o644))
-	climb := strings.Repeat("../", 40) + strings.TrimPrefix(outside, "/")
+	climb := strings.Repeat("../", 40) + strings.TrimPrefix(filepath.ToSlash(outside[len(filepath.VolumeName(outside)):]), "/")
 	put(t, proj, ".v2/comments/comments.json", `[{"id":"c1","version":"v1","at":1,"text":"open","drawing":"`+climb+`","created_at":"x"},`+
 		`{"id":"c2","version":"v1","at":1,"text":"done","drawing":"`+climb+`","created_at":"x","done_in":"v1"}]`)
 

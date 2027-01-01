@@ -4,14 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestThreeSaves(t *testing.T) {
@@ -92,7 +91,11 @@ func TestSaveNeedsMessageAndChanges(t *testing.T) {
 func TestSaveWeirdFileNames(t *testing.T) {
 	proj := t.TempDir()
 	newProject(t, proj)
-	for _, name := range []string{"assets/imported/take [1].mp4", "assets/imported/a*b?.mov", "assets/imported/trailing .wav "} {
+	names := []string{"assets/imported/take [1].mp4", "assets/imported/a*b?.mov", "assets/imported/trailing .wav "}
+	if runtime.GOOS == "windows" {
+		names = names[:1] // Windows allows no * or ? in a name, nor a trailing space
+	}
+	for _, name := range names {
 		writeRandom(t, filepath.Join(proj, name), 1<<20) // big enough to contain a NUL, like real media
 	}
 	save(t, proj, "-m", "x", "--change", "y")
@@ -331,14 +334,27 @@ func TestSaveDoesNotRereadAnUnchangedFileDatedInTheFuture(t *testing.T) {
 	}
 }
 
-// lastRead is the file's access time, which the disk moves on a read while it is older than the mtime.
-func lastRead(t *testing.T, path string) int64 {
-	t.Helper()
-	var st unix.Stat_t
-	if err := unix.Stat(path, &st); err != nil {
-		t.Fatal(err)
+func TestSaveRecordsTheSizeOfAFileChangedDuringIt(t *testing.T) {
+	proj := t.TempDir()
+	newProject(t, proj)
+	long, voice := filepath.Join(proj, "assets/imported/a.mp4"), filepath.Join(proj, "assets/imported/b.wav")
+	writeRandom(t, voice, 1000)
+	put(t, proj, "assets/imported/a.mp4", "")
+	must(t, os.Truncate(long, 512<<20))
+
+	cmd := exec.Command(bin, "save", "-m", "x", "--prompt", "p", "--change", "y")
+	cmd.Dir, cmd.Env = proj, append(os.Environ(), gitIdentity...)
+	must(t, cmd.Start())
+	waitUntil(t, 10*time.Second, func() bool {
+		copying, _ := filepath.Glob(filepath.Join(proj, ".v2/objects/.tmp-*"))
+		return len(copying) > 0
+	}, func() string { return "the save never stored a.mp4" })
+	changed := writeRandom(t, voice, 5000)
+	must(t, cmd.Wait())
+
+	if got := assets(t, proj)["assets/imported/b.wav"]; got.Sha256 != sum(changed) || got.Size != 5000 {
+		t.Fatalf("saved b.wav as %+v, want 5000 bytes with hash %s", got, sum(changed))
 	}
-	return st.Atim.Nano()
 }
 
 // On a drive that can't hold extended attributes (exFAT, FAT) the Mac keeps them in a ._ file next to
@@ -614,6 +630,6 @@ func TestFailedInitAndLockEdgeCases(t *testing.T) {
 
 	lockPath := filepath.Join(proj, ".v2", ".lock")
 	must(t, os.Remove(lockPath))
-	must(t, syscall.Mkfifo(lockPath, 0o644))
+	makeNonRegularLock(t, lockPath)
 	refused(t, proj, []string{"save", "-m", "v2", "--prompt", "p", "--change", "c"}, "is not a regular file")
 }

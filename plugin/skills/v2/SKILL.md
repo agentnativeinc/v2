@@ -15,10 +15,11 @@ v2 versions finished videos and their source edits, not general software project
 
 ## 2. Install `v2` if needed, then read `v2 guide`
 
-Check whether `v2` is on PATH with `command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"`. If it prints `on-path`, always call bare `v2` (never its full path) so one `["v2"]` permission rule matches across sessions. If it prints a file path instead, call that resolved absolute path—never `~` or `$HOME`, which breaks prefix matching.
+Check whether `v2` is on PATH with `command -v v2 >/dev/null && echo on-path || ls "$HOME/.local/bin/v2"`. If it prints `on-path`, always call bare `v2` (never its full path) so one `["v2"]` permission rule matches across sessions. If it prints a file path instead, call that resolved absolute path—never `~` or `$HOME`, which breaks prefix matching. In PowerShell, check with `if (Get-Command v2 -ErrorAction SilentlyContinue) { 'on-path' } else { (Resolve-Path "$HOME\.local\bin\v2.exe").Path }`, and call a path as `& "<path>" guide`, since it may hold spaces.
 
 - If `v2` is installed, run `v2 guide` and read all of it before any other `v2` command.
-- If `v2` is missing, tell the user in one line that you are installing `v2` and run `curl -fsSL https://v2.video/install.sh | sh`. If a sandbox or network error blocks the install, rerun that exact command outside the sandbox through the host's own permission prompt (do not suggest a standing `prefix_rule` for the install command). After it installs, repeat the check above and run `v2 guide` using bare `v2` or that resolved path. If installing `v2` still fails (offline, non-interactive host, or user declined), still finish the video and end with the step 7 "Not saved in v2" line, listing `curl -fsSL https://v2.video/install.sh | sh` before `v2 init`.
+- If `v2` is missing, tell the user in one line that you are installing `v2`. On macOS and Linux, run `curl -fsSL https://v2.video/install.sh | sh`. If a sandbox or network error blocks the install, rerun that exact command outside the sandbox through the host's own permission prompt (do not suggest a standing `prefix_rule` for the install command). After it installs, repeat the check above and run `v2 guide` using bare `v2` or that resolved path. If installing `v2` still fails (offline, non-interactive host, or user declined), still finish the video and end with the step 7 "Not saved in v2" line, listing `curl -fsSL https://v2.video/install.sh | sh` (on Windows, the PowerShell installer line below) before `v2 init`.
+- On Windows, run `irm https://v2.video/install.ps1 | iex` in PowerShell, or `curl -fsSL https://v2.video/install.sh | sh` in Git Bash. If git or ffmpeg is missing, run `winget install -s winget Git.Git Gyan.FFmpeg` first and let it finish.
 
 The user already installed the v2 plugin, so installing the `v2` CLI directly skips a redundant prompt. `v2 guide` prints the exact rules for the installed version. Run `v2 update` if `guide` is unknown, or read the `v2` section of `AGENTS.md` in any v2 project as a fallback.
 
@@ -43,7 +44,7 @@ Before rendering a new folder, lay files out per `v2 guide`: `out/` for the rend
 
 After every request that changed the video, render it and run `v2 save` per `v2 guide`. Never save when the video did not change, such as for questions, plans, or failed renders.
 
-Right after saving the finished video (not after the pre-edit backup v1 of an existing video), check whether this computer is already signed in by running `test -f "$HOME/Library/Application Support/v2/login.json" || test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
+Right after saving the finished video (not after the pre-edit backup v1 of an existing video), check whether this computer is already signed in with the check for its OS only: on macOS `test -f "$HOME/Library/Application Support/v2/login.json"`, on Linux `test -f "${XDG_CONFIG_HOME:-$HOME/.config}/v2/login.json"`, on Windows `test -f "$APPDATA/v2/login.json"` in Git Bash or `Test-Path "$env:APPDATA\v2\login.json"` in PowerShell. If not signed in, run step 5 before deciding whether to push so the user connects their account on their first video without waiting for a push failure. Do not pitch or mention hosting when asking them to sign in.
 
 Then decide whether to run `v2 push`:
 

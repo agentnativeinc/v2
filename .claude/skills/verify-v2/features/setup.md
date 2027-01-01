@@ -4,9 +4,10 @@
 
 ## Sub-features
 
-- `setup`: installs or updates the plugin for each agent whose folder exists (`~/.claude`, `~/.codex`, `~/.gemini/config` or `~/.gemini/antigravity`), else writes `skills/v2/SKILL.md`.
+- `setup`: installs or updates the plugin for each agent whose folder exists (`~/.claude`, `~/.codex`, `~/.gemini/config` or `~/.gemini/antigravity`) or whose CLI (`claude`, `codex`, `agy`) is found, else writes `skills/v2/SKILL.md`.
 - A plugin that won't install: one line naming the agent command to run for the reason, then the skill goes in.
-- First command of a new version: runs `setup --refresh` once, output on stderr; a run cut short runs again next time. The version that last finished setup is in `<config dir>/v2/setup-version` (`~/Library/Application Support` on macOS, `~/.config` on Linux).
+- First command of a new version: runs `setup --refresh` once, output on stderr; a run cut short runs again next time. The version that last finished setup, then the agents it found, one per line, are in `<config dir>/v2/setup-version` (`~/Library/Application Support` on macOS, `~/.config` on Linux, `%APPDATA%` on Windows).
+- An agent installed after v2: the next command, at the same version, runs `setup --refresh` for it.
 
 ## How to get to it (user POV)
 
@@ -35,5 +36,5 @@ scripts/verify.sh run "$P" guide    # second: none
 
 ## Gotchas
 
-- `scripts/verify.sh build` makes a `dev` binary: no first-run setup.
+- `scripts/verify.sh build` makes a `dev` binary: no first-run setup, and no setup for a new agent until `v2 setup` has run once.
 - `--refresh` prints only what changed; an agent already up to date prints nothing.

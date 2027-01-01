@@ -107,8 +107,9 @@ func runSync(dir string) error {
 
 func runSyncLocked(dir string) error {
 	err := syncFolder(dir)
-	// The sides kept for media both sides changed hold until a sync gets past them.
-	if err == nil || merging(dir) {
+	_, unfinished := stopped(dir)
+	mediaPlaced := merging(dir) && unfinished == ""
+	if err == nil || mediaPlaced {
 		dropKept(dir)
 	}
 	return err
@@ -727,6 +728,9 @@ func combineOwn(dir, refs string, shared, here int, newer []siteVersion, names s
 		return err
 	}
 	fail := func(err error) error {
+		if partlyMoved := stoppedMove(dir) != ""; partlyMoved {
+			return err
+		}
 		if e := st.undo(dir); e != nil {
 			return e
 		}
@@ -983,6 +987,12 @@ func settleOwn(dir string) error {
 		return nil
 	case holds(dir, "HEAD", st.Tip):
 		return st.done(dir)
+	case stoppedMove(dir) != "":
+		const what = "finish `v2 sync`"
+		if err := refuseUnmoved(dir, what, "sync"); err != nil {
+			return err
+		}
+		return moveBackToUnsaved(dir, what)
 	}
 	return st.undo(dir)
 }
@@ -990,7 +1000,7 @@ func settleOwn(dir string) error {
 // commitUnsaved commits the folder's unsaved work, media included, the way save does but as no
 // version, so a sync can combine it like a saved version. Undoing the sync undoes it.
 func commitUnsaved(dir string) error {
-	files, err := walk.Scan(dir, func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
+	files, err := walk.Scan(dir, roomToSave(dir), func(path string) (string, error) { return store.Put(objectsDir(dir), path) })
 	if err != nil {
 		return err
 	}

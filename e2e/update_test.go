@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -24,6 +23,7 @@ var (
 	releaseKey ed25519.PrivateKey
 	oldBin     string // v0.9.0, trusting releaseKey instead of v2.video's key
 	newBin     string // v0.9.1
+	oldFlags   string
 	otherBin   string // what the other platforms' files hold, so fetching the wrong one fails
 )
 
@@ -36,9 +36,10 @@ func buildReleases(t *testing.T) {
 		if err != nil {
 			panic(err)
 		}
-		oldBin, newBin, otherBin = filepath.Join(dir, "old"), filepath.Join(dir, "new"), filepath.Join(dir, "other")
+		oldBin, newBin, otherBin = filepath.Join(dir, "old"+exe), filepath.Join(dir, "new"+exe), filepath.Join(dir, "other"+exe)
+		oldFlags = "-X main.version=v0.9.0 -X main.macOSCodexCLI= -X main.signingKey=" + base64.StdEncoding.EncodeToString(pub)
 		for path, flags := range map[string]string{
-			oldBin:   "-X main.version=v0.9.0 -X main.macOSCodexCLI= -X main.signingKey=" + base64.StdEncoding.EncodeToString(pub),
+			oldBin:   oldFlags,
 			newBin:   "-X main.version=v0.9.1 -X main.macOSCodexCLI=",
 			otherBin: "-X main.version=other-platform -X main.macOSCodexCLI=",
 		} {
@@ -47,13 +48,15 @@ func buildReleases(t *testing.T) {
 	})
 }
 
-// releaseFiles are what release.sh uploads besides the checksums: a Mac zip and bare Linux binaries.
-var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64"}
+var releaseFiles = []string{"v2-macos.zip", "v2-linux-amd64", "v2-linux-arm64", "v2-windows-amd64.zip", "v2-windows-arm64.zip"}
 
 // thisPlatform is the file this machine's v2 must download.
 func thisPlatform() string {
 	if runtime.GOOS == "darwin" {
 		return "v2-macos.zip"
+	}
+	if runtime.GOOS == "windows" {
+		return "v2-windows-" + runtime.GOARCH + ".zip"
 	}
 	return "v2-linux-" + runtime.GOARCH
 }
@@ -63,7 +66,7 @@ func zipped(t *testing.T, binary []byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
-	h := &zip.FileHeader{Name: "v2", Method: zip.Deflate}
+	h := &zip.FileHeader{Name: "v2" + exe, Method: zip.Deflate}
 	h.SetMode(0o755)
 	w, err := zw.CreateHeader(h)
 	must(t, err)
@@ -102,8 +105,8 @@ func installed(t *testing.T) (*fakeSite, []string, string, string) {
 	buildReleases(t)
 	site := startSite(t)
 	home := t.TempDir()
-	installedBin := filepath.Join(home, ".local/bin/v2")
-	link := filepath.Join(home, "bin/v2")
+	installedBin := filepath.Join(home, ".local/bin/v2"+exe)
+	link := filepath.Join(home, "bin/v2"+exe)
 	must(t, os.MkdirAll(filepath.Dir(installedBin), 0o755))
 	must(t, os.MkdirAll(filepath.Dir(link), 0o755))
 	b, _ := os.ReadFile(oldBin)
@@ -126,11 +129,31 @@ func TestUpdateReplacesTheBinary(t *testing.T) {
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("update replaced the link instead of the binary it points to")
 	}
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "up to date") {
+		t.Fatalf("second update: exit %d: %s", code, out)
+	}
+	// Checked after another command: Windows can't delete the old v2.exe while it is the one updating,
+	// so the next v2 to run removes it.
 	if entries, _ := os.ReadDir(filepath.Dir(installedBin)); len(entries) != 1 {
 		t.Fatalf("left files next to v2: %v", entries)
 	}
+}
+
+func TestBetaUpdatesToANewerRelease(t *testing.T) {
+	site, env, installedBin, _ := installed(t)
+	goBuild(installedBin, oldFlags+" -X main.version=v0.9.0-windows-beta.1a2b3c4")
+	b, _ := os.ReadFile(newBin)
+
+	publish(t, site, "v0.9.0", b, releaseKey)
 	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "up to date") {
-		t.Fatalf("second update: exit %d: %s", code, out)
+		t.Fatalf("update to the release the beta was made from: exit %d: %s", code, out)
+	}
+	publish(t, site, "v0.9.1", b, releaseKey)
+	if out, code := runBin(t, installedBin, t.TempDir(), env, "update"); code != 0 || !strings.Contains(out, "v0.9.0-windows-beta.1a2b3c4 -> v0.9.1") {
+		t.Fatalf("update: exit %d: %s", code, out)
+	}
+	if out, _ := runBin(t, installedBin, t.TempDir(), env, "--version"); out != "v2 version v0.9.1\n" {
+		t.Fatalf("after update: %q", out)
 	}
 }
 
@@ -155,6 +178,18 @@ func TestUpdateRefusesABadReleaseAndKeepsTheOldBinary(t *testing.T) {
 		}},
 		{"binary of another version", "didn't run as v0.9.2", func(site *fakeSite) {
 			publish(t, site, "v0.9.2", newer, releaseKey)
+		}},
+		{"no file for this computer", "v2 v0.9.1 has no " + thisPlatform() + " for this computer yet; nothing changed", func(site *fakeSite) {
+			publish(t, site, "v0.9.1", newer, releaseKey)
+			var sums []byte
+			for line := range strings.Lines(string(site.release["v0.9.1/checksums.txt"])) {
+				if !strings.HasSuffix(line, "  "+thisPlatform()+"\n") {
+					sums = append(sums, line...)
+				}
+			}
+			delete(site.release, "v0.9.1/"+thisPlatform())
+			site.release["v0.9.1/checksums.txt"] = sums
+			site.release["v0.9.1/checksums.txt.sig"] = ed25519.Sign(releaseKey, sums)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -227,7 +262,7 @@ func TestUpdateInstallsAndRefreshesSkills(t *testing.T) {
 	if strings.Contains(out, "Run `v2 setup`") || strings.Contains(out, "Run `v2 login`") {
 		t.Fatalf("unexpected setup/login hint during update:\n%s", out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect Claude plugin tip when Claude skill was skipped:\n%s", out)
 	}
 	if got := read(t, filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
@@ -263,7 +298,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 
 	outA, codeA := runBin(t, linkA, t.TempDir(), setupEnv(homeA, "V2_SERVER="+siteA.url), "update")
 	if codeA != 0 || !strings.Contains(outA, "Claude Code: installed") ||
-		!strings.Contains(outA, "/plugin install v2 --marketplace agentnativeinc/v2") {
+		!strings.Contains(outA, claudePluginTip) {
 		t.Fatalf("case A first update: exit %d:\n%s", codeA, outA)
 	}
 	if got := read(t, filepath.Join(homeA, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
@@ -274,7 +309,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 	if codeA2 != 0 || !strings.Contains(outA2, "up to date") {
 		t.Fatalf("case A second update: exit %d:\n%s", codeA2, outA2)
 	}
-	if strings.Contains(outA2, "Claude Code:") || strings.Contains(outA2, "/plugin install v2") {
+	if strings.Contains(outA2, "Claude Code:") || strings.Contains(outA2, claudePluginTip) {
 		t.Fatalf("case A second update should be quiet when already up to date:\n%s", outA2)
 	}
 
@@ -302,7 +337,7 @@ func TestUpdateAutoSetupCases(t *testing.T) {
 	if exists(filepath.Join(homeC, ".claude", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("case C: expected stale standalone Claude skill to be removed")
 	}
-	if strings.Contains(outC, "/plugin install v2") {
+	if strings.Contains(outC, claudePluginTip) {
 		t.Fatalf("case C: unexpected plugin tip:\n%s", outC)
 	}
 
@@ -347,7 +382,7 @@ func TestUpdateClaudePluginLifecycle(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
 		t.Fatalf("update install plugin: exit %d:\n%s", code, out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect plugin tip on direct install:\n%s", out)
 	}
 	if exists(filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")) {
@@ -387,7 +422,7 @@ func TestUpdateClaudePluginLifecycle(t *testing.T) {
 	publish(t, siteOff, "v0.9.1", b, releaseKey)
 	offEnv := setupEnv(homeOff, "V2_SERVER="+siteOff.url, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE=fail")
 	outOff, codeOff := runBin(t, linkOff, t.TempDir(), offEnv, "update")
-	if codeOff != 0 || !strings.Contains(outOff, "Claude Code: installed") || !strings.Contains(outOff, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if codeOff != 0 || !strings.Contains(outOff, "Claude Code: installed") || !strings.Contains(outOff, claudePluginTip) {
 		t.Fatalf("offline fallback during update failed: exit %d:\n%s", codeOff, outOff)
 	}
 	if got := read(t, filepath.Join(homeOff, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
@@ -452,8 +487,8 @@ func TestUpdateCodexAndAntigravityPluginLifecycle(t *testing.T) {
 		!strings.Contains(out2, "Antigravity: updated plugin (v2)") {
 		t.Fatalf("update plugin bump: exit %d:\n%s", code2, out2)
 	}
-	wantCodexCalls := "|plugin marketplace upgrade agentnativeinc\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexCalls := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexCalls {
 		t.Fatalf("unexpected codex update calls:\n%s", got)
 	}
@@ -559,12 +594,12 @@ func TestNewVersionSetsUpAgentsOnItsFirstCommand(t *testing.T) {
 	cmd := exec.Command(newBin, "guide")
 	cmd.Dir = home
 	cmd.Env = append(os.Environ(), setupEnv(home, "V2_SERVER="+site.url, "PATH="+hang+string(os.PathListSeparator)+pathWithoutAgentCLIs())...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	must(t, cmd.Start())
 	for !exists(started) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	must(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGINT))
+	interruptProcessGroup(t, cmd)
 	_ = cmd.Wait()
 	if _, stderr := guide(home, "install"); !strings.Contains(stderr, "Claude Code: installed plugin") {
 		t.Fatalf("a setup cut short by Ctrl-C runs again on the next command: %s", stderr)
@@ -640,5 +675,42 @@ func TestNoSetupWhereSettingsCantBeWritten(t *testing.T) {
 		if out, _ := runBin(t, newBin, home, env, "guide"); strings.Contains(out, "Claude Code") || read(t, logPath) != "" {
 			t.Fatalf("calls %q:\n%s", read(t, logPath), out)
 		}
+	}
+}
+
+func TestAgentInstalledAfterV2IsSetUpOnTheNextCommand(t *testing.T) {
+	buildReleases(t)
+	claudeBin, codexBin := filepath.Join(t.TempDir(), "claude"), filepath.Join(t.TempDir(), "codex")
+	writeFakeClaude(t, claudeBin)
+	writeFakeCodex(t, codexBin)
+	claudeLog, codexLog := filepath.Join(t.TempDir(), "claude.log"), filepath.Join(t.TempDir(), "codex.log")
+	installCall := "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n"
+	guide := func(binary, home string, path ...string) string {
+		t.Helper()
+		env := setupEnv(home, "PATH="+strings.Join(append(path, pathWithoutAgentCLIs()), string(os.PathListSeparator)),
+			"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog)
+		out, code := runBin(t, binary, home, env, "guide")
+		if code != 0 {
+			t.Fatalf("guide: exit %d:\n%s", code, out)
+		}
+		return out
+	}
+
+	home := t.TempDir()
+	guide(newBin, home)
+	if out := guide(newBin, home, claudeBin); !strings.Contains(out, "Claude Code: installed plugin") || read(t, claudeLog) != installCall {
+		t.Fatalf("claude installed after v2: calls %q:\n%s", read(t, claudeLog), out)
+	}
+	if out := guide(newBin, home, claudeBin); strings.Contains(out, "Claude Code") || read(t, claudeLog) != installCall {
+		t.Fatalf("an unchanged machine sets nothing up again: calls %q:\n%s", read(t, claudeLog), out)
+	}
+
+	home = t.TempDir()
+	if out := guide(bin, home, claudeBin); strings.Contains(out, "Claude Code") || read(t, claudeLog) != installCall {
+		t.Fatalf("a build from source never set up ran setup: calls %q:\n%s", read(t, claudeLog), out)
+	}
+	mustRun(t, home, setupEnv(home, "PATH="+claudeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(), "FAKE_CLAUDE_LOG="+claudeLog), "setup", "--refresh")
+	if out := guide(bin, home, claudeBin, codexBin); !strings.Contains(out, "Codex: installed plugin") || !exists(codexLog) {
+		t.Fatalf("codex installed after a source build's setup:\n%s", out)
 	}
 }

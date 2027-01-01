@@ -347,8 +347,9 @@ func TestSyncStoppedHalfwayIsFinishedOrUndone(t *testing.T) {
 	}
 
 	mustRun(t, dir, sam, "sync")
-	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240") // a render since is undone too
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
 	refused(t, dir, []string{"restore", "v1"}, "nothing restored: a sync is under way, and main's changes it brought in aren't saved yet. Finish it (run `v2 sync` to see what's left), or run `v2 sync --undo`")
+	undoRefusedThenSetAside(t, dir, sam)
 	backToV1("undo after sync")
 	if out, code := v2(t, dir, sam, "sync", "--undo"); code != 1 || !strings.Contains(out, "no sync is under way, so there is nothing to undo") {
 		t.Fatalf("undo again: exit %d: %s", code, out)

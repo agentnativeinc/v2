@@ -38,9 +38,9 @@ func latestRelease(ctx context.Context) (release, error) {
 	return r, l.callCtx(ctx, "query", "cli:latest", map[string]any{}, &r)
 }
 
-// semver turns "v1.2.3" into numbers; ok is false for anything else, like a "dev" build.
-func semver(v string) ([3]int, bool) {
+func baseRelease(v string) ([3]int, bool) {
 	var n [3]int
+	v, _, _ = strings.Cut(v, "-")
 	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
 	if len(parts) != 3 || !strings.HasPrefix(v, "v") {
 		return n, false
@@ -56,8 +56,8 @@ func semver(v string) ([3]int, bool) {
 }
 
 func newer(latest, current string) bool {
-	a, okA := semver(latest)
-	b, okB := semver(current)
+	a, okA := baseRelease(latest)
+	b, okB := baseRelease(current)
 	return okA && okB && slices.Compare(a[:], b[:]) > 0
 }
 
@@ -131,7 +131,7 @@ func setupVersionFile() (string, error) {
 	return filepath.Join(dir, "v2", "setup-version"), err
 }
 
-func markSetUp(v string) error {
+func markSetUp(v string, agents []string) error {
 	path, err := setupVersionFile()
 	if err != nil {
 		return err
@@ -139,23 +139,32 @@ func markSetUp(v string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(v), 0o644)
+	return os.WriteFile(path, []byte(strings.Join(append([]string{v}, agents...), "\n")), 0o644)
 }
 
-// setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without running its setup.
+// setUpNewVersion is needed because v2 update in v0.12.1 and older puts the new binary in place without
+// running its setup.
 func setUpNewVersion() {
 	path, err := setupVersionFile()
-	if err != nil || version == "dev" {
+	if err != nil {
 		return
 	}
-	if last, _ := os.ReadFile(path); string(last) == version {
+	last, _ := os.ReadFile(path)
+	lastVersion, known, _ := strings.Cut(string(last), "\n")
+	devNeverSetUp := version == "dev" && lastVersion != "dev"
+	if devNeverSetUp || lastVersion == version && !newAgent(strings.Split(known, "\n")) {
 		return
 	}
 	exe, err := os.Executable()
-	if err != nil || markSetUp("") != nil { // a setup cut short leaves "", so the next command runs it again
+	if err != nil || markSetUp(lastVersion, nil) != nil {
 		return
 	}
 	runSetupOf(exe, os.Stderr)
+}
+
+func newAgent(known []string) bool {
+	home, err := os.UserHomeDir()
+	return err == nil && len(presentAgents(home, agentTargets(home, agentTarget{}, nil), known)) > 0
 }
 
 // fetchVerified downloads this platform's file of release v once checksums.txt verifies against
@@ -174,6 +183,9 @@ func fetchVerified(v string) ([]byte, error) {
 	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, sums, sig) {
 		return nil, fmt.Errorf("the %s release isn't signed by v2.video; nothing changed", v)
 	}
+	if !bytes.Contains(sums, []byte("  "+platform.ReleaseFile+"\n")) {
+		return nil, fmt.Errorf("v2 %s has no %s for this computer yet; nothing changed", v, platform.ReleaseFile)
+	}
 	got, err := fetch(site + platform.ReleaseFile)
 	if err != nil {
 		return nil, err
@@ -186,14 +198,14 @@ func fetchVerified(v string) ([]byte, error) {
 
 // unpack returns the v2 binary in a release file: the v2 inside a zip, or the file itself.
 func unpack(file []byte) ([]byte, error) {
-	if !strings.HasSuffix(platform.ReleaseFile, ".zip") {
+	if platform.ReleaseMember == "" {
 		return file, nil
 	}
 	zr, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
 		return nil, err
 	}
-	f, err := zr.Open("v2")
+	f, err := zr.Open(platform.ReleaseMember)
 	if err != nil {
 		return nil, fmt.Errorf("%s has no v2 inside: %w", platform.ReleaseFile, err)
 	}
@@ -203,7 +215,8 @@ func unpack(file []byte) ([]byte, error) {
 
 // replaceExecutable puts bin in exe's place only once it runs as version v, so a failure leaves exe as it was.
 func replaceExecutable(exe string, bin []byte, v string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(exe), ".v2-update-*")
+	// The temp file keeps exe's extension: Windows runs only a file named .exe.
+	tmp, err := os.CreateTemp(filepath.Dir(exe), ".v2-update-*"+filepath.Ext(exe))
 	if err != nil {
 		return fmt.Errorf("can't write next to %s, so it can't be replaced: %w", exe, err)
 	}
@@ -216,5 +229,5 @@ func replaceExecutable(exe string, bin []byte, v string) error {
 	if want := "v2 version " + v + "\n"; err != nil || string(out) != want {
 		return fmt.Errorf("the new v2 didn't run as %s (%q, %v); nothing changed", v, out, err) //nolint:errorlint // err is nil when the output is wrong, and %w would print that as %!w(<nil>)
 	}
-	return os.Rename(tmp.Name(), exe)
+	return swapExecutable(tmp.Name(), exe)
 }

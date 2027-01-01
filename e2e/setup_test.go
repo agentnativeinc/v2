@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const testSetupMarker = "<!-- installed by v2 setup -->"
+const (
+	testSetupMarker = "<!-- installed by v2 setup -->"
+	claudePluginTip = "For the sign-in notice and /v2:login, ask Claude Code to run `v2 setup`, then start a new session."
+)
 
 func wantSetupSkill(t *testing.T) string {
 	t.Helper()
@@ -110,6 +113,10 @@ func writeFakeCodex(t *testing.T, dir string) {
 	script := `#!/bin/sh
 set -eu
 echo "${CODEX_HOME:-}|$*" >> "$FAKE_CODEX_LOG"
+if [ -n "${CODEX_HOME:-}" ] && [ ! -d "$CODEX_HOME" ]; then
+  echo "Error: failed to resolve CODEX_HOME" >&2
+  exit 1
+fi
 cfg="${CODEX_HOME:-$HOME/.codex}"
 case "${FAKE_CODEX_MODE:-install}" in
   fail)
@@ -258,7 +265,7 @@ func TestSetupInstallsAndUpdates(t *testing.T) {
 			t.Fatalf("%s content mismatch", path)
 		}
 	}
-	if !strings.Contains(out, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(out, claudePluginTip) {
 		t.Fatalf("expected Claude plugin tip in output, got:\n%s", out)
 	}
 	if !strings.Contains(out, "v2 login") {
@@ -376,7 +383,7 @@ func TestSetupSkipsAgentsWithPluginInstalled(t *testing.T) {
 	if !exists(filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("expected Cursor skill file to be installed")
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect Claude plugin tip when plugin already installed, got:\n%s", out)
 	}
 }
@@ -588,12 +595,12 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 		return setupEnv(home, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
 	}
 
-	// 1. Fresh install removes stale managed SKILL.md and omits /plugin install tip.
+	// 1. Fresh install removes stale managed SKILL.md and omits the plugin tip.
 	out := mustRun(t, home, envFor("install"), "setup")
 	if !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") {
 		t.Fatalf("install plugin: got:\n%s", out)
 	}
-	if strings.Contains(out, "/plugin install v2") {
+	if strings.Contains(out, claudePluginTip) {
 		t.Fatalf("did not expect manual plugin tip after direct install:\n%s", out)
 	}
 	if exists(filepath.Join(claudeRoot, "skills", "v2", "SKILL.md")) {
@@ -674,11 +681,45 @@ func TestSetupInstallsAndUpdatesClaudePlugin(t *testing.T) {
 	offlineHome := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(offlineHome, ".claude"), 0o755))
 	offlineOut := mustRun(t, offlineHome, setupEnv(offlineHome, "PATH="+pathWithFake, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE=fail"), "setup")
-	if !strings.Contains(offlineOut, "Claude Code: installed") || !strings.Contains(offlineOut, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(offlineOut, "Claude Code: installed") || !strings.Contains(offlineOut, claudePluginTip) {
 		t.Fatalf("offline fallback missing expected output:\n%s", offlineOut)
 	}
 	if got := read(t, filepath.Join(offlineHome, ".claude", "skills", "v2", "SKILL.md")); got != wantSetupSkill(t) {
 		t.Fatalf("offline fallback SKILL.md mismatch")
+	}
+}
+
+func TestSetupInstallsClaudePluginInsideClaudeDesktop(t *testing.T) {
+	home := t.TempDir()
+	desktop := filepath.Join(t.TempDir(), "Application Support", "claude-code", "2.1.358")
+	logPath := filepath.Join(t.TempDir(), "claude.log")
+	put(t, filepath.Dir(logPath), filepath.Base(logPath), "")
+	writeFakeClaude(t, desktop)
+	claude, node := filepath.Join(desktop, "claude"), filepath.Join(desktop, "node")
+	must(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	envFor := func(execPath, mode string) []string {
+		return setupEnv(home, "CLAUDE_CODE_EXECPATH="+execPath, "FAKE_CLAUDE_LOG="+logPath, "FAKE_CLAUDE_MODE="+mode)
+	}
+
+	must(t, os.Rename(claude, node))
+	for _, unusable := range []string{"", claude, node} {
+		must(t, os.RemoveAll(filepath.Join(home, ".claude", "skills")))
+		out := mustRun(t, home, envFor(unusable, "install"), "setup")
+		if !strings.Contains(out, "Claude Code: installed (") || !strings.Contains(out, claudePluginTip) || read(t, logPath) != "" {
+			t.Fatalf("CLAUDE_CODE_EXECPATH=%q: calls %q, got:\n%s", unusable, read(t, logPath), out)
+		}
+	}
+
+	must(t, os.Rename(node, claude))
+	out := mustRun(t, home, envFor(claude, "install"), "setup")
+	if !strings.Contains(out, "Claude Code: installed plugin (v2@agentnativeinc), removed old skill") || strings.Contains(out, claudePluginTip) {
+		t.Fatalf("setup inside Claude Desktop: got:\n%s", out)
+	}
+	if got := read(t, logPath); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n" {
+		t.Fatalf("unexpected claude calls on install:\n%s", got)
+	}
+	if out := mustRun(t, home, envFor(claude, "bump"), "setup", "--refresh"); !strings.Contains(out, "Claude Code: updated plugin (v2@agentnativeinc)") {
+		t.Fatalf("refresh inside Claude Desktop: got:\n%s", out)
 	}
 }
 
@@ -721,8 +762,8 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
 		t.Fatalf("expected stale standalone skills to be removed after plugin installs")
 	}
-	wantCodexInstall := "|plugin marketplace add agentnativeinc/v2\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexInstall := codexRoot + "|plugin marketplace add agentnativeinc/v2\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexInstall {
 		t.Fatalf("unexpected codex install calls:\n%s", got)
 	}
@@ -738,8 +779,8 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 		!strings.Contains(out, "Antigravity: updated plugin (v2)") {
 		t.Fatalf("expected updated plugins: got:\n%s", out)
 	}
-	wantCodexUpdate := "|plugin marketplace upgrade agentnativeinc\n" +
-		"|plugin add v2@agentnativeinc\n"
+	wantCodexUpdate := codexRoot + "|plugin marketplace upgrade agentnativeinc\n" +
+		codexRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantCodexUpdate {
 		t.Fatalf("unexpected codex update calls:\n%s", got)
 	}
@@ -1096,7 +1137,7 @@ func TestSetupIgnoresForeignPluginsAndPreservesLocalAndSymlinks(t *testing.T) {
 	if !strings.Contains(localMpOut, "Codex: installed plugin (v2@agentnativeinc)") {
 		t.Fatalf("local marketplace plugin install failed:\n%s", localMpOut)
 	}
-	if got := read(t, codexLog); got != "|plugin add v2@agentnativeinc\n" {
+	if got := read(t, codexLog); got != filepath.Join(localMpHome, ".codex")+"|plugin add v2@agentnativeinc\n" {
 		t.Fatalf("local marketplace should skip marketplace add, got:\n%s", got)
 	}
 	if !strings.Contains(read(t, filepath.Join(localMpHome, ".codex", "config.toml")), `source_type = "local"`) {
@@ -1113,7 +1154,8 @@ func TestSetupIgnoresForeignPluginsAndPreservesLocalAndSymlinks(t *testing.T) {
 	if !strings.Contains(removedOut, "Codex: updated plugin (v2@agentnativeinc)") {
 		t.Fatalf("expected removed marketplace recovery update, got:\n%s", removedOut)
 	}
-	wantRecovery := "|plugin marketplace add agentnativeinc/v2\n|plugin add v2@agentnativeinc\n"
+	removedRoot := filepath.Join(removedMpHome, ".codex")
+	wantRecovery := removedRoot + "|plugin marketplace add agentnativeinc/v2\n" + removedRoot + "|plugin add v2@agentnativeinc\n"
 	if got := read(t, codexLog); got != wantRecovery {
 		t.Fatalf("unexpected calls on removed marketplace recovery:\n%s", got)
 	}
@@ -1467,7 +1509,7 @@ func TestSetupSharedAgentsSkillsAndNestedSymlinks(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(homeC, ".claude"), 0o755))
 	must(t, os.Symlink(filepath.Join(homeC, ".agents", "skills"), filepath.Join(homeC, ".claude", "skills")))
 	outC := mustRun(t, homeC, setupEnv(homeC), "setup")
-	if !strings.Contains(outC, "Agents: installed") || !strings.Contains(outC, "/plugin install v2 --marketplace agentnativeinc/v2") {
+	if !strings.Contains(outC, "Agents: installed") || !strings.Contains(outC, claudePluginTip) {
 		t.Fatalf("offline shared .claude fallback missing install/tip:\n%s", outC)
 	}
 	put(t, filepath.Dir(claudeLog), filepath.Base(claudeLog), "")
@@ -1629,5 +1671,43 @@ func TestSetupNeverTouchesCodexGlobalAgentsFile(t *testing.T) {
 		if exists(filepath.Join(codexRoot, "AGENTS.md")) {
 			t.Fatalf("setup created $CODEX_HOME/AGENTS.md (activePlugin=%v)", withActivePlugin)
 		}
+	}
+}
+
+func TestSetupRefreshInstallsForAgentsNeverLaunched(t *testing.T) {
+	home := t.TempDir()
+	fakeBin := filepath.Join(t.TempDir(), "bin")
+	writeFakeClaude(t, fakeBin)
+	writeFakeCodex(t, fakeBin)
+	claudeLog, codexLog := filepath.Join(t.TempDir(), "claude.log"), filepath.Join(t.TempDir(), "codex.log")
+	codexRoot := filepath.Join(home, ".codex")
+
+	mustRun(t, home, setupEnv(home, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(),
+		"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog), "setup", "--refresh")
+	if got := read(t, claudeLog); got != "|plugin install v2 --marketplace agentnativeinc/v2 --scope user\n" {
+		t.Fatalf("claude on PATH with no config folder yet: calls %q", got)
+	}
+	if got := read(t, codexLog); got != codexRoot+"|plugin marketplace add agentnativeinc/v2\n"+codexRoot+"|plugin add v2@agentnativeinc\n" {
+		t.Fatalf("codex on PATH with no config folder yet: calls %q", got)
+	}
+	assertCodexPluginOnly(t, codexRoot)
+
+	customHome := t.TempDir()
+	customRoot := filepath.Join(t.TempDir(), "codex-home")
+	mustRun(t, customHome, setupEnv(customHome, "PATH="+fakeBin+string(os.PathListSeparator)+pathWithoutAgentCLIs(),
+		"FAKE_CLAUDE_LOG="+claudeLog, "FAKE_CODEX_LOG="+codexLog, "CODEX_HOME="+customRoot), "setup", "--refresh")
+	assertCodexPluginOnly(t, customRoot)
+}
+
+func assertCodexPluginOnly(t *testing.T, codexRoot string) {
+	t.Helper()
+	if !strings.Contains(read(t, filepath.Join(codexRoot, "config.toml")), `[plugins."v2@agentnativeinc"]`) {
+		t.Fatalf("codex plugin not installed in %s", codexRoot)
+	}
+	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatal("v2 wrote its own Codex skill next to the plugin")
+	}
+	if info, err := os.Stat(codexRoot); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("codex home mode: %v %v", info, err)
 	}
 }

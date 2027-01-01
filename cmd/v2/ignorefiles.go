@@ -91,10 +91,10 @@ func writeBlock(path, start, end string, block []string) error {
 	var kept, inside []string
 	inBlock := false
 	for line := range strings.SplitSeq(strings.TrimRight(string(b), "\n"), "\n") {
-		switch {
-		case line == start:
+		switch marker := strings.TrimSuffix(line, "\r"); {
+		case marker == start:
 			inBlock, inside = true, inside[:0]
-		case line == end:
+		case marker == end:
 			inBlock, inside = false, inside[:0]
 		case inBlock:
 			inside = append(inside, line)

@@ -26,7 +26,11 @@ func siteEnv(t *testing.T, url string) ([]string, string) {
 	for _, name := range []string{"open", "xdg-open"} {
 		must(t, os.WriteFile(filepath.Join(noBrowser, name), []byte("#!/bin/sh\necho \"$1\" >> "+opened+"\n"), 0o755))
 	}
-	return append([]string{"PATH=" + noBrowser + ":" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "V2_SERVER=" + url, "V2_SITE=https://site.test"}, gitIdentity...), opened
+	// Windows opens links with explorer, and finds explorer.cmd here first. Delayed expansion keeps a
+	// link's & from splitting the line.
+	stub := "@setlocal EnableDelayedExpansion\r\n@set \"u=%~1\"\r\n@>>\"" + opened + "\" echo(!u!\r\n"
+	must(t, os.WriteFile(filepath.Join(noBrowser, "explorer.cmd"), []byte(stub), 0o755))
+	return append([]string{"PATH=" + noBrowser + pathSep + os.Getenv("PATH"), "HOME=" + t.TempDir(), "V2_SERVER=" + url, "V2_SITE=https://site.test"}, gitIdentity...), opened
 }
 
 // fakeSite stands in for v2.video's HTTP API, and for the signed part uploads and downloads of its
@@ -60,6 +64,7 @@ type fakeSite struct {
 	failAfter    int    // refuse blob downloads after this many blobs, like a dropping connection
 	corrupt      string // this sha256 is served with its bytes changed
 	calls        []string
+	userAgents   []string
 	argsOf       map[string][]map[string]any // function -> the arguments of each call to it
 	refuse       bool                        // reply to cli:push the way the site rejects a request: {"code", "message"}
 	limit        float64                     // when set, cli:whoami says the account holds 0 bytes of this many
@@ -204,6 +209,7 @@ func (f *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, req.Path+" was called without the CLI's version", http.StatusBadRequest)
 		return
 	}
+	f.userAgents = append(f.userAgents, r.UserAgent())
 	if f.tooOld && req.Path != "cli:latest" {
 		refuse(w, "This v2 ("+v+") is too old for v2.video. Update with: curl -fsSL https://v2.video/install.sh | sh")
 		return
