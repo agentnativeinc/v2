@@ -16,6 +16,12 @@ func wantSetupSkill(t *testing.T) string {
 	return strings.TrimRight(read(t, "../plugin/skills/v2/SKILL.md"), "\n") + "\n\n" + testSetupMarker + "\n"
 }
 
+func wantCodexSkill(t *testing.T) string {
+	t.Helper()
+
+	return strings.Replace(wantSetupSkill(t), "name: video-version-control\n", "name: Make-Or-Trim-Video-File\n", 1)
+}
+
 func pathWithoutAgentCLIs() string {
 	var kept []string
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -254,7 +260,11 @@ func TestSetupInstallsAndUpdates(t *testing.T) {
 
 	out := mustRun(t, home, env, "setup")
 	for _, path := range skillPaths {
-		if got := read(t, path); got != want {
+		wantHere := want
+		if strings.Contains(path, ".codex") {
+			wantHere = wantCodexSkill(t)
+		}
+		if got := read(t, path); got != wantHere {
 			t.Fatalf("%s content mismatch", path)
 		}
 	}
@@ -326,7 +336,7 @@ func TestSetupFallbackToAgentsDir(t *testing.T) {
 	if exists(fallback) {
 		t.Fatalf("expected redundant %s to be removed", fallback)
 	}
-	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != want {
+	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
 		t.Fatalf("Codex skill mismatch")
 	}
 
@@ -367,8 +377,8 @@ func TestSetupSkipsAgentsWithPluginInstalled(t *testing.T) {
 	if exists(claudeSkill) {
 		t.Fatalf("expected standalone Claude skill to be removed when plugin is installed")
 	}
-	if exists(filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) {
-		t.Fatalf("did not expect Codex skill file when plugin is installed")
+	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
+		t.Fatalf("expected the listed Codex skill next to the plugin")
 	}
 	if exists(filepath.Join(home, ".agents", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("did not expect ~/.agents skill file when Codex plugin is installed")
@@ -441,7 +451,7 @@ func TestSetupInstallsWhenPluginInactiveOrScoped(t *testing.T) {
 	if !strings.Contains(codexCachedOut, "Codex: installed") {
 		t.Fatalf("codex cached_only: expected standalone Codex skill install, got:\n%s", codexCachedOut)
 	}
-	if got := read(t, filepath.Join(codexCachedHome, ".codex", "skills", "v2", "SKILL.md")); got != want {
+	if got := read(t, filepath.Join(codexCachedHome, ".codex", "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
 		t.Fatalf("codex cached_only: installed skill mismatch")
 	}
 
@@ -541,7 +551,7 @@ func TestSetupContinuesAfterUnwritableTarget(t *testing.T) {
 	if !strings.Contains(out, "Claude Code:") {
 		t.Fatalf("expected Claude error in output, got:\n%s", out)
 	}
-	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != want {
+	if got := read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
 		t.Fatalf("Codex should still have been installed")
 	}
 	if got := read(t, filepath.Join(home, ".cursor", "skills", "v2", "SKILL.md")); got != want {
@@ -566,7 +576,7 @@ func TestSetupRespectsClaudeConfigDirAndCodexHome(t *testing.T) {
 	if got := read(t, filepath.Join(claudeCfg, "skills", "v2", "SKILL.md")); got != want {
 		t.Fatalf("custom CLAUDE_CONFIG_DIR skill mismatch")
 	}
-	if got := read(t, filepath.Join(codexCfg, "skills", "v2", "SKILL.md")); got != want {
+	if got := read(t, filepath.Join(codexCfg, "skills", "v2", "SKILL.md")); got != wantCodexSkill(t) {
 		t.Fatalf("custom CODEX_HOME skill mismatch")
 	}
 	if exists(filepath.Join(home, ".agents", "skills", "v2", "SKILL.md")) {
@@ -710,16 +720,19 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 		)
 	}
 
-	// 1. Fresh install installs plugins directly and removes stale managed SKILL.md files.
+	// 1. Fresh install installs plugins directly. Codex keeps its listed skill, Antigravity's old one goes.
 	out := mustRun(t, home, envFor("install", "install"), "setup")
-	if !strings.Contains(out, "Codex: installed plugin (v2@agentnativeinc), removed old skill") {
+	if !strings.Contains(out, "Codex: installed plugin (v2@agentnativeinc)\nCodex: updated") {
 		t.Fatalf("codex install plugin: got:\n%s", out)
 	}
 	if !strings.Contains(out, "Antigravity: installed plugin (v2), removed old skill") {
 		t.Fatalf("antigravity install plugin: got:\n%s", out)
 	}
-	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
-		t.Fatalf("expected stale standalone skills to be removed after plugin installs")
+	if read(t, filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) != wantCodexSkill(t) {
+		t.Fatalf("expected the listed Codex skill after the plugin install")
+	}
+	if exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
+		t.Fatalf("expected the stale Antigravity skill to be removed after the plugin install")
 	}
 	wantCodexInstall := "|plugin marketplace add agentnativeinc/v2\n" +
 		"|plugin add v2@agentnativeinc\n"
@@ -758,7 +771,7 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 		t.Fatalf("noop refresh should stay quiet:\n%s", refreshOut)
 	}
 
-	// 4. Disabled plugins never invoke codex/agy CLIs and get no standalone SKILL.md.
+	// 4. Disabled plugins never invoke codex/agy CLIs, and the skills setup wrote are removed.
 	put(t, home, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\nenabled = false\n")
 	put(t, home, ".gemini/config/config.json", `{"plugins":{"v2":{"enabled":false}}}`)
 	put(t, filepath.Dir(codexLog), filepath.Base(codexLog), "")
@@ -772,7 +785,7 @@ func TestSetupInstallsAndUpdatesCodexAndAntigravityPlugins(t *testing.T) {
 		t.Fatalf("disabled plugins should not invoke CLIs: codex=%q agy=%q", read(t, codexLog), read(t, agyLog))
 	}
 	if exists(filepath.Join(codexRoot, "skills", "v2", "SKILL.md")) || exists(filepath.Join(geminiConfigRoot, "skills", "v2", "SKILL.md")) {
-		t.Fatalf("disabled plugins should not create standalone skills")
+		t.Fatalf("disabled plugins should have no standalone skills")
 	}
 }
 
@@ -871,7 +884,7 @@ func TestSetupCodexAndAntigravityEdgeCases(t *testing.T) {
 		t.Fatalf("offline fallback missing expected output:\n%s", offlineOut)
 	}
 	want := wantSetupSkill(t)
-	if read(t, filepath.Join(offlineHome, ".codex", "skills", "v2", "SKILL.md")) != want ||
+	if read(t, filepath.Join(offlineHome, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) ||
 		read(t, filepath.Join(offlineHome, ".gemini", "config", "skills", "v2", "SKILL.md")) != want {
 		t.Fatalf("offline fallback SKILL.md mismatch")
 	}
@@ -1028,13 +1041,13 @@ func TestSetupRespectsCodexDisabledTomlAndBracketPaths(t *testing.T) {
 		}
 	}
 
-	// Omitted enabled line in TOML defaults to active in real Codex -> no duplicate SKILL.md.
+	// Omitted enabled line in TOML defaults to active in real Codex.
 	activeHome := t.TempDir()
 	must(t, os.MkdirAll(filepath.Join(activeHome, ".codex", "plugins", "cache", "agentnativeinc", "v2", "0.0.2"), 0o755))
 	put(t, activeHome, ".codex/config.toml", "[plugins.\"v2@agentnativeinc\"]\n")
 	activeOut := mustRun(t, activeHome, setupEnv(activeHome), "setup")
 	if !strings.Contains(activeOut, "Codex: v2 plugin already installed") ||
-		exists(filepath.Join(activeHome, ".codex", "skills", "v2", "SKILL.md")) {
+		!exists(filepath.Join(activeHome, ".codex", "skills", "v2", "SKILL.md")) {
 		t.Fatalf("omitted enabled line should treat cached plugin as active:\n%s", activeOut)
 	}
 }
@@ -1185,7 +1198,7 @@ func TestSetupKillsHungAgentCLIAndSkipsAfterTimeout(t *testing.T) {
 	}
 	want := wantSetupSkill(t)
 	if read(t, filepath.Join(home, ".claude", "skills", "v2", "SKILL.md")) != want ||
-		read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) != want ||
+		read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) ||
 		read(t, filepath.Join(home, ".gemini", "config", "skills", "v2", "SKILL.md")) != want {
 		t.Fatalf("expected standalone SKILL.md fallback for all three agents:\n%s", out)
 	}
@@ -1206,8 +1219,8 @@ func TestSetupRecognizesCuratedCodexPlugin(t *testing.T) {
 	if !strings.Contains(out, "Codex: v2 plugin already installed") {
 		t.Fatalf("expected curated official plugin to be recognized, got:\n%s", out)
 	}
-	if read(t, codexLog) != "" || exists(filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) {
-		t.Fatalf("did not expect duplicate install or marketplace upgrade for openai-curated, log=%q", read(t, codexLog))
+	if read(t, codexLog) != "" || read(t, filepath.Join(home, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) {
+		t.Fatalf("expected the listed skill and no second install or marketplace upgrade for openai-curated, log=%q", read(t, codexLog))
 	}
 }
 
@@ -1520,7 +1533,6 @@ func TestSetupSkipsForeignCodexMarketplaces(t *testing.T) {
 	codexLog := filepath.Join(t.TempDir(), "codex.log")
 	writeFakeCodex(t, fakeBin)
 	pathWithFake := fakeBin + string(os.PathListSeparator) + pathWithoutAgentCLIs()
-	want := wantSetupSkill(t)
 
 	// 1. Local [marketplaces.agentnativeinc] serving third-party acme/v2 is never installed or touched.
 	localHome := t.TempDir()
@@ -1534,7 +1546,7 @@ func TestSetupSkipsForeignCodexMarketplaces(t *testing.T) {
 	localOut := mustRun(t, localHome, setupEnv(localHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog), "setup")
 	if !strings.Contains(localOut, "Codex: installed") || read(t, codexLog) != "" ||
 		read(t, filepath.Join(localHome, ".codex", "config.toml")) != localCfg ||
-		read(t, filepath.Join(localHome, ".codex", "skills", "v2", "SKILL.md")) != want {
+		read(t, filepath.Join(localHome, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) {
 		t.Fatalf("foreign local codex marketplace check failed:\n%s\nlog=%q", localOut, read(t, codexLog))
 	}
 
@@ -1547,7 +1559,7 @@ func TestSetupSkipsForeignCodexMarketplaces(t *testing.T) {
 	gitOut := mustRun(t, gitHome, setupEnv(gitHome, "PATH="+pathWithFake, "FAKE_CODEX_LOG="+codexLog), "setup")
 	if !strings.Contains(gitOut, "Codex: installed") || read(t, codexLog) != "" ||
 		read(t, filepath.Join(gitHome, ".codex", "config.toml")) != gitCfg ||
-		read(t, filepath.Join(gitHome, ".codex", "skills", "v2", "SKILL.md")) != want {
+		read(t, filepath.Join(gitHome, ".codex", "skills", "v2", "SKILL.md")) != wantCodexSkill(t) {
 		t.Fatalf("foreign git codex marketplace check failed:\n%s\nlog=%q", gitOut, read(t, codexLog))
 	}
 }

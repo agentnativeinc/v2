@@ -14,6 +14,8 @@ Run the install script, run `v2 update`, or run `v2 setup`. After an update from
 
 ## Driving it with scripts/verify.sh
 
+Codex gets the skill file `~/.codex/skills/v2/SKILL.md` (named `Make-Or-Trim-Video-File`) next to the plugin, so it stays in a long skill list. Turning the plugin off and running `v2 setup` removes it.
+
 Preconditions: the agent folders exist under `$V2_VERIFY_DIR/home`. The agents' own CLIs (`claude`, `codex`, `agy`) on `PATH` install into that home over the network; without them, setup writes skill files.
 
 ```sh

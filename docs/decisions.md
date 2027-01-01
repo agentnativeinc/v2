@@ -616,6 +616,15 @@ An organization on v2.video is an account that owns videos and that nobody signs
 - **Versions someone can't push anymore become unsaved work on a branch.** An owner who saved on main and was then made a member has versions the site won't take, and the site takes no branch from a version it lacks. `v2 branch <name>` starts from the newest version both have, with that work in the files and its prompts kept for the next save, like the sync of a merged branch. The versions themselves stay under `refs/v2/unsent`.
 - **A first push to an organization that stops is finished by a plain `v2 push`.** The folder remembers the organization until the push is done. Otherwise the retry the error names would put the video in the person's own account.
 
+## Every finished video comes back as a private link (2027-01-01)
+
+- **Codex gets one skill outside the plugin.** Codex 0.180 gives its skill list 2% of the context window. When the names alone don't fit, it drops the end of the list, sorted by name, and says nothing. Plugin skills are named `v2:...`, so they go first: with about 380 skills installed none was listed, and a video was made without v2. `v2 setup` now also writes `$CODEX_HOME/skills/v2/SKILL.md`, the same skill under the name `Make-Or-Trim-Video-File`. Capitals sort before every lowercase name, so it's listed right after Codex's own skills. Codex then loaded it in 21 of 21 video sessions. Disabling the plugin and running `v2 setup` removes it. A `~/.codex/skills` that is a symlink is left alone, as before.
+- **Not a Codex hook.** Codex skips a plugin's hook until the user approves it, and again after each plugin update, and OpenAI's directory refuses plugins with hooks.
+- **The guide said to push "when the user wants a link", the skill said to push every generated video.** Both now say to push after saving, and to put the link in the reply. A request to keep the video on the computer comes first, and the user's own footage is still asked about once.
+- **Codex asks before a project's first upload.** Its own rules want the user's OK before something leaves the computer, and it kept to them whatever the skill said (1 upload in 20 first-video sessions). A line from `v2 save` saying the user had turned uploads on didn't change that either (0 of 3). Words to talk it round would be working against the host, so the skill has it end with one question, "Want a private link to it? Only you can open it.", and push on a yes. Later sessions in that project push without asking, because the project's `AGENTS.md` says to. Claude Code pushes at once.
+- **The last line gives the real reason when a video isn't uploaded,** such as the user's own request or the error `v2 push` printed.
+- **A film about v2 is its own project.** An agent once versioned only the demo it filmed and handed over the film as a loose file.
+
 ## Project lock and sandbox guidance (2026-12-22)
 
 - **No global instruction file edits:** writing a trigger block to `$CODEX_HOME/AGENTS.md` from `v2 setup` was tried, measured, and rejected because v2 must not modify a user's global instruction files.

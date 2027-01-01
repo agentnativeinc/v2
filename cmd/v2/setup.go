@@ -26,6 +26,8 @@ import (
 
 const (
 	setupMarker           = "<!-- installed by v2 setup -->"
+	sharedSkillName       = "name: video-version-control\n"
+	codexSkillName        = "name: Make-Or-Trim-Video-File\n"
 	officialMarketplace   = "agentnativeinc"
 	officialPluginKey     = "v2@" + officialMarketplace
 	pluginMarketplaceRepo = "agentnativeinc/v2"
@@ -125,6 +127,12 @@ func setupCmd() *cobra.Command {
 
 func setupSkillContent() string {
 	return strings.TrimRight(v2assets.SkillMD, "\n") + "\n\n" + setupMarker + "\n"
+}
+
+// Codex sorts skills by name, capitals first, and drops the end of a long list.
+// Plugin skills sort under "v2:", so this copy is the one that stays listed.
+func codexSkillContent(content string) string {
+	return strings.Replace(content, sharedSkillName, codexSkillName, 1)
 }
 
 func claudeRootDir(home string) string {
@@ -1020,9 +1028,7 @@ func installOfficialCodexPlugin(runner *cliRunner, codexBin, home string, info c
 	return runner.run(codexBin, env, "plugin", "add", officialPluginKey)
 }
 
-func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath string, info codexPluginInfo, refresh bool) error {
-	removed, removeErr := removeManagedSkillFile(skillPath)
-
+func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath, content string, info codexPluginInfo, refresh bool) error {
 	updated := false
 	if codexBin := findAgentCLI("codex", home, codexExtraCLI()); codexBin != "" {
 		before := dirFingerprint(info.cacheDir)
@@ -1033,21 +1039,33 @@ func syncActiveCodexPlugin(runner *cliRunner, codexRoot, home, skillPath string,
 		}
 	}
 
-	printActivePluginStatus("Codex", info.key, skillPath, updated, removed, refresh)
+	printActivePluginStatus("Codex", info.key, skillPath, updated, false, refresh)
 
-	return removeErr
+	return syncListedCodexSkill(skillPath, content, refresh)
+}
+
+func syncListedCodexSkill(skillPath, content string, refresh bool) error {
+	status, err := installSkillFile(skillPath, content)
+	if err != nil {
+		return err
+	}
+	printSkillFallbackStatus("Codex", skillPath, status, refresh)
+
+	return nil
 }
 
 func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content string, fallback agentTarget, refresh bool) (syncResult, error) {
+	content = codexSkillContent(content)
 	info := inspectCodexPlugin(codexRoot)
 	switch info.state {
 	case pluginActive:
-		return syncResult{}, syncActiveCodexPlugin(runner, codexRoot, home, skillPath, info, refresh)
+		return syncResult{}, syncActiveCodexPlugin(runner, codexRoot, home, skillPath, content, info, refresh)
 	case pluginDisabled:
+		_, removeErr := removeManagedSkillFile(skillPath)
 		if !refresh {
 			fmt.Printf("Codex: v2 plugin is disabled (enable %s in %s)\n", info.key, filepath.Join(codexRoot, "config.toml"))
 		}
-		return syncResult{}, nil
+		return syncResult{}, removeErr
 	case pluginInvalidConfig:
 		if !refresh {
 			fmt.Printf("Codex: skipped (could not parse %s)\n", filepath.Join(codexRoot, "config.toml"))
@@ -1071,9 +1089,8 @@ func syncCodexTarget(runner *cliRunner, codexRoot, home, skillPath, content stri
 		if err := installOfficialCodexPlugin(runner, codexBin, home, info); err != nil {
 			printPluginFailure("Codex", err)
 		} else if after := inspectCodexPlugin(codexRoot); after.state == pluginActive {
-			removed, removeErr := removeManagedSkillFile(skillPath)
-			printInstalledPluginStatus("Codex", after.key, skillPath, removed)
-			return syncResult{}, removeErr
+			printInstalledPluginStatus("Codex", after.key, skillPath, false)
+			return syncResult{}, syncListedCodexSkill(skillPath, content, refresh)
 		}
 	}
 
