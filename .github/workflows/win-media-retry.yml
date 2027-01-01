@@ -54,7 +54,7 @@ jobs:
           "winget: $((Get-Command winget -ErrorAction SilentlyContinue).Source)"
           Set-Location (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "a new folder"))
           "--help: $(& $v2 --help | Select-String winget)"
-          foreach ($p in @("git", "Git.Git"), @("ffmpeg", "Gyan.FFmpeg")) {
+          foreach ($p in @("ffmpeg", "Gyan.FFmpeg"), @("git", "Git.Git")) {
             $name, $id = $p
             $out = & $v2 init 2>&1 | Out-String; "v2 init without $name -> exit $LASTEXITCODE | $out"
             if ($LASTEXITCODE -ne 1 -or -not $out.Contains("Install $name with ``winget install -s winget $id``, then open a new terminal")) { throw "wrong words for $name" }
