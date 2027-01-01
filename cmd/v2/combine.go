@@ -628,7 +628,9 @@ func undoMerge(dir, theirs string) error {
 	ours := sides[1]
 	// What is on disk may be either side's, or a render made since: hash it, rather than trust a record.
 	current := map[string]asset{}
-	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours)), slices.Collect(maps.Keys(sides[2]))) {
+	either := maps.Clone(ours)
+	maps.Copy(either, sides[2])
+	for p := range either {
 		sum, err := store.Hash(filepath.Join(dir, p))
 		if os.IsNotExist(err) {
 			continue
@@ -694,14 +696,25 @@ func refuseUndoOver(current, ours, theirs map[string]asset) error {
 	return fmt.Errorf("nothing undone: undoing the sync would replace media made since that isn't saved:\n  %s\nTo keep a file, move it out of the folder; to drop it, delete it. Then run `v2 %s` again", strings.Join(firstTen(made), "\n  "), undoAgain)
 }
 
-// undoMove puts the files a sync was moving when it was stopped back to HEAD's.
+// undoMove undoes a sync that was stopped while it moved the files.
 func undoMove(dir string) error {
+	if err := refuseUnmoved(dir, "undo the sync", undoAgain); err != nil {
+		return err
+	}
 	if err := settleOwn(dir); err != nil {
 		return err
 	}
-	if err := refuseUnmoved(dir, "undo the sync", "sync --undo"); err != nil {
-		return err
+	if stoppedMove(dir) != "" {
+		if err := moveBack(dir); err != nil {
+			return err
+		}
 	}
+	return undone(dir)
+}
+
+// moveBack puts the files a stopped sync was moving back to HEAD's, and the folder's own unsaved work,
+// which the sync had committed there, back as unsaved.
+func moveBack(dir string) error {
 	if err := moveTo(dir, "HEAD", "undo the sync", "sync"); err != nil {
 		return err
 	}
@@ -711,7 +724,7 @@ func undoMove(dir string) error {
 	if err := endMove(dir); err != nil {
 		return err
 	}
-	return undone(dir)
+	return undoOwn(dir)
 }
 
 func undone(dir string) error {
