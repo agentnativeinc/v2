@@ -198,6 +198,54 @@ func TestSyncUndoThatGitRefusesKeepsTheNewRender(t *testing.T) {
 	mediaIs(t, dir, "v4")
 }
 
+func TestSyncUndoOfAStoppedSyncKeepsTheNewRender(t *testing.T) {
+	undo := []string{"sync", "--undo"}
+	lost := "can't undo the sync: 1 change(s) made since it stopped would be lost:\n  M " + cut
+	stoppedThenRendered := func(t *testing.T) (string, []string, map[string]string) {
+		t.Helper()
+		dir, env, _, _ := bothMusics(t)
+		before := snapshot(t, dir)
+		stuck(t, dir, env, music, "sync", "--keep", "theirs", music)
+		put(t, dir, cut, "\x00a new render")
+		rendered := snapshot(t, dir)
+		refusedAs(t, dir, env, undo, lost, "run `v2 sync --undo` again")
+		sameFiles(t, "the folder after the refused undo", snapshot(t, dir), rendered)
+		return dir, env, before
+	}
+
+	t.Run("undone once the render is moved out", func(t *testing.T) {
+		dir, env, before := stoppedThenRendered(t)
+		must(t, os.Remove(filepath.Join(dir, cut)))
+		put(t, dir, "assets/generated/new.mp3", "\x00new")
+		refusedAs(t, dir, held(t, env, filepath.Join(dir, cut)), undo, "stopped halfway at "+cut)
+		put(t, dir, cut, "\x00another render")
+		refusedAs(t, dir, env, undo, lost)
+		if read(t, filepath.Join(dir, cut)) != "\x00another render" {
+			t.Fatal("the undo run again replaced the render made since")
+		}
+		must(t, os.Remove(filepath.Join(dir, cut)))
+		mustRun(t, dir, env, undo...)
+		if read(t, filepath.Join(dir, "assets/generated/new.mp3")) != "\x00new" {
+			t.Fatal("the undo changed a media file neither side has")
+		}
+		must(t, os.Remove(filepath.Join(dir, "assets/generated/new.mp3")))
+		sameFiles(t, "the folder after the undo", snapshot(t, dir), before)
+		clean(t, dir)
+	})
+
+	t.Run("finished instead, and the render saved", func(t *testing.T) {
+		dir, env, _ := stoppedThenRendered(t)
+		must(t, os.Remove(filepath.Join(dir, cut)))
+		mustRun(t, dir, env, "sync")
+		put(t, dir, cut, "\x00a new render")
+		save(t, dir, "-m", "both", "--prompt", "both", "--change", "both")
+		mediaIs(t, dir, "v4")
+		if assetsAt(t, dir, "v4")[cut].Sha256 != sum([]byte("\x00a new render")) {
+			t.Fatal("the version after the sync doesn't have the new render")
+		}
+	})
+}
+
 func TestSyncUndoForgetsTheSideThatWasPicked(t *testing.T) {
 	dir, env, mine, _ := bothMusics(t)
 	stuck(t, dir, env, music, "sync", "--keep", "theirs", music)

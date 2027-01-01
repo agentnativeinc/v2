@@ -408,12 +408,12 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	return nil
 }
 
-func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset) error {
+func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset, what, again string) error {
 	var dirty []string
 	for _, p := range slices.Sorted(maps.Keys(onDisk)) {
 		dirty = appendUnmoved(dirty, p, onDisk[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
 	}
-	return refuseLosing(dirty, "finish the sync", "sync")
+	return refuseLosing(dirty, what, again)
 }
 
 func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) (map[string]asset, map[string]string, error) {
@@ -421,7 +421,7 @@ func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2]); err != nil {
+	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2], "finish the sync", "sync"); err != nil {
 		return nil, nil, err
 	}
 	fetched, err := fetchMedia(dir, "finish the sync", onDisk, settled)
@@ -631,6 +631,12 @@ func undoMerge(dir, theirs string) error {
 	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours)), slices.Collect(maps.Keys(sides[2]))) {
 		if sum, err := store.Hash(filepath.Join(dir, p)); err == nil {
 			current[p] = asset{Sha256: sum}
+		}
+	}
+	// A render made after a sync that finished is part of what the undo takes back.
+	if _, said := stopped(dir); said != "" {
+		if err := refuseMediaMadeSince(current, ours, sides[2], "undo the sync", undoAgain); err != nil {
+			return err
 		}
 	}
 	dropTemps(dir, sides[0], sides[1], sides[2], settled)
