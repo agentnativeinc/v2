@@ -408,12 +408,12 @@ func settle(dir, owner, said string, fetched map[string]string) error {
 	return nil
 }
 
-func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset, what, again string) error {
+func refuseMediaMadeSince(onDisk, ours, theirs map[string]asset) error {
 	var dirty []string
 	for _, p := range slices.Sorted(maps.Keys(onDisk)) {
 		dirty = appendUnmoved(dirty, p, onDisk[p].Sha256, []map[string]asset{ours, theirs}, func(m map[string]asset) string { return m[p].Sha256 })
 	}
-	return refuseLosing(dirty, what, again)
+	return refuseLosing(dirty, "finish the sync", "sync")
 }
 
 func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) (map[string]asset, map[string]string, error) {
@@ -421,7 +421,7 @@ func fetchRest(dir string, sides [3]map[string]asset, settled map[string]asset) 
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2], "finish the sync", "sync"); err != nil {
+	if err := refuseMediaMadeSince(onDisk, sides[1], sides[2]); err != nil {
 		return nil, nil, err
 	}
 	fetched, err := fetchMedia(dir, "finish the sync", onDisk, settled)
@@ -629,15 +629,17 @@ func undoMerge(dir, theirs string) error {
 	// What is on disk may be either side's, or a render made since: hash it, rather than trust a record.
 	current := map[string]asset{}
 	for _, p := range slices.Concat(slices.Collect(maps.Keys(settled)), slices.Collect(maps.Keys(ours)), slices.Collect(maps.Keys(sides[2]))) {
-		if sum, err := store.Hash(filepath.Join(dir, p)); err == nil {
-			current[p] = asset{Sha256: sum}
+		sum, err := store.Hash(filepath.Join(dir, p))
+		if os.IsNotExist(err) {
+			continue
 		}
+		if err != nil {
+			return fmt.Errorf("nothing undone: %w", err)
+		}
+		current[p] = asset{Sha256: sum}
 	}
-	// A render made after a sync that finished is part of what the undo takes back.
-	if _, said := stopped(dir); said != "" {
-		if err := refuseMediaMadeSince(current, ours, sides[2], "undo the sync", undoAgain); err != nil {
-			return err
-		}
+	if err := refuseUndoOver(current, ours, sides[2]); err != nil {
+		return err
 	}
 	dropTemps(dir, sides[0], sides[1], sides[2], settled)
 	fetched, err := fetchMedia(dir, "undo the sync", current, ours)
@@ -676,6 +678,20 @@ func undoMerge(dir, theirs string) error {
 		return err
 	}
 	return undone(dir)
+}
+
+// refuseUndoOver refuses an undo that would replace media neither side has: the only copy may be in the folder.
+func refuseUndoOver(current, ours, theirs map[string]asset) error {
+	var made []string
+	for _, p := range slices.Sorted(maps.Keys(current)) {
+		if sum := current[p].Sha256; sum != ours[p].Sha256 && sum != theirs[p].Sha256 {
+			made = append(made, p)
+		}
+	}
+	if len(made) == 0 {
+		return nil
+	}
+	return fmt.Errorf("nothing undone: undoing the sync would replace media made since that isn't saved:\n  %s\nTo keep a file, move it out of the folder; to drop it, delete it. Then run `v2 %s` again", strings.Join(firstTen(made), "\n  "), undoAgain)
 }
 
 // undoMove puts the files a sync was moving when it was stopped back to HEAD's.
