@@ -238,6 +238,11 @@ jobs:
     needs: page
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two halves of one suite: the second skips what the first runs, so a new test always lands in one.
+        tests: ["-run=^Test[A-P]", "-skip=^Test[A-P]"]
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -253,7 +258,9 @@ jobs:
         with:
           go-version-file: go.mod
       - run: brew install ffmpeg
-      - run: go test -count=1 -timeout 20m -v ./...
+      - run: go test -count=1 -timeout 20m -v "$TESTS" ./...
+        env:
+          TESTS: ${{ matrix.tests }}
 
   # Builds every binary a release ships, so a platform that stops compiling fails here and not at release time.
   cross:
