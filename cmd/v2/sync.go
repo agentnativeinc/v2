@@ -868,7 +868,8 @@ func startOwn(dir, refs string, shared, here int, newer []siteVersion, dirty boo
 	return st, walk.WriteFile(path, data)
 }
 
-// readOwn is the sync over the folder's own work noted in it, or nil.
+// readOwn is the sync over the folder's own work noted in it, or nil. One noted on another branch
+// counts as none: undoing it here would move this branch.
 func readOwn(dir string) *ownSync {
 	path, err := gitPath(dir, "v2-sync-own")
 	if err != nil {
@@ -881,6 +882,12 @@ func readOwn(dir string) *ownSync {
 	var st ownSync
 	if json.Unmarshal(data, &st) != nil {
 		return nil
+	}
+	refs := versionRefs(dir)
+	for ref := range st.Newer {
+		if !strings.HasPrefix(ref, refs) {
+			return nil
+		}
 	}
 	return &st
 }
@@ -953,6 +960,18 @@ func (st *ownSync) done(dir string) error {
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	return nil
+}
+
+// finishOwn forgets a sync, and the prompts it noted, once a save has recorded its work: from then on
+// undoing it would drop a version.
+func finishOwn(dir string) error {
+	if err := dropCarry(dir); err != nil {
+		return err
+	}
+	if st := readOwn(dir); st != nil {
+		return st.done(dir)
 	}
 	return nil
 }

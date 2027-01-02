@@ -174,7 +174,7 @@ func saveVersion(dir string, in saveInput) (string, error) {
 	if _, err := gitx.Run(dir, "update-ref", versionRefs(dir)+version, "HEAD", ""); err != nil {
 		return "", err
 	}
-	if err := dropCarry(dir); err != nil {
+	if err := finishOwn(dir); err != nil {
 		return "", err
 	}
 	if err := settleComments(dir, version, in.resolves); err != nil {
