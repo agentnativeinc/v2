@@ -719,6 +719,210 @@ func TestASecondSyncKeepsBranchWorkSavedHere(t *testing.T) {
 	}
 }
 
+// twoFolders is a video in two folders: dir on main's V2 with alt v1 pushed, and other on main's V3,
+// which adds src/other.txt and assets/b.mov and which dir doesn't have yet.
+func twoFolders(t *testing.T) ([]string, string, string) {
+	t.Helper()
+	_, alice := cloneSite(t)
+	dir, _, _ := pushedProject(t, alice)
+	other := filepath.Join(t.TempDir(), "other")
+	mustRun(t, filepath.Dir(other), alice, "clone", "alice/demo", other)
+	mustRun(t, dir, alice, "branch", "alt")
+	put(t, dir, "src/alt.txt", "alt")
+	save(t, dir, "-m", "alt", "--change", "alt")
+	mustRun(t, dir, alice, "push")
+	mustRun(t, dir, alice, "switch", "main")
+	put(t, other, "src/other.txt", "other")
+	writeRandom(t, filepath.Join(other, "assets/b.mov"), 1<<16)
+	save(t, other, "-m", "other", "--change", "other")
+	mustRun(t, other, alice, "push")
+	return alice, dir, other
+}
+
+// syncKeepsVersions syncs dir, and fails if a version it had is gone or moved, or its branch went back.
+func syncKeepsVersions(t *testing.T, dir string, env []string) {
+	t.Helper()
+	versions := func() string { return git(t, dir, "for-each-ref", "refs/tags/", "refs/v2/branch/") }
+	before, head := versions(), strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	v2(t, dir, env, "sync")
+	after := versions()
+	for line := range strings.Lines(before) {
+		if !strings.Contains(after, line) {
+			t.Errorf("sync on %s moved or removed %s", branchOn(t, dir), line)
+		}
+	}
+	if exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", head, "HEAD").Run() != nil {
+		t.Errorf("sync moved %s back to %s", branchOn(t, dir), git(t, dir, "log", "-1", "--format=%s"))
+	}
+}
+
+// A sync on main that combined unsaved work is saved and pushed. The next sync, on a branch with nothing
+// unsaved, brings main in, and the branch can then be merged.
+func TestSyncOnABranchAfterASavedSyncOnMain(t *testing.T) {
+	alice, dir, _ := twoFolders(t)
+	put(t, dir, "src/mine.txt", "mine")
+	mustRun(t, dir, alice, "sync")
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+	save(t, dir, "-m", "both", "--change", "both")
+	mustRun(t, dir, alice, "push")
+	mustRun(t, dir, alice, "switch", "alt")
+	syncKeepsVersions(t, dir, alice)
+	for _, f := range []string{"src/alt.txt", "src/mine.txt", "src/other.txt", "assets/b.mov"} {
+		if !exists(filepath.Join(dir, f)) {
+			t.Errorf("alt doesn't have %s after its sync", f)
+		}
+	}
+	ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=red:size=320x240")
+	save(t, dir, "-m", "alt on V4", "--change", "alt on V4")
+	mustRun(t, dir, alice, "push")
+	mustRun(t, dir, alice, "propose")
+	mustRun(t, dir, alice, "switch", "main")
+	mustRun(t, dir, alice, "merge", "alt")
+}
+
+// A sync that combined work on one branch, once saved, is never undone by a sync on another: every
+// version stays where it was, and so does .gitignore with a line not saved yet. That holds too in a
+// folder where a release left the sync's note behind after the save.
+func TestASavedSyncIsNotUndoneOnAnotherBranch(t *testing.T) {
+	const note = ".git/v2-sync-own"
+	for _, c := range []struct {
+		name, on, to string
+		localV3      bool
+		noteLeft     bool
+	}{
+		{name: "main then alt", on: "main", to: "alt"},
+		{name: "main with an unpushed V3 then alt", on: "main", to: "alt", localV3: true},
+		{name: "main then alt, note left", on: "main", to: "alt", localV3: true, noteLeft: true},
+		{name: "alt then main", on: "alt", to: "main"},
+		{name: "alt then main, note left", on: "alt", to: "main", noteLeft: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			alice, dir, other := twoFolders(t)
+			if c.on == "alt" {
+				mustRun(t, other, alice, "switch", "alt")
+				put(t, other, "src/other-alt.txt", "other alt")
+				save(t, other, "-m", "other alt", "--change", "other alt")
+				mustRun(t, other, alice, "push")
+				mustRun(t, dir, alice, "switch", "alt")
+			}
+			put(t, dir, "src/mine.txt", "mine")
+			if c.localV3 {
+				save(t, dir, "-m", "mine", "--change", "mine")
+			}
+			mustRun(t, dir, alice, "sync")
+			left := read(t, filepath.Join(dir, note))
+			ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+			save(t, dir, "-m", "both", "--change", "both")
+			mustRun(t, dir, alice, "push")
+			if exists(filepath.Join(dir, note)) {
+				t.Error("the save left the sync's note behind")
+			}
+			if c.noteLeft {
+				put(t, dir, note, left)
+			}
+
+			mustRun(t, dir, alice, "switch", c.to)
+			put(t, dir, ".gitignore", read(t, filepath.Join(dir, ".gitignore"))+"drafts/\n")
+			render := read(t, filepath.Join(dir, "out/final.mp4"))
+			syncKeepsVersions(t, dir, alice) // on alt it stops over the unsaved line; on main it combines it with V3
+			if read(t, filepath.Join(dir, "out/final.mp4")) != render {
+				t.Errorf("sync on %s replaced the video", c.to)
+			}
+			if got := read(t, filepath.Join(dir, ".gitignore")); !strings.Contains(got, "drafts/\n") {
+				t.Fatalf("sync on %s dropped the unsaved line from .gitignore: %q", c.to, got)
+			}
+
+			ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=red:size=320x240")
+			save(t, dir, "-m", "ignore drafts", "--change", "ignore drafts")
+			mustRun(t, dir, alice, "sync")
+			for file, want := range map[string]bool{"src/other.txt": true, "src/alt.txt": c.to == "alt", "src/mine.txt": c.to == "alt"} {
+				if exists(filepath.Join(dir, file)) != want {
+					t.Errorf("%s on %s after its sync: %v, want %v", file, c.to, !want, want)
+				}
+			}
+
+			ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=blue:size=320x240")
+			save(t, dir, "-m", "on the newest", "--change", "on the newest")
+			mustRun(t, dir, alice, "push")
+			mediaIs(t, dir, "HEAD")
+			if assetsAt(t, dir, "HEAD")["assets/b.mov"] != assetsAt(t, dir, "v3")["assets/b.mov"] {
+				t.Errorf("%s doesn't have V3's media", c.to)
+			}
+			mustRun(t, dir, alice, "switch", c.on)
+			syncKeepsVersions(t, dir, alice)
+		})
+	}
+}
+
+// A sync stopped after it committed the unsaved work and before git combined it goes back and starts
+// again on its own branch, is left alone on another, and isn't undone once that work is saved.
+func TestStoppedSyncIsUndoneOnlyOnItsBranch(t *testing.T) {
+	stopped := func(t *testing.T) ([]string, string) {
+		t.Helper()
+		alice, dir, _ := twoFolders(t)
+		put(t, dir, "src/mine.txt", "mine")
+		if _, code := v2(t, dir, stopAt(t, alice, "commit -q --allow-empty", true), "sync"); code == 0 || !exists(filepath.Join(dir, ".git/v2-sync-own")) {
+			t.Fatal("the sync wasn't stopped after it committed the unsaved work")
+		}
+		return alice, dir
+	}
+	t.Run("on its branch", func(t *testing.T) {
+		t.Parallel()
+		alice, dir, _ := twoFolders(t)
+		refs := git(t, dir, "for-each-ref", "refs/heads/", "refs/tags/", "refs/v2/branch/")
+		put(t, dir, "src/mine.txt", "mine")
+		put(t, dir, ".gitignore", read(t, filepath.Join(dir, ".gitignore"))+"drafts/\n")
+		before, status := snapshot(t, dir), git(t, dir, "status", "--porcelain")
+		v2(t, dir, stopAt(t, alice, "commit -q --allow-empty", true), "sync")
+		mustRun(t, dir, alice, "sync")
+		if read(t, filepath.Join(dir, "src/mine.txt")) != "mine" || !exists(filepath.Join(dir, "src/other.txt")) {
+			t.Fatal("the sync, run again, lost a side")
+		}
+		refused(t, dir, []string{"save", "-m", "both", "--prompt", "make it", "--change", "both"}, "render the video again, then save")
+		mustRun(t, dir, alice, "sync", "--undo")
+		sameFiles(t, "the folder after the undo", snapshot(t, dir), before)
+		if got := git(t, dir, "status", "--porcelain"); got != status {
+			t.Errorf("unsaved work after the undo: %q, want %q", got, status)
+		}
+		if got := git(t, dir, "for-each-ref", "refs/heads/", "refs/tags/", "refs/v2/branch/"); got != refs {
+			t.Errorf("versions after the undo:\n%swant:\n%s", got, refs)
+		}
+		mustRun(t, dir, alice, "sync")
+		ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+		if out := save(t, dir, "-m", "both", "--change", "both"); !strings.Contains(out, "saved v4") {
+			t.Errorf("save after the undo and another sync: %s", out)
+		}
+	})
+	t.Run("on another branch", func(t *testing.T) {
+		t.Parallel()
+		alice, dir := stopped(t)
+		mustRun(t, dir, alice, "switch", "alt")
+		mustRun(t, dir, alice, "sync")
+		git(t, dir, "merge-base", "--is-ancestor", "refs/v2/branch/alt/v1", "HEAD")
+		mustRun(t, dir, alice, "sync", "--undo")
+		mustRun(t, dir, alice, "switch", "main")
+		mustRun(t, dir, alice, "sync")
+		if read(t, filepath.Join(dir, "src/mine.txt")) != "mine" || !exists(filepath.Join(dir, "src/other.txt")) {
+			t.Fatal("the sync on main, run again, lost a side")
+		}
+	})
+	t.Run("once saved", func(t *testing.T) {
+		t.Parallel()
+		alice, dir := stopped(t)
+		put(t, dir, "src/more.txt", "more")
+		save(t, dir, "-m", "offline", "--prompt", "keep this prompt", "--change", "more")
+		saved := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+		mustRun(t, dir, alice, "sync")
+		git(t, dir, "merge-base", "--is-ancestor", saved, "HEAD")
+		ffmpegRender(t, filepath.Join(dir, "out/final.mp4"), "color=c=green:size=320x240")
+		save(t, dir, "-m", "both", "--change", "both")
+		if prompts := fmt.Sprint(commitAt(t, dir, "v4")["prompts"]); !strings.Contains(prompts, "keep this prompt") {
+			t.Fatalf("V4 lost the prompt of the version saved after the stop: %s", prompts)
+		}
+	})
+}
+
 // The owner's sync onto a merged version, stopped after git placed the files and before the media and
 // HEAD moved: run again, it finishes the move instead of taking the half-moved files for the owner's
 // work and starting a combine. Save refuses in between, and `v2 sync --undo` puts the folder back.
